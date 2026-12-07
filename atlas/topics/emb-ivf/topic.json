@@ -1,7 +1,307 @@
 {
+  "hook": {
+    "md": "A million vectors are grouped into 1,000 clusters by k-means, a method that groups nearby points. Each query is compared with the 1,000 cluster centres, then only the cluster with the closest centre is searched.",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-ivf-miss",
+      "form": "pick",
+      "prompt_md": "How often does this miss the true nearest neighbour?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Never: the nearest point is always in the nearest cluster",
+            "why_md": "That would mean clusters have no borders. A point just across one can be closer than anything inside yours."
+          },
+          {
+            "id": "b",
+            "md": "Sometimes: mostly when the query sits near a border",
+            "correct": true,
+            "why_md": "The nearest point usually shares the query's cluster. Near a border it can sit in the next cluster, which is never searched."
+          },
+          {
+            "id": "c",
+            "md": "Almost always: 999 clusters are skipped",
+            "why_md": "That would mean neighbours land in random clusters. Near points share a cluster most of the time, which is why the idea works."
+          }
+        ]
+      }
+    }
+  },
+  "answer": "**IVF** (inverted file index) is an ANN index that splits vectors into cells around k-means centres (centroids) and scans only the **nprobe** cells nearest the query. Raising nprobe finds more true neighbours and costs more time.",
+  "flow": [
+    {
+      "kind": "example",
+      "title": "IVF scans a few cells, not everything",
+      "md": "1. **Build, once:** k-means finds `nlist` centroids, here 1,000. Each owns a cell: every vector closer to it than to any other centroid.\n2. **Query:** compare the query with the 1,000 centroids, pick the `nprobe` nearest cells, and scan only their vectors.\n\nA true neighbour across a border, in a cell you did not pick, is never scanned."
+    },
+    {
+      "kind": "explain",
+      "title": "More probes recover border misses",
+      "md": "nprobe is set per query. Each extra cell scanned adds work, raising latency, and may hold a neighbour from across a border, raising recall.",
+      "block": {
+        "type": "visual",
+        "id": "v-ivf",
+        "widget": "ivf",
+        "title": "Probe the cells",
+        "goal_md": "Drag the query. Change the number of cells and how many you probe. Compare the ANN answer with the exact one.",
+        "alt": "About 400 points coloured by k-means cell, with a draggable query. Probed cells are highlighted and only their points are scanned. Readouts show recall@10 against exact search, the percentage of points scanned, and whether the true nearest neighbour was found.",
+        "tasks": [
+          {
+            "id": "t1",
+            "prompt": "With **nprobe = 1**, put the query near a cell border so that IVF **misses** the true nearest neighbour.",
+            "when": {
+              "all": [
+                {
+                  "var": "nprobe",
+                  "op": "==",
+                  "value": 1
+                },
+                {
+                  "var": "missed_true_nn",
+                  "op": "==",
+                  "value": 1
+                }
+              ]
+            },
+            "aha_md": "The nearest point lives in the neighbouring cell, which was never scanned. That's what “approximate” means."
+          },
+          {
+            "id": "t2",
+            "prompt": "Reach **recall@10 = 1.0** while scanning **less than 40%** of the points.",
+            "when": {
+              "all": [
+                {
+                  "var": "recall",
+                  "op": ">=",
+                  "value": 1
+                },
+                {
+                  "var": "scanned_pct",
+                  "op": "<",
+                  "value": 40
+                }
+              ]
+            },
+            "aha_md": "Probing a few neighbouring cells usually recovers the misses at a fraction of the cost. The `nprobe` knob trades recall for latency."
+          }
+        ],
+        "params": {
+          "points": 400,
+          "cells": 8,
+          "nprobe": 1
+        }
+      }
+    },
+    {
+      "kind": "worked",
+      "title": "Ten probes scan about 1% of a million",
+      "block": {
+        "type": "worked_example",
+        "title": "Count one query's work",
+        "problem_md": "N = 1,000,000 vectors, `nlist = 1000` cells of equal size, `nprobe = 10`.",
+        "steps": [
+          {
+            "md": "Each cell holds about $1{,}000{,}000 \\div 1{,}000 = 1{,}000$ vectors."
+          },
+          {
+            "md": "Compare the query with all 1,000 centroids to find the 10 nearest cells."
+          },
+          {
+            "md": "Scan $10 \\times 1{,}000 = 10{,}000$ stored vectors: 1% of the million.",
+            "why_md": "Cost per query ≈ nlist + N × nprobe ÷ nlist comparisons, instead of N."
+          }
+        ],
+        "answer_md": "About 11,000 comparisons instead of 1,000,000."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-ivf-nprobe-32",
+        "form": "number",
+        "prompt_md": "Recall is too low, so you raise `nprobe` to 32. How many stored vectors does one query now scan?",
+        "spec": {
+          "min": 0,
+          "max": 100000,
+          "step": 1000,
+          "unit": "vectors",
+          "start": 50000,
+          "answer": 32000,
+          "tolerance": 0
+        },
+        "explain_md": "32 cells × 1,000 vectors = 32,000, about 3% of the million. More cells scanned means fewer border misses and more work."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A query sits right on the border between two cells. What does nprobe = 1 risk, and what fixes it?",
+    "points": [
+      "IVF groups vectors into k-means cells and scans only the nprobe nearest cells.",
+      "A true neighbour in a cell that was not probed is never scanned.",
+      "Raising nprobe lifts recall and latency together, with no rebuild."
+    ],
+    "pitfall": "Treating IVF's answer as exact: with nprobe = 1, a query near a cell border misses neighbours in the next cell.",
+    "formula": "comparisons per query ≈ nlist + N × nprobe ÷ nlist"
+  },
+  "deeper": [
+    {
+      "title": "Real defaults in pgvector",
+      "md": "pgvector's IVFFlat guidance: start with `lists = rows / 1000` for up to 1M rows, or `sqrt(rows)` beyond that, and set `probes` to about `sqrt(lists)`. Build the index **after** loading the data, because k-means needs data to learn the cells.\n\n`nlist` is fixed when the index is built; changing it means running k-means again. `nprobe` is read per query, so you can tune it on live traffic against an exact baseline."
+    }
+  ],
+  "visual_fit": {
+    "kind": "widget",
+    "why": "Whether a neighbour is missed depends on where the query sits relative to cell borders; dragging the query and changing nprobe shows it."
+  },
+  "glossary": [
+    {
+      "term": "IVF",
+      "md": "An ANN index that partitions vectors into k-means cells and searches only the nearest few."
+    },
+    {
+      "term": "nprobe",
+      "md": "How many of the nearest IVF cells a query scans. Higher means better recall and more latency; set per query."
+    },
+    {
+      "term": "centroid",
+      "md": "The centre point k-means finds for a group of vectors: the mean of the vectors in it."
+    },
+    {
+      "term": "cell",
+      "md": "In IVF, the region a centroid owns: every vector closer to that centroid than to any other."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-ivf-nearest-cell-exact",
+      "statement": "The true nearest neighbour always lies in the cell whose centroid is nearest the query.",
+      "tags": [
+        "kc-ivf",
+        "kc-ivf-nprobe"
+      ]
+    },
+    {
+      "id": "mc-ivf-nprobe-rebuild",
+      "statement": "Changing nprobe requires rebuilding the IVF index.",
+      "tags": [
+        "kc-ivf-nprobe"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-ivf-miss",
+      "beat": "b-lesson",
+      "question": "Why would IVF miss the closest point?",
+      "match": [
+        "ivf miss",
+        "why miss",
+        "border",
+        "cell",
+        "nprobe"
+      ],
+      "answer_md": "IVF only scans the cells whose **centroids** are nearest to the query. If the query sits near a border, its true nearest neighbour can be just across the line, in a cell whose centroid is farther away. That cell isn't probed, so the neighbour is never even looked at. Raising `nprobe` scans more neighbouring cells and fixes most of these misses.",
+      "deeper_md": "Postcodes. You live on the edge of postcode A, and your closest neighbour lives across the street in postcode B. If you only search postcode A for nearby people, you miss them.",
+      "bridge": {
+        "kind": "zoom-in",
+        "title": "The border problem",
+        "md": [
+          "Centroids C1 at (0, 0) and C2 at (10, 0). Query at (4.9, 0), so it probes **C1's cell** only (nprobe = 1).",
+          "The true nearest point is at (5.1, 0), 0.2 away but **in C2's cell**. IVF never scans it and returns the best point in C1's cell, say (3, 0), which is 1.9 away.",
+          "With nprobe = 2, both cells are scanned and the true neighbour is found."
+        ],
+        "verify": {
+          "id": "q-br-ivf",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-ivf"
+          ],
+          "prompt_md": "With nprobe = 1, a miss is most likely when the query is:",
+          "options": [
+            {
+              "id": "a",
+              "md": "Near the border between two cells",
+              "why_md": "Right.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "Exactly at a centroid",
+              "why_md": "That's the safest place."
+            },
+            {
+              "id": "c",
+              "md": "Far from all data",
+              "why_md": "It can be wrong there too, but borders are the classic case."
+            }
+          ],
+          "est_seconds": 40
+        }
+      }
+    },
+    {
+      "id": "d-ivf-more-cells",
+      "beat": "b-lesson",
+      "question": "Why not just make more, smaller cells?",
+      "match": [
+        "more cells",
+        "smaller cells",
+        "bigger nlist",
+        "how many cells",
+        "choose nlist"
+      ],
+      "answer_md": "Smaller cells mean fewer vectors per probe, but more centroids to compare with on every query. They also put more of a query's neighbours across a border, so the same nprobe finds fewer of them. pgvector's starting point is lists = rows ÷ 1000 up to a million rows, then tune nprobe.",
+      "deeper_md": "Cut a city into more, smaller districts and each district is quicker to search, but the house you want is more likely to be in the next district over.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Doubling the cells",
+        "md": "1,000,000 vectors, nprobe = 10. With 1,000 cells: 1,000 centroids + 10 × 1,000 vectors = 11,000 comparisons. With 2,000 cells: 2,000 centroids + 10 × 500 = 7,000 comparisons, but each probe covers half as much space, so more neighbours fall outside the probed cells.",
+        "verify": {
+          "id": "q-br-ivf-more-cells",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-ivf",
+            "kc-ivf-nprobe"
+          ],
+          "prompt_md": "You double nlist and keep nprobe the same. What happens to recall?",
+          "options": [
+            {
+              "id": "a",
+              "md": "It tends to fall: each probe covers less space",
+              "correct": true,
+              "why_md": "Right. Smaller cells put more true neighbours across a border, outside the probed cells."
+            },
+            {
+              "id": "b",
+              "md": "It rises: the cells are more precise",
+              "correct": false,
+              "why_md": "Smaller cells are tighter, but with the same nprobe you search less of the space around the query."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-ivf-kmeans",
+      "kind": "mechanism",
+      "title": "How k-means finds the centroids",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-ivf-pq",
+      "kind": "adjacent",
+      "title": "IVF with compressed vectors (IVF-PQ)",
+      "level": 3,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "emb-ivf",
-  "version": 1,
+  "version": 3,
   "title": "IVF: partition, then probe",
   "size": "standard",
   "est_min": 19,
@@ -18,7 +318,6 @@
     }
   ],
   "mode_hint": "quiz",
-  "mode": "quiz",
   "requires": [
     "emb-exact-cost"
   ],
@@ -33,75 +332,113 @@
   "uses": [
     "ANN"
   ],
-  "misconceptions": [],
-  "glossary": [
+  "problem_ideas": [
+    "Assign six 2-D points to two k-means cells by hand",
+    "Find the query whose true neighbour sits in the next cell",
+    "Predict recall at nprobe 1, 2 and 4",
+    "Estimate vectors scanned per query for 1M vectors in 1,000 cells",
+    "Choose nlist for 10M vectors",
+    "Explain why IVF needs training data and HNSW does not"
+  ],
+  "sources": [
     {
-      "term": "IVF",
-      "md": "An ANN index that partitions vectors into k-means cells and searches only the nearest few."
+      "source": "roadmap-ai-engineer",
+      "entry": "indexing-embeddings"
+    },
+    {
+      "source": "strata-pack",
+      "entry": "advanced/b-ivf"
+    },
+    {
+      "source": "faiss-docs",
+      "entry": "ivf"
     }
   ],
+  "mode": "quiz",
+  "exit_ticket": [
+    "q-cp3-ivf"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "manual",
+    "note": "manual rewrite applied with tools/lesson-apply.mjs from emb-ivf.json on 2026-12-07"
+  },
   "parts": [
     {
-      "id": "emb-ivf-p1",
+      "id": "p1",
       "title": "IVF: partition, then probe",
       "beats": [
         {
-          "id": "b-ivf",
+          "id": "b-lesson",
           "title": "IVF: partition, then probe",
           "kcs": [
-            "kc-ivf"
+            "kc-ivf",
+            "kc-ivf-nprobe"
           ],
-          "est_minutes": 9,
+          "est_minutes": 16,
           "blocks": [
             {
-              "id": "blk-emb-ivf-01",
+              "id": "blk-emb-ivf-f-01",
               "block": {
-                "type": "predict",
-                "question": {
-                  "id": "q-predict-ivf-miss",
-                  "kind": "mcq",
-                  "difficulty": 2,
-                  "kcs": [
-                    "kc-ivf",
-                    "kc-ann-tradeoff"
-                  ],
-                  "prompt_md": "Imagine you split a million vectors into 1,000 neighbourhoods and, for each query, search only the **single** neighbourhood whose centre is closest. How often will you miss the true nearest neighbour?",
+                "type": "prose",
+                "md": "A million vectors are grouped into 1,000 clusters by k-means, a method that groups nearby points. Each query is compared with the 1,000 cluster centres, then only the cluster with the closest centre is searched."
+              }
+            },
+            {
+              "id": "blk-emb-ivf-f-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-ivf-miss",
+                "form": "pick",
+                "prompt_md": "How often does this miss the true nearest neighbour?",
+                "spec": {
                   "options": [
                     {
                       "id": "a",
-                      "md": "Never: the nearest point is always in the nearest neighbourhood",
-                      "why_md": "Tempting, but neighbourhoods have borders. A point just across the border can be closer than anything inside your neighbourhood.",
-                      "misconception": "mc-ann-exact"
+                      "md": "Never: the nearest point is always in the nearest cluster",
+                      "why_md": "That would mean clusters have no borders. A point just across one can be closer than anything inside yours."
                     },
                     {
                       "id": "b",
                       "md": "Sometimes: mostly when the query sits near a border",
-                      "why_md": "Right. Hold that picture. The visual below lets you find those border cases yourself.",
-                      "correct": true
+                      "correct": true,
+                      "why_md": "The nearest point usually shares the query's cluster. Near a border it can sit in the next cluster, which is never searched."
                     },
                     {
                       "id": "c",
-                      "md": "Almost always: 999 of 1,000 neighbourhoods are skipped",
-                      "why_md": "Most of the time the nearest neighbour does live in the nearest cell, which is why the idea works at all."
+                      "md": "Almost always: 999 clusters are skipped",
+                      "why_md": "That would mean neighbours land in random clusters. Near points share a cluster most of the time, which is why the idea works."
                     }
-                  ],
-                  "est_seconds": 40
+                  ]
                 }
               }
             },
             {
-              "id": "blk-emb-ivf-02",
+              "id": "blk-emb-ivf-f-03",
               "block": {
                 "type": "prose",
-                "md": [
-                  "**IVF** (inverted file index) is the simplest ANN idea. Divide the space into neighbourhoods and search only the nearby ones.",
-                  "1. **Build:** run *k-means* on your vectors to get `nlist` centroids. Each centroid owns a **cell** (every point closer to it than to any other centroid). Store each vector in its nearest centroid's list.\n2. **Query:** compare the query with the `nlist` centroids, pick the `nprobe` nearest cells, and scan only the vectors in those cells.",
-                  "Cost per query ≈ `nlist` + `N × nprobe / nlist` comparisons instead of `N`. **The failure mode:** the true nearest neighbour sits just across a cell border, in a cell you didn't probe."
-                ]
+                "md": "**IVF** (inverted file index) is an ANN index that splits vectors into cells around k-means centres (centroids) and scans only the **nprobe** cells nearest the query. Raising nprobe finds more true neighbours and costs more time."
               }
             },
             {
-              "id": "blk-emb-ivf-03",
+              "id": "blk-emb-ivf-f-04",
+              "block": {
+                "type": "prose",
+                "title": "IVF scans a few cells, not everything",
+                "md": "1. **Build, once:** k-means finds `nlist` centroids, here 1,000. Each owns a cell: every vector closer to it than to any other centroid.\n2. **Query:** compare the query with the 1,000 centroids, pick the `nprobe` nearest cells, and scan only their vectors.\n\nA true neighbour across a border, in a cell you did not pick, is never scanned."
+              }
+            },
+            {
+              "id": "blk-emb-ivf-f-05",
+              "block": {
+                "type": "prose",
+                "title": "More probes recover border misses",
+                "md": "nprobe is set per query. Each extra cell scanned adds work, raising latency, and may hold a neighbour from across a border, raising recall."
+              }
+            },
+            {
+              "id": "blk-emb-ivf-f-06",
               "block": {
                 "type": "visual",
                 "id": "v-ivf",
@@ -157,158 +494,72 @@
               }
             },
             {
-              "id": "blk-emb-ivf-04",
+              "id": "blk-emb-ivf-f-07",
+              "block": {
+                "type": "worked_example",
+                "title": "Count one query's work",
+                "problem_md": "N = 1,000,000 vectors, `nlist = 1000` cells of equal size, `nprobe = 10`.",
+                "steps": [
+                  {
+                    "md": "Each cell holds about $1{,}000{,}000 \\div 1{,}000 = 1{,}000$ vectors."
+                  },
+                  {
+                    "md": "Compare the query with all 1,000 centroids to find the 10 nearest cells."
+                  },
+                  {
+                    "md": "Scan $10 \\times 1{,}000 = 10{,}000$ stored vectors: 1% of the million.",
+                    "why_md": "Cost per query ≈ nlist + N × nprobe ÷ nlist comparisons, instead of N."
+                  }
+                ],
+                "answer_md": "About 11,000 comparisons instead of 1,000,000.",
+                "step_title": "Ten probes scan about 1% of a million"
+              }
+            },
+            {
+              "id": "blk-emb-ivf-f-08",
+              "block": {
+                "type": "turn",
+                "id": "tn-ivf-nprobe-32",
+                "form": "number",
+                "prompt_md": "Recall is too low, so you raise `nprobe` to 32. How many stored vectors does one query now scan?",
+                "spec": {
+                  "min": 0,
+                  "max": 100000,
+                  "step": 1000,
+                  "unit": "vectors",
+                  "start": 50000,
+                  "answer": 32000,
+                  "tolerance": 0
+                },
+                "explain_md": "32 cells × 1,000 vectors = 32,000, about 3% of the million. More cells scanned means fewer border misses and more work."
+              }
+            },
+            {
+              "id": "blk-emb-ivf-f-09",
+              "block": {
+                "type": "remember",
+                "ask": "A query sits right on the border between two cells. What does nprobe = 1 risk, and what fixes it?",
+                "points": [
+                  "IVF groups vectors into k-means cells and scans only the nprobe nearest cells.",
+                  "A true neighbour in a cell that was not probed is never scanned.",
+                  "Raising nprobe lifts recall and latency together, with no rebuild."
+                ],
+                "pitfall": "Treating IVF's answer as exact: with nprobe = 1, a query near a cell border misses neighbours in the next cell.",
+                "formula": "comparisons per query ≈ nlist + N × nprobe ÷ nlist"
+              }
+            },
+            {
+              "id": "blk-emb-ivf-f-10",
               "block": {
                 "type": "callout",
-                "kind": "production",
-                "md": "pgvector's IVFFlat guidance: start with `lists = rows / 1000` (up to 1M rows) or `sqrt(rows)` (beyond), and `probes ≈ sqrt(lists)`. Build the index **after** loading data, because k-means needs data to learn the cells.",
-                "title": "Real defaults"
-              }
-            },
-            {
-              "id": "blk-emb-ivf-05",
-              "block": {
-                "type": "check",
-                "question": {
-                  "id": "q-ivf-scan",
-                  "kind": "numeric",
-                  "difficulty": 2,
-                  "kcs": [
-                    "kc-ivf"
-                  ],
-                  "prompt_md": "N = 1,000,000 vectors, `nlist = 1000`, `nprobe = 10`. Assuming equal-sized cells, how many **stored vectors** does one query scan (excluding the centroid comparisons)?",
-                  "answer": {
-                    "value": 10000,
-                    "tolerance": 0
-                  },
-                  "solution_md": "Each cell holds about $10^6 / 1000 = 1000$ vectors. 10 cells × 1000 = **10,000**, about 1% of the corpus (plus 1,000 centroid comparisons).",
-                  "est_seconds": 70
-                }
-              }
-            },
-            {
-              "id": "blk-emb-ivf-06",
-              "block": {
-                "type": "check",
-                "question": {
-                  "id": "q-ivf-nprobe",
-                  "kind": "mcq",
-                  "difficulty": 1,
-                  "kcs": [
-                    "kc-ivf"
-                  ],
-                  "prompt_md": "You raise `nprobe` from 4 to 32. What happens?",
-                  "options": [
-                    {
-                      "id": "a",
-                      "md": "Recall goes up, and latency goes up",
-                      "why_md": "Right. More cells scanned means fewer border misses but more work.",
-                      "correct": true
-                    },
-                    {
-                      "id": "b",
-                      "md": "Recall goes up, and latency is unchanged",
-                      "why_md": "Each probed cell adds vectors to scan."
-                    },
-                    {
-                      "id": "c",
-                      "md": "The index must be rebuilt",
-                      "why_md": "`nprobe` is a query-time knob. `nlist` is fixed at build time."
-                    }
-                  ],
-                  "est_seconds": 40
-                }
+                "kind": "tip",
+                "title": "Real defaults in pgvector",
+                "md": "pgvector's IVFFlat guidance: start with `lists = rows / 1000` for up to 1M rows, or `sqrt(rows)` beyond that, and set `probes` to about `sqrt(lists)`. Build the index **after** loading the data, because k-means needs data to learn the cells.\n\n`nlist` is fixed when the index is built; changing it means running k-means again. `nprobe` is read per query, so you can tune it on live traffic against an exact baseline."
               }
             }
           ]
         }
       ]
     }
-  ],
-  "exit_ticket": [
-    "q-cp3-ivf"
-  ],
-  "recap": {
-    "pitfall": "With nprobe = 1 a query near a cell border misses neighbours in the next cell."
-  },
-  "depth_threads": [],
-  "anticipated_doubts": [
-    {
-      "id": "d-ivf-miss",
-      "beat": "b-ivf",
-      "question": "Why would IVF miss the closest point?",
-      "match": [
-        "ivf miss",
-        "why miss",
-        "border",
-        "cell",
-        "nprobe"
-      ],
-      "answer_md": "IVF only scans the cells whose **centroids** are nearest to the query. If the query sits near a border, its true nearest neighbour can be just across the line, in a cell whose centroid is farther away. That cell isn't probed, so the neighbour is never even looked at. Raising `nprobe` scans more neighbouring cells and fixes most of these misses.",
-      "deeper_md": "Postcodes. You live on the edge of postcode A, and your closest neighbour lives across the street in postcode B. If you only search postcode A for nearby people, you miss them.",
-      "bridge": {
-        "kind": "zoom-in",
-        "title": "The border problem",
-        "md": [
-          "Centroids C1 at (0, 0) and C2 at (10, 0). Query at (4.9, 0), so it probes **C1's cell** only (nprobe = 1).",
-          "The true nearest point is at (5.1, 0), 0.2 away but **in C2's cell**. IVF never scans it and returns the best point in C1's cell, say (3, 0), which is 1.9 away.",
-          "With nprobe = 2, both cells are scanned and the true neighbour is found."
-        ],
-        "verify": {
-          "id": "q-br-ivf",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-ivf"
-          ],
-          "prompt_md": "With nprobe = 1, a miss is most likely when the query is:",
-          "options": [
-            {
-              "id": "a",
-              "md": "Near the border between two cells",
-              "why_md": "Right.",
-              "correct": true
-            },
-            {
-              "id": "b",
-              "md": "Exactly at a centroid",
-              "why_md": "That's the safest place."
-            },
-            {
-              "id": "c",
-              "md": "Far from all data",
-              "why_md": "It can be wrong there too, but borders are the classic case."
-            }
-          ],
-          "est_seconds": 40
-        }
-      }
-    }
-  ],
-  "problem_ideas": [
-    "Assign six 2-D points to two k-means cells by hand",
-    "Find the query whose true neighbour sits in the next cell",
-    "Predict recall at nprobe 1, 2 and 4",
-    "Estimate vectors scanned per query for 1M vectors in 1,000 cells",
-    "Choose nlist for 10M vectors",
-    "Explain why IVF needs training data and HNSW does not"
-  ],
-  "sources": [
-    {
-      "source": "roadmap-ai-engineer",
-      "entry": "indexing-embeddings"
-    },
-    {
-      "source": "strata-pack",
-      "entry": "advanced/b-ivf"
-    },
-    {
-      "source": "faiss-docs",
-      "entry": "ivf"
-    }
-  ],
-  "provenance": {
-    "origin": "static"
-  },
-  "status": "drafted"
+  ]
 }

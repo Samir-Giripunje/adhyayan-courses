@@ -1,40 +1,230 @@
 {
-  "schema": "adhy.topic/2",
-  "id": "emb-pooling",
-  "version": 1,
-  "title": "Pooling and token limits",
-  "size": "standard",
-  "est_min": 19,
-  "kcs": [
+  "hook": {
+    "md": "You embed a 3,000-word contract as one text with `all-MiniLM-L6-v2`, using sentence-transformers. The termination clause is in the last paragraph. A user searches *how can we terminate early?*",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-contract",
+      "form": "pick",
+      "prompt_md": "What happens to the contract in the results?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "It scores low: the clause never made it into the vector",
+            "correct": true,
+            "why_md": "The model reads only the first 256 word pieces, about 190 words. The rest is invisible to search."
+          },
+          {
+            "id": "b",
+            "md": "It is found: the whole contract is in the index",
+            "why_md": "The text is stored, but its vector reflects only the opening."
+          },
+          {
+            "id": "c",
+            "md": "The library raises an error",
+            "why_md": "sentence-transformers cuts over-long input off without a word."
+          }
+        ]
+      }
+    }
+  },
+  "answer": "**Pooling** turns a model's per-token vectors into one vector for the whole text, for example by averaging them. A model reads at most its **max sequence length** in tokens; text past it is cut off, silently in some libraries.",
+  "flow": [
     {
-      "id": "kc-pooling-limits",
-      "version": 2,
-      "statement": "Token vectors are pooled into one vector for the whole input."
+      "kind": "example",
+      "title": "Every token gets its own vector first",
+      "md": "A model reads tokens: words or word pieces, about ¾ of an English word each. Inside the model, every token gets its own vector, shaped by the words around it. *bank* in *river bank* and *bank* in *bank loan* get different vectors.\n\nSearch needs one vector per text, so the model pools them. **Mean pooling** averages them, and the result is commonly scaled to length 1."
     },
     {
-      "id": "kc-truncation",
-      "version": 1,
-      "statement": "Input past the model's max length is truncated, silently in some libraries."
+      "kind": "worked",
+      "title": "Mean pooling is an average, then a rescale",
+      "block": {
+        "type": "worked_example",
+        "title": "Mean pooling by hand",
+        "problem_md": "A 3-token text has 2-number token vectors `[1, 0]`, `[0, 1]` and `[1, 1]`. Find its pooled, normalised embedding.",
+        "steps": [
+          {
+            "md": "Sum: `[1+0+1, 0+1+1] = [2, 2]`."
+          },
+          {
+            "md": "Mean: divide by 3 tokens, `[0.667, 0.667]`."
+          },
+          {
+            "md": "Length: $\\sqrt{0.667^2 + 0.667^2} \\approx 0.943$. Divide by it: `[0.707, 0.707]`.",
+            "why_md": "Normalising keeps only the direction."
+          }
+        ],
+        "answer_md": "`[0.707, 0.707]`, a unit vector at 45°."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-meanpool-fill",
+        "form": "fill",
+        "prompt_md": "Your turn.",
+        "spec": {
+          "text": "Mean-pool `[2, 0]` and `[0, 2]`, then normalise. The first coordinate is {{1}}.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "0.707",
+              "options": [
+                "1",
+                "0.707",
+                "0.5"
+              ]
+            }
+          ]
+        },
+        "explain_md": "The mean is [1, 1], length √2, so [0.707, 0.707]. 1 skips the normalising."
+      }
+    },
+    {
+      "kind": "explain",
+      "title": "Text past the limit never reaches the vector",
+      "md": "Every model has a max sequence length. `all-MiniLM-L6-v2` cuts input after **256 word pieces**; OpenAI's `text-embedding-3` models accept up to 8,192 tokens.\n\nPast the limit, libraries differ. sentence-transformers silently truncates: the tail never enters the vector. The OpenAI API rejects the request instead.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-truncation",
+        "kind": "flow",
+        "title": "Where a long contract's tail goes",
+        "alt": "A 3,000-word contract enters all-MiniLM-L6-v2. Only the first 256 word pieces are read and mean-pooled into one vector. The rest of the text, including the termination clause, is cut off and never read.",
+        "spec": {
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "doc",
+              "label": "3,000-word contract"
+            },
+            {
+              "id": "head",
+              "label": "First 256 pieces",
+              "sub": "about 190 words"
+            },
+            {
+              "id": "tail",
+              "label": "The rest",
+              "sub": "termination clause"
+            },
+            {
+              "id": "vec",
+              "label": "One pooled vector",
+              "shape": "pill"
+            }
+          ],
+          "edges": [
+            {
+              "from": "doc",
+              "to": "head",
+              "label": "read"
+            },
+            {
+              "from": "doc",
+              "to": "tail",
+              "label": "cut off",
+              "dashed": true,
+              "detail": "Silently dropped by sentence-transformers."
+            },
+            {
+              "from": "head",
+              "to": "vec",
+              "label": "mean pooling"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "kind": "try",
+      "title": "Spot the texts that lose their tail",
+      "md": "You embed each text below with `all-MiniLM-L6-v2` (256 word pieces, about 190 words).",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-truncated",
+        "form": "sort",
+        "prompt_md": "Sort each text.",
+        "spec": {
+          "buckets": [
+            {
+              "id": "whole",
+              "label": "Read in full"
+            },
+            {
+              "id": "cut",
+              "label": "Tail cut off"
+            }
+          ],
+          "items": [
+            {
+              "id": "a",
+              "md": "A 12-word search query",
+              "bucket": "whole"
+            },
+            {
+              "id": "b",
+              "md": "An 80-word FAQ answer",
+              "bucket": "whole"
+            },
+            {
+              "id": "c",
+              "md": "A 120-word product description",
+              "bucket": "whole"
+            },
+            {
+              "id": "d",
+              "md": "A 600-word blog post",
+              "bucket": "cut"
+            },
+            {
+              "id": "e",
+              "md": "A 3,000-word contract",
+              "bucket": "cut"
+            }
+          ]
+        },
+        "explain_md": "At about ¾ of a word per token, 120 words is about 160 tokens and fits; 600 words is about 800 tokens, far past 256."
+      }
     }
   ],
-  "mode_hint": "quiz",
-  "mode": "quiz",
-  "requires": [
-    "emb-model"
-  ],
-  "suggests": [],
-  "confusable_with": [],
-  "visual_fit": {
-    "kind": "none",
-    "why": "The worked example computes mean pooling step by step; a picture of averaging three short vectors adds nothing the numbers do not."
+  "recap": {
+    "ask": "Your 3,000-word contract is in the index. Why can a search still miss its last clause?",
+    "points": [
+      "A model gives each token a vector; pooling, such as averaging, turns them into one.",
+      "Text past the max sequence length is cut off and never reaches the vector.",
+      "Some libraries truncate silently; others, like the OpenAI API, reject the input."
+    ],
+    "pitfall": "Embedding a whole long document as one text: the tail past the max sequence length never reaches the vector, and many libraries do not warn you."
   },
-  "introduces": [
-    "pooling",
-    "max sequence length"
+  "deeper": [
+    {
+      "title": "Other ways to pool",
+      "md": "Mean pooling is the sentence-transformers default. **CLS pooling** uses the vector of a special first token that was trained to summarise the text. **Last-token pooling** is used by some embedders built on decoder LLMs. Whichever is used, the pooled vector is then commonly scaled to length 1."
+    },
+    {
+      "title": "Averaging a smoothie",
+      "md": "Even within the limit, averaging a long text that covers ten topics gives a vector that is a little bit about everything and strongly about nothing. That is **dilution**. It is why long documents are split into shorter passages before embedding, which the *Chunking* lesson covers."
+    }
   ],
-  "uses": [
-    "token",
-    "embedding model"
+  "visual_fit": {
+    "kind": "flow",
+    "why": "Truncation is a split in the text's path: the head flows into the vector, the tail is dropped; a flow shows where the termination clause goes."
+  },
+  "glossary": [
+    {
+      "term": "token",
+      "md": "The unit a model reads: a word or word piece. About ¾ of an English word on average."
+    },
+    {
+      "term": "pooling",
+      "md": "Combining a model's per-token vectors into one vector for the whole text, for example by averaging them (mean pooling)."
+    },
+    {
+      "term": "max sequence length",
+      "md": "The most tokens a model reads from one input. Text past it is cut off (truncated) or rejected, depending on the library."
+    },
+    {
+      "term": "mean pooling",
+      "md": "Pooling by averaging all the token vectors, usually followed by scaling the result to length 1."
+    }
   ],
   "misconceptions": [
     {
@@ -44,175 +234,19 @@
         "kc-pooling-limits",
         "kc-chunking"
       ]
-    }
-  ],
-  "glossary": [
+    },
     {
-      "term": "token",
-      "md": "The unit a model reads: a word or word piece. About ¾ of an English word on average."
-    }
-  ],
-  "parts": [
-    {
-      "id": "emb-pooling-p1",
-      "title": "From tokens to one vector: pooling and length limits",
-      "beats": [
-        {
-          "id": "b-pooling",
-          "title": "From tokens to one vector: pooling and length limits",
-          "kcs": [
-            "kc-pooling-limits"
-          ],
-          "est_minutes": 9,
-          "blocks": [
-            {
-              "id": "blk-emb-pooling-01",
-              "block": {
-                "type": "rewind",
-                "title": "Tokens in 60 seconds",
-                "md": [
-                  "Models don't read characters or whole words. They read **tokens**: frequent words stay whole, and rare words are split into pieces (*embeddings* → *em*, *bed*, *dings*). A rough rule for English is about **¾ of a word per token**.",
-                  "Every model has a **maximum number of tokens** it can read at once. Anything beyond that is either cut off or rejected."
-                ],
-                "prereq": "tokens"
-              }
-            },
-            {
-              "id": "blk-emb-pooling-02",
-              "block": {
-                "type": "prose",
-                "md": [
-                  "Inside a transformer, every token gets its own vector, and that vector depends on the surrounding words. *bank* in *river bank* and *bank* in *bank loan* get **different** token vectors (unlike word2vec, which gives one vector per word).",
-                  "But search needs **one vector per text**, so the model **pools** its token vectors:",
-                  "- **Mean pooling**: average all the token vectors (the sentence-transformers default).\n- **CLS pooling**: use the vector of a special first token that was trained to summarise.\n- **Last-token pooling**: used by some embedders built on decoder LLMs.",
-                  "Then the vector is usually **normalized** to length 1."
-                ]
-              }
-            },
-            {
-              "id": "blk-emb-pooling-03",
-              "block": {
-                "type": "worked_example",
-                "title": "Mean pooling by hand",
-                "problem_md": "A 3-token text has 2-D token vectors `[1, 0]`, `[0, 1]`, `[1, 1]`. Compute its mean-pooled, normalized embedding.",
-                "steps": [
-                  {
-                    "md": "Sum: `[1+0+1, 0+1+1] = [2, 2]`"
-                  },
-                  {
-                    "md": "Mean: divide by 3 tokens → `[0.667, 0.667]`"
-                  },
-                  {
-                    "md": "Length: $\\sqrt{0.667^2 + 0.667^2} \\approx 0.943$"
-                  },
-                  {
-                    "md": "Normalize: divide by the length → `[0.707, 0.707]`",
-                    "why_md": "After normalizing, only the direction is left, so the mean and the sum point the same way."
-                  }
-                ],
-                "answer_md": "`[0.707, 0.707]`, a unit vector at 45°."
-              }
-            },
-            {
-              "id": "blk-emb-pooling-04",
-              "block": {
-                "type": "callout",
-                "kind": "warning",
-                "md": [
-                  "Every embedding model has a **maximum input length**. `all-MiniLM-L6-v2` truncates input longer than **256 word pieces** (it was trained on 128). OpenAI's `text-embedding-3` models accept up to **8,192 tokens**.",
-                  "What happens past the limit depends on the library. sentence-transformers **silently truncates**: the tail of your text simply never makes it into the vector. The OpenAI API **rejects** the request instead."
-                ],
-                "title": "The silent truncation trap",
-                "misconception": "mc-embed-whole-doc"
-              }
-            },
-            {
-              "id": "blk-emb-pooling-05",
-              "block": {
-                "type": "callout",
-                "kind": "analogy",
-                "md": "Even within the limit, averaging a long text that covers ten topics gives a vector that is a little bit about everything, and strongly about nothing. That's **dilution**, and it's why we embed chunks rather than whole documents (two beats from now).",
-                "title": "Averaging a smoothie"
-              }
-            },
-            {
-              "id": "blk-emb-pooling-06",
-              "block": {
-                "type": "check",
-                "question": {
-                  "id": "q-truncation",
-                  "kind": "mcq",
-                  "difficulty": 2,
-                  "kcs": [
-                    "kc-pooling-limits"
-                  ],
-                  "prompt_md": "You embed a 3,000-word contract as **one** chunk with `all-MiniLM-L6-v2`. The termination clause is in the last paragraph. A user searches *“how can we terminate early?”*. What happens?",
-                  "options": [
-                    {
-                      "id": "a",
-                      "md": "The contract scores low: the termination clause was truncated and never embedded",
-                      "why_md": "Right. Only roughly the first 200 words fit in 256 word pieces. The rest of the contract is invisible to search.",
-                      "correct": true
-                    },
-                    {
-                      "id": "b",
-                      "md": "It's found, because the whole contract is in the index",
-                      "why_md": "The contract text is in your database, but its *vector* only reflects the first ~256 word pieces.",
-                      "misconception": "mc-embed-whole-doc"
-                    },
-                    {
-                      "id": "c",
-                      "md": "The library throws an error",
-                      "why_md": "sentence-transformers truncates silently. The OpenAI API would reject an over-limit input, but this model is local."
-                    }
-                  ],
-                  "est_seconds": 70
-                }
-              }
-            },
-            {
-              "id": "blk-emb-pooling-07",
-              "block": {
-                "type": "check",
-                "question": {
-                  "id": "q-meanpool",
-                  "kind": "numeric",
-                  "difficulty": 2,
-                  "kcs": [
-                    "kc-pooling-limits"
-                  ],
-                  "prompt_md": "Mean-pool the token vectors `[2, 0]` and `[0, 2]`, then normalize. What is the first coordinate? (3 decimals)",
-                  "answer": {
-                    "value": 0.707,
-                    "tolerance": 0.005,
-                    "common_wrong": [
-                      {
-                        "value": 1,
-                        "why_md": "The mean is `[1, 1]`, but you still need to normalize: divide by √2."
-                      }
-                    ]
-                  },
-                  "solution_md": "Mean $= [1, 1]$, length $\\sqrt2$, normalized $= [1/\\sqrt2, 1/\\sqrt2] \\approx [0.707, 0.707]$.",
-                  "est_seconds": 70
-                }
-              }
-            }
-          ]
-        }
+      "id": "mc-truncation-errors",
+      "statement": "Text longer than the model's limit always raises an error.",
+      "tags": [
+        "kc-truncation"
       ]
     }
   ],
-  "exit_ticket": [
-    "q-cp2-trunc"
-  ],
-  "recap": {
-    "pitfall": "Text past the max sequence length never reaches the vector, and many libraries do not warn you."
-  },
-  "depth_threads": [],
   "anticipated_doubts": [
     {
       "id": "d-pooling-order",
-      "beat": "b-pooling",
+      "beat": "b-lesson",
       "question": "Doesn't averaging lose the word order?",
       "match": [
         "word order",
@@ -259,7 +293,97 @@
           "est_seconds": 70
         }
       }
+    },
+    {
+      "id": "d-count-tokens",
+      "beat": "b-lesson",
+      "question": "How do I know whether my text fits the limit?",
+      "match": [
+        "how many tokens",
+        "count tokens",
+        "does it fit",
+        "too long",
+        "token count"
+      ],
+      "answer_md": "Count tokens with the model's own tokenizer, not words: the same sentence splits into different pieces in different models. For a quick estimate in English, divide the word count by ¾: 300 words is about 400 tokens. If a text is over the limit, split it before embedding rather than let the library cut it.",
+      "deeper_md": "Rare words split into several pieces, so technical text runs to more tokens per word than everyday prose.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Estimating from words",
+        "md": "A 150-word answer: 150 ÷ 0.75 = 200 tokens, inside 256. A 400-word article: 400 ÷ 0.75 ≈ 533 tokens, over 256, so its tail is cut off by `all-MiniLM-L6-v2`.",
+        "verify": {
+          "id": "q-br-count-tokens",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-truncation"
+          ],
+          "prompt_md": "About how many tokens is a 900-word English document?",
+          "options": [
+            {
+              "id": "a",
+              "md": "About 1,200",
+              "correct": true,
+              "why_md": "Right. 900 ÷ 0.75 = 1,200: each token is about ¾ of a word."
+            },
+            {
+              "id": "b",
+              "md": "About 675",
+              "correct": false,
+              "why_md": "That multiplies by ¾. Tokens are smaller than words, so there are more tokens than words."
+            }
+          ]
+        }
+      }
     }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-pooling-contextual",
+      "kind": "mechanism",
+      "title": "How attention makes each token vector depend on its neighbours",
+      "level": 3,
+      "status": "stub"
+    },
+    {
+      "id": "dt-pooling-long-input",
+      "kind": "edge",
+      "title": "Long-context embedding models and when they help",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
+  "schema": "adhy.topic/2",
+  "id": "emb-pooling",
+  "version": 3,
+  "title": "Pooling and token limits",
+  "size": "standard",
+  "est_min": 19,
+  "kcs": [
+    {
+      "id": "kc-pooling-limits",
+      "version": 2,
+      "statement": "Token vectors are pooled into one vector for the whole input."
+    },
+    {
+      "id": "kc-truncation",
+      "version": 1,
+      "statement": "Input past the model's max length is truncated, silently in some libraries."
+    }
+  ],
+  "mode_hint": "quiz",
+  "requires": [
+    "emb-model"
+  ],
+  "suggests": [],
+  "confusable_with": [],
+  "introduces": [
+    "pooling",
+    "max sequence length"
+  ],
+  "uses": [
+    "token",
+    "embedding model"
   ],
   "problem_ideas": [
     "Mean-pool three token vectors by hand",
@@ -279,8 +403,279 @@
       "entry": "max-seq-length"
     }
   ],
+  "mode": "quiz",
+  "exit_ticket": [
+    "q-cp2-trunc"
+  ],
+  "status": "drafted",
   "provenance": {
-    "origin": "static"
+    "origin": "static",
+    "job": "manual",
+    "note": "manual rewrite applied with tools/lesson-apply.mjs from emb-pooling.json on 2026-12-07"
   },
-  "status": "drafted"
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Pooling and token limits",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Pooling and token limits",
+          "kcs": [
+            "kc-pooling-limits",
+            "kc-truncation"
+          ],
+          "est_minutes": 16,
+          "blocks": [
+            {
+              "id": "blk-emb-pooling-f-01",
+              "block": {
+                "type": "prose",
+                "md": "You embed a 3,000-word contract as one text with `all-MiniLM-L6-v2`, using sentence-transformers. The termination clause is in the last paragraph. A user searches *how can we terminate early?*"
+              }
+            },
+            {
+              "id": "blk-emb-pooling-f-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-contract",
+                "form": "pick",
+                "prompt_md": "What happens to the contract in the results?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "It scores low: the clause never made it into the vector",
+                      "correct": true,
+                      "why_md": "The model reads only the first 256 word pieces, about 190 words. The rest is invisible to search."
+                    },
+                    {
+                      "id": "b",
+                      "md": "It is found: the whole contract is in the index",
+                      "why_md": "The text is stored, but its vector reflects only the opening."
+                    },
+                    {
+                      "id": "c",
+                      "md": "The library raises an error",
+                      "why_md": "sentence-transformers cuts over-long input off without a word."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-emb-pooling-f-03",
+              "block": {
+                "type": "prose",
+                "md": "**Pooling** turns a model's per-token vectors into one vector for the whole text, for example by averaging them. A model reads at most its **max sequence length** in tokens; text past it is cut off, silently in some libraries."
+              }
+            },
+            {
+              "id": "blk-emb-pooling-f-04",
+              "block": {
+                "type": "prose",
+                "title": "Every token gets its own vector first",
+                "md": "A model reads tokens: words or word pieces, about ¾ of an English word each. Inside the model, every token gets its own vector, shaped by the words around it. *bank* in *river bank* and *bank* in *bank loan* get different vectors.\n\nSearch needs one vector per text, so the model pools them. **Mean pooling** averages them, and the result is commonly scaled to length 1."
+              }
+            },
+            {
+              "id": "blk-emb-pooling-f-05",
+              "block": {
+                "type": "worked_example",
+                "title": "Mean pooling by hand",
+                "problem_md": "A 3-token text has 2-number token vectors `[1, 0]`, `[0, 1]` and `[1, 1]`. Find its pooled, normalised embedding.",
+                "steps": [
+                  {
+                    "md": "Sum: `[1+0+1, 0+1+1] = [2, 2]`."
+                  },
+                  {
+                    "md": "Mean: divide by 3 tokens, `[0.667, 0.667]`."
+                  },
+                  {
+                    "md": "Length: $\\sqrt{0.667^2 + 0.667^2} \\approx 0.943$. Divide by it: `[0.707, 0.707]`.",
+                    "why_md": "Normalising keeps only the direction."
+                  }
+                ],
+                "answer_md": "`[0.707, 0.707]`, a unit vector at 45°.",
+                "step_title": "Mean pooling is an average, then a rescale"
+              }
+            },
+            {
+              "id": "blk-emb-pooling-f-06",
+              "block": {
+                "type": "turn",
+                "id": "tn-meanpool-fill",
+                "form": "fill",
+                "prompt_md": "Your turn.",
+                "spec": {
+                  "text": "Mean-pool `[2, 0]` and `[0, 2]`, then normalise. The first coordinate is {{1}}.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "0.707",
+                      "options": [
+                        "1",
+                        "0.707",
+                        "0.5"
+                      ]
+                    }
+                  ]
+                },
+                "explain_md": "The mean is [1, 1], length √2, so [0.707, 0.707]. 1 skips the normalising."
+              }
+            },
+            {
+              "id": "blk-emb-pooling-f-07",
+              "block": {
+                "type": "prose",
+                "title": "Text past the limit never reaches the vector",
+                "md": "Every model has a max sequence length. `all-MiniLM-L6-v2` cuts input after **256 word pieces**; OpenAI's `text-embedding-3` models accept up to 8,192 tokens.\n\nPast the limit, libraries differ. sentence-transformers silently truncates: the tail never enters the vector. The OpenAI API rejects the request instead."
+              }
+            },
+            {
+              "id": "blk-emb-pooling-f-08",
+              "block": {
+                "type": "diagram",
+                "id": "dg-truncation",
+                "kind": "flow",
+                "title": "Where a long contract's tail goes",
+                "alt": "A 3,000-word contract enters all-MiniLM-L6-v2. Only the first 256 word pieces are read and mean-pooled into one vector. The rest of the text, including the termination clause, is cut off and never read.",
+                "spec": {
+                  "direction": "LR",
+                  "nodes": [
+                    {
+                      "id": "doc",
+                      "label": "3,000-word contract"
+                    },
+                    {
+                      "id": "head",
+                      "label": "First 256 pieces",
+                      "sub": "about 190 words"
+                    },
+                    {
+                      "id": "tail",
+                      "label": "The rest",
+                      "sub": "termination clause"
+                    },
+                    {
+                      "id": "vec",
+                      "label": "One pooled vector",
+                      "shape": "pill"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "doc",
+                      "to": "head",
+                      "label": "read"
+                    },
+                    {
+                      "from": "doc",
+                      "to": "tail",
+                      "label": "cut off",
+                      "dashed": true,
+                      "detail": "Silently dropped by sentence-transformers."
+                    },
+                    {
+                      "from": "head",
+                      "to": "vec",
+                      "label": "mean pooling"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-emb-pooling-f-09",
+              "block": {
+                "type": "prose",
+                "title": "Spot the texts that lose their tail",
+                "md": "You embed each text below with `all-MiniLM-L6-v2` (256 word pieces, about 190 words)."
+              }
+            },
+            {
+              "id": "blk-emb-pooling-f-10",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-truncated",
+                "form": "sort",
+                "prompt_md": "Sort each text.",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "whole",
+                      "label": "Read in full"
+                    },
+                    {
+                      "id": "cut",
+                      "label": "Tail cut off"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "A 12-word search query",
+                      "bucket": "whole"
+                    },
+                    {
+                      "id": "b",
+                      "md": "An 80-word FAQ answer",
+                      "bucket": "whole"
+                    },
+                    {
+                      "id": "c",
+                      "md": "A 120-word product description",
+                      "bucket": "whole"
+                    },
+                    {
+                      "id": "d",
+                      "md": "A 600-word blog post",
+                      "bucket": "cut"
+                    },
+                    {
+                      "id": "e",
+                      "md": "A 3,000-word contract",
+                      "bucket": "cut"
+                    }
+                  ]
+                },
+                "explain_md": "At about ¾ of a word per token, 120 words is about 160 tokens and fits; 600 words is about 800 tokens, far past 256."
+              }
+            },
+            {
+              "id": "blk-emb-pooling-f-11",
+              "block": {
+                "type": "remember",
+                "ask": "Your 3,000-word contract is in the index. Why can a search still miss its last clause?",
+                "points": [
+                  "A model gives each token a vector; pooling, such as averaging, turns them into one.",
+                  "Text past the max sequence length is cut off and never reaches the vector.",
+                  "Some libraries truncate silently; others, like the OpenAI API, reject the input."
+                ],
+                "pitfall": "Embedding a whole long document as one text: the tail past the max sequence length never reaches the vector, and many libraries do not warn you."
+              }
+            },
+            {
+              "id": "blk-emb-pooling-f-12",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Other ways to pool",
+                "md": "Mean pooling is the sentence-transformers default. **CLS pooling** uses the vector of a special first token that was trained to summarise the text. **Last-token pooling** is used by some embedders built on decoder LLMs. Whichever is used, the pooled vector is then commonly scaled to length 1."
+              }
+            },
+            {
+              "id": "blk-emb-pooling-f-13",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Averaging a smoothie",
+                "md": "Even within the limit, averaging a long text that covers ten topics gives a vector that is a little bit about everything and strongly about nothing. That is **dilution**. It is why long documents are split into shorter passages before embedding, which the *Chunking* lesson covers."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

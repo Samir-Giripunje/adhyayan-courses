@@ -1,7 +1,398 @@
 {
+  "hook": {
+    "md": "A query needs its nearest neighbour among 150 points. Brute force measures all 150 distances. A graph index links each point to a few near neighbours, and the search walks those links, always stepping to a point closer to the query.",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-greedy-stuck",
+      "form": "pick",
+      "prompt_md": "Can a walk that only ever steps closer stop before it reaches the true nearest point?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Yes: it can stop where no neighbour is closer",
+            "correct": true,
+            "why_md": "A closer point can sit two hops away, behind a neighbour that is farther from the query."
+          },
+          {
+            "id": "b",
+            "md": "No: stepping closer every time must end at the nearest point",
+            "why_md": "That would need every point linked to the nearest one. Links are local, so the walk can stall."
+          }
+        ]
+      },
+      "explain_md": "Such a walk can stall at a dead end. HNSW keeps several candidates so it can get past one."
+    }
+  },
+  "answer": "**HNSW** (Hierarchical Navigable Small World) is an ANN index: a layered graph linking each vector to near neighbours. A search walks it greedily from a sparse top layer down, keeping the **efSearch** best candidates to escape dead ends.",
+  "flow": [
+    {
+      "kind": "example",
+      "title": "Greedy walks can stall short of the nearest",
+      "md": "On one layer, a search runs like this:\n\n1. Start at an entry point and measure its neighbours' distances to the query.\n2. Hop to the closest neighbour, if it is closer than where you stand.\n3. Stop when no neighbour is closer.\n\nWith efSearch (ef) = 1, the walk can stop at a **local minimum**: no neighbour is closer, yet the nearest point lies elsewhere. A wider beam keeps the ef best candidates and steps around it.",
+      "block": {
+        "type": "visual",
+        "id": "v-hnsw",
+        "widget": "hnsw",
+        "title": "Walk the graph",
+        "goal_md": "Place the query, then press **Step** to watch the greedy walk: top layer, then down. Try `ef = 1` (pure greedy) and then a wider beam.",
+        "alt": "A 2-D proximity graph of 150 points with two sparse upper layers drawn above. Pressing Step advances the search one hop and highlights the current node, its neighbours and the path. At the end a readout says whether the true nearest neighbour was found and how many distances were computed.",
+        "tasks": [
+          {
+            "id": "t1",
+            "prompt": "With **ef = 1**, find a query where the walk ends at a **local minimum**: it stops, but not at the true nearest neighbour.",
+            "when": {
+              "all": [
+                {
+                  "var": "ef",
+                  "op": "==",
+                  "value": 1
+                },
+                {
+                  "var": "done",
+                  "op": "==",
+                  "value": 1
+                },
+                {
+                  "var": "found_true_nn",
+                  "op": "==",
+                  "value": 0
+                }
+              ]
+            },
+            "aha_md": "Greedy search stops when no neighbour is closer, even if a better point is two hops away. That's why real searches keep a beam (`efSearch`) of candidates."
+          },
+          {
+            "id": "t2",
+            "prompt": "Find the true nearest neighbour while computing **fewer than 75 distances** (brute force would need 150).",
+            "when": {
+              "all": [
+                {
+                  "var": "done",
+                  "op": "==",
+                  "value": 1
+                },
+                {
+                  "var": "found_true_nn",
+                  "op": "==",
+                  "value": 1
+                },
+                {
+                  "var": "distance_computations",
+                  "op": "<",
+                  "value": 75
+                }
+              ]
+            },
+            "aha_md": "That's ANN in one sentence: the right answer from a fraction of the comparisons. The saving grows with N, because hops grow roughly like log N."
+          }
+        ],
+        "params": {
+          "points": 150,
+          "M": 4,
+          "ef": 1
+        }
+      }
+    },
+    {
+      "kind": "explain",
+      "title": "Sparse upper layers give the walk long jumps",
+      "md": "Every vector sits on layer 0. Each one also reaches higher layers with exponentially falling probability, so upper layers hold a few points joined by long links, like motorways above city streets.\n\nA search starts at the top, makes long jumps, and drops a layer whenever it cannot get closer. On layer 0 it finishes with the beam.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-hnsw-layers",
+        "kind": "flow",
+        "title": "One search, top layer to bottom",
+        "alt": "A search enters at the top layer, which has few points and long links. It drops to the middle layer, which has more points, then to layer 0, which holds every point. There a beam of efSearch candidates returns the nearest neighbours.",
+        "spec": {
+          "direction": "TB",
+          "nodes": [
+            {
+              "id": "l2",
+              "label": "Top layer",
+              "sub": "few points, long links"
+            },
+            {
+              "id": "l1",
+              "label": "Middle layer",
+              "sub": "more points"
+            },
+            {
+              "id": "l0",
+              "label": "Layer 0",
+              "sub": "every point"
+            },
+            {
+              "id": "out",
+              "label": "Nearest neighbours",
+              "shape": "pill"
+            }
+          ],
+          "edges": [
+            {
+              "from": "l2",
+              "to": "l1",
+              "label": "drop down",
+              "detail": "No neighbour on this layer is closer."
+            },
+            {
+              "from": "l1",
+              "to": "l0",
+              "label": "drop down"
+            },
+            {
+              "from": "l0",
+              "to": "out",
+              "label": "beam of efSearch",
+              "detail": "The ef best candidates found on layer 0."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "kind": "explain",
+      "title": "Build-time knobs need a rebuild; efSearch does not",
+      "md": "Three knobs trade recall for cost. **M** (links per point) and efConstruction are fixed when the index is built, so changing them means a rebuild. efSearch is set per query, so you can turn it at any time.",
+      "block": {
+        "type": "compare",
+        "title": "HNSW knobs",
+        "columns": [
+          "Knob",
+          "Set at",
+          "Raising it buys",
+          "It costs"
+        ],
+        "rows": [
+          [
+            "`M`, links per point",
+            "Build",
+            "Higher recall",
+            "Memory and build time"
+          ],
+          [
+            "`efConstruction`",
+            "Build",
+            "A better graph, higher recall",
+            "Slower build"
+          ],
+          [
+            "`efSearch`",
+            "Each query",
+            "Higher recall",
+            "Higher latency"
+          ]
+        ]
+      }
+    },
+    {
+      "kind": "try",
+      "title": "Turn the query-time knob first",
+      "md": "Users report that relevant items are sometimes missing from your HNSW search. Latency has room to spare.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-hnsw-first-knob",
+        "form": "pick",
+        "prompt_md": "What do you change first?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Raise `efSearch`",
+              "correct": true,
+              "why_md": "A wider beam finds more true neighbours, needs no rebuild, and uses the spare latency."
+            },
+            {
+              "id": "b",
+              "md": "Raise `M` and rebuild",
+              "why_md": "That would also lift recall, but it costs memory and a full rebuild. Try the query-time knob first."
+            },
+            {
+              "id": "c",
+              "md": "Lower `M`",
+              "why_md": "That would make the graph sparser, so the walk stalls more often and recall falls."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "recap": {
+    "ask": "Why does HNSW keep a beam of candidates instead of following the single closest neighbour?",
+    "points": [
+      "HNSW walks a layered graph greedily: long jumps on top, refinement on layer 0.",
+      "M and efConstruction buy recall with memory and build time, fixed at build.",
+      "efSearch buys recall with latency, per query, with no rebuild."
+    ],
+    "pitfall": "Rebuilding with a bigger M to fix missing results, when raising efSearch would do it without a rebuild."
+  },
+  "deeper": [
+    {
+      "title": "Real defaults, and HNSW against IVF",
+      "md": "pgvector's defaults are `m = 16`, `ef_construction = 64` and `hnsw.ef_search = 40`. Compared with IVF, HNSW usually gives a better speed and recall trade-off and takes new vectors one at a time, with no retraining. It costs more memory, because the links are stored in RAM next to the vectors, and it builds more slowly."
+    },
+    {
+      "title": "Where the name comes from",
+      "md": "HNSW was introduced by Malkov and Yashunin (2016, published 2018) and is the most widely used ANN index today. \"Navigable small world\" describes graphs where a few hops cross the whole dataset, as a few acquaintances link any two people. The layers add the \"hierarchical\" part: the number of hops grows roughly like log N, so the saving over brute force grows as N grows."
+    }
+  ],
+  "visual_fit": {
+    "kind": "widget",
+    "why": "A greedy walk is a path that stalls or succeeds depending on where the query sits and how wide the beam is; stepping it shows both."
+  },
+  "glossary": [
+    {
+      "term": "HNSW",
+      "md": "An ANN index built on a layered proximity graph, searched greedily from the top layer down."
+    },
+    {
+      "term": "quantization",
+      "md": "Storing numbers with fewer bits (float16, int8, binary, PQ codes) to save memory."
+    },
+    {
+      "term": "efSearch",
+      "md": "The number of candidates an HNSW search keeps on layer 0. Higher means better recall and higher latency; set per query, no rebuild."
+    },
+    {
+      "term": "M",
+      "md": "In HNSW, the number of links each point keeps to its near neighbours. Set at build time."
+    },
+    {
+      "term": "local minimum",
+      "md": "A point where no neighbour is closer to the query, though the true nearest point lies elsewhere. A pure greedy walk stops there."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-greedy-finds-nearest",
+      "statement": "A graph walk that always steps closer to the query must end at the true nearest neighbour.",
+      "tags": [
+        "kc-hnsw"
+      ]
+    },
+    {
+      "id": "mc-hnsw-recall-needs-rebuild",
+      "statement": "Improving HNSW recall always means rebuilding the index with a larger M.",
+      "tags": [
+        "kc-hnsw-build",
+        "kc-hnsw-efsearch"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-hnsw-layers",
+      "beat": "b-lesson",
+      "question": "Why do the upper HNSW layers make search faster?",
+      "match": [
+        "layer",
+        "upper",
+        "hierarch",
+        "why faster",
+        "hnsw"
+      ],
+      "answer_md": "The upper layers hold a few nodes connected by **long-range** links, like motorways. Searching starts there and covers big distances in a few hops, then drops to denser layers to refine (city streets). Without them, a greedy walk on the dense bottom graph would need many small hops to cross the dataset.",
+      "deeper_md": "Driving across a country: you take the motorway to the right region, then main roads to the town, then local streets to the house. Starting on local streets would take forever.",
+      "bridge": {
+        "kind": "analogy",
+        "title": "Motorways, main roads, streets",
+        "md": [
+          "- **Top layer:** very few nodes and long links. 1–3 hops get you to the right region.\n- **Middle layers:** more nodes. Get you to the right neighbourhood.\n- **Layer 0:** every node. A beam of `efSearch` candidates refines the exact neighbours.",
+          "Each vector reaches higher layers with exponentially lower probability, so the number of hops grows roughly like log N."
+        ],
+        "verify": {
+          "id": "q-br-hnsw",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-hnsw"
+          ],
+          "prompt_md": "Remove HNSW's upper layers (keep only layer 0). What gets worse first?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Search speed: many more hops to reach the query's region",
+              "why_md": "Right.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "Memory goes up",
+              "why_md": "Upper layers cost a little memory, so removing them saves some."
+            },
+            {
+              "id": "c",
+              "md": "Results become exact",
+              "why_md": "Greedy search on one layer is still approximate."
+            }
+          ],
+          "est_seconds": 70
+        }
+      }
+    },
+    {
+      "id": "d-hnsw-ef-or-m",
+      "beat": "b-lesson",
+      "question": "Should I raise efSearch or M to get better recall?",
+      "match": [
+        "efsearch or m",
+        "raise m",
+        "which knob",
+        "better recall",
+        "increase m"
+      ],
+      "answer_md": "Try efSearch first. It is read at query time, so you can raise it without touching the index, and you pay only in latency. M is baked into the graph when it is built: raising it costs memory for the extra links and a full rebuild. Reach for M when efSearch is already high and recall is still short.",
+      "deeper_md": "efSearch is how hard you look; M is how many roads the map has. Looking harder is free to try. Adding roads means redrawing the map.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Query-time knob against build-time knob",
+        "md": "efSearch 40 → 100: no rebuild, each query a little slower. M 16 → 32: a full rebuild, about twice the link memory, and a slower build.",
+        "verify": {
+          "id": "q-br-hnsw-ef-or-m",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-hnsw-efsearch",
+            "kc-hnsw-build"
+          ],
+          "prompt_md": "You need better recall tonight, and you cannot rebuild the index until next week. Which knob can you turn?",
+          "options": [
+            {
+              "id": "a",
+              "md": "efSearch",
+              "correct": true,
+              "why_md": "Right. It is a query-time setting, so it changes without a rebuild."
+            },
+            {
+              "id": "b",
+              "md": "M",
+              "correct": false,
+              "why_md": "M is fixed when the graph is built. Changing it needs the rebuild you cannot do yet."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-hnsw-memory",
+      "kind": "math",
+      "title": "How much memory HNSW's links take",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-hnsw-updates",
+      "kind": "edge",
+      "title": "Inserting and deleting vectors in a live HNSW graph",
+      "level": 3,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "emb-hnsw",
-  "version": 1,
+  "version": 2,
   "title": "HNSW",
   "size": "standard",
   "est_min": 29,
@@ -23,7 +414,6 @@
     }
   ],
   "mode_hint": "quiz",
-  "mode": "quiz",
   "requires": [
     "emb-exact-cost"
   ],
@@ -40,43 +430,102 @@
   "uses": [
     "ANN"
   ],
-  "misconceptions": [],
-  "glossary": [
+  "problem_ideas": [
+    "Trace a greedy search on a 10-node graph",
+    "Predict recall at efSearch 10 and 100",
+    "Estimate link memory for M = 16 and 10M vectors",
+    "Tune efSearch to recall@10 ≥ 0.95 of exact",
+    "Explain why the top layer has so few nodes",
+    "Choose between IVF and HNSW for a corpus that changes hourly"
+  ],
+  "sources": [
     {
-      "term": "HNSW",
-      "md": "An ANN index built on a layered proximity graph, searched greedily from the top layer down."
+      "source": "roadmap-ai-engineer",
+      "entry": "indexing-embeddings"
     },
     {
-      "term": "quantization",
-      "md": "Storing numbers with fewer bits (float16, int8, binary, PQ codes) to save memory."
+      "source": "strata-pack",
+      "entry": "advanced/b-hnsw"
+    },
+    {
+      "source": "faiss-docs",
+      "entry": "hnsw"
     }
   ],
+  "mode": "quiz",
+  "exit_ticket": [
+    "q-cp3-hnsw"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "manual",
+    "note": "manual rewrite applied with tools/lesson-apply.mjs from emb-hnsw.json on 2026-12-07"
+  },
   "parts": [
     {
-      "id": "emb-hnsw-p1",
-      "title": "HNSW: a highway system for vectors",
+      "id": "p1",
+      "title": "HNSW",
       "beats": [
         {
-          "id": "b-hnsw",
-          "title": "HNSW: a highway system for vectors",
+          "id": "b-lesson",
+          "title": "HNSW",
           "kcs": [
-            "kc-hnsw"
+            "kc-hnsw",
+            "kc-hnsw-build",
+            "kc-hnsw-efsearch"
           ],
-          "est_minutes": 12,
+          "est_minutes": 26,
           "blocks": [
             {
-              "id": "blk-emb-hnsw-01",
+              "id": "blk-emb-hnsw-f-01",
               "block": {
                 "type": "prose",
-                "md": [
-                  "**HNSW** (Hierarchical Navigable Small World, Malkov & Yashunin 2016/2018) is the most widely used ANN index today. Build it up in two steps.",
-                  "**A proximity graph.** Connect every vector to up to `M` of its near neighbours. To search, start anywhere and **hop greedily**: move to whichever neighbour is closer to the query, and stop when no neighbour is closer. Graphs like this are “navigable”: a few hops cross the whole dataset.",
-                  "**Express layers.** Hopping across a huge layer-0 graph takes many steps, so HNSW adds sparser layers on top, like motorways above city streets. Each vector reaches layer $\\ell$ with exponentially decreasing probability. A search starts at the top, makes long jumps, and drops down a layer whenever it can't get closer. It finishes on layer 0 with a **beam** of the `efSearch` best candidates, not just one, so it can escape dead ends."
-                ]
+                "md": "A query needs its nearest neighbour among 150 points. Brute force measures all 150 distances. A graph index links each point to a few near neighbours, and the search walks those links, always stepping to a point closer to the query."
               }
             },
             {
-              "id": "blk-emb-hnsw-02",
+              "id": "blk-emb-hnsw-f-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-greedy-stuck",
+                "form": "pick",
+                "prompt_md": "Can a walk that only ever steps closer stop before it reaches the true nearest point?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Yes: it can stop where no neighbour is closer",
+                      "correct": true,
+                      "why_md": "A closer point can sit two hops away, behind a neighbour that is farther from the query."
+                    },
+                    {
+                      "id": "b",
+                      "md": "No: stepping closer every time must end at the nearest point",
+                      "why_md": "That would need every point linked to the nearest one. Links are local, so the walk can stall."
+                    }
+                  ]
+                },
+                "explain_md": "Such a walk can stall at a dead end. HNSW keeps several candidates so it can get past one."
+              }
+            },
+            {
+              "id": "blk-emb-hnsw-f-03",
+              "block": {
+                "type": "prose",
+                "md": "**HNSW** (Hierarchical Navigable Small World) is an ANN index: a layered graph linking each vector to near neighbours. A search walks it greedily from a sparse top layer down, keeping the **efSearch** best candidates to escape dead ends."
+              }
+            },
+            {
+              "id": "blk-emb-hnsw-f-04",
+              "block": {
+                "type": "prose",
+                "title": "Greedy walks can stall short of the nearest",
+                "md": "On one layer, a search runs like this:\n\n1. Start at an entry point and measure its neighbours' distances to the query.\n2. Hop to the closest neighbour, if it is closer than where you stand.\n3. Stop when no neighbour is closer.\n\nWith efSearch (ef) = 1, the walk can stop at a **local minimum**: no neighbour is closer, yet the nearest point lies elsewhere. A wider beam keeps the ef best candidates and steps around it."
+              }
+            },
+            {
+              "id": "blk-emb-hnsw-f-05",
               "block": {
                 "type": "visual",
                 "id": "v-hnsw",
@@ -142,32 +591,102 @@
               }
             },
             {
-              "id": "blk-emb-hnsw-03",
+              "id": "blk-emb-hnsw-f-06",
+              "block": {
+                "type": "prose",
+                "title": "Sparse upper layers give the walk long jumps",
+                "md": "Every vector sits on layer 0. Each one also reaches higher layers with exponentially falling probability, so upper layers hold a few points joined by long links, like motorways above city streets.\n\nA search starts at the top, makes long jumps, and drops a layer whenever it cannot get closer. On layer 0 it finishes with the beam."
+              }
+            },
+            {
+              "id": "blk-emb-hnsw-f-07",
+              "block": {
+                "type": "diagram",
+                "id": "dg-hnsw-layers",
+                "kind": "flow",
+                "title": "One search, top layer to bottom",
+                "alt": "A search enters at the top layer, which has few points and long links. It drops to the middle layer, which has more points, then to layer 0, which holds every point. There a beam of efSearch candidates returns the nearest neighbours.",
+                "spec": {
+                  "direction": "TB",
+                  "nodes": [
+                    {
+                      "id": "l2",
+                      "label": "Top layer",
+                      "sub": "few points, long links"
+                    },
+                    {
+                      "id": "l1",
+                      "label": "Middle layer",
+                      "sub": "more points"
+                    },
+                    {
+                      "id": "l0",
+                      "label": "Layer 0",
+                      "sub": "every point"
+                    },
+                    {
+                      "id": "out",
+                      "label": "Nearest neighbours",
+                      "shape": "pill"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "l2",
+                      "to": "l1",
+                      "label": "drop down",
+                      "detail": "No neighbour on this layer is closer."
+                    },
+                    {
+                      "from": "l1",
+                      "to": "l0",
+                      "label": "drop down"
+                    },
+                    {
+                      "from": "l0",
+                      "to": "out",
+                      "label": "beam of efSearch",
+                      "detail": "The ef best candidates found on layer 0."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-emb-hnsw-f-08",
+              "block": {
+                "type": "prose",
+                "title": "Build-time knobs need a rebuild; efSearch does not",
+                "md": "Three knobs trade recall for cost. **M** (links per point) and efConstruction are fixed when the index is built, so changing them means a rebuild. efSearch is set per query, so you can turn it at any time."
+              }
+            },
+            {
+              "id": "blk-emb-hnsw-f-09",
               "block": {
                 "type": "compare",
                 "title": "HNSW knobs",
                 "columns": [
                   "Knob",
-                  "When",
-                  "Raising it…",
-                  "Costs"
+                  "Set at",
+                  "Raising it buys",
+                  "It costs"
                 ],
                 "rows": [
                   [
-                    "`M` (links per node)",
+                    "`M`, links per point",
                     "Build",
-                    "Better recall, more robust graph",
-                    "Memory (links per vector) and build time"
+                    "Higher recall",
+                    "Memory and build time"
                   ],
                   [
                     "`efConstruction`",
                     "Build",
-                    "Better-quality graph",
+                    "A better graph, higher recall",
                     "Slower build"
                   ],
                   [
                     "`efSearch`",
-                    "Query",
+                    "Each query",
                     "Higher recall",
                     "Higher latency"
                   ]
@@ -175,170 +694,76 @@
               }
             },
             {
-              "id": "blk-emb-hnsw-04",
+              "id": "blk-emb-hnsw-f-10",
               "block": {
-                "type": "callout",
-                "kind": "production",
-                "md": "pgvector defaults: `m = 16`, `ef_construction = 64`, `hnsw.ef_search = 40`. Compared with IVF, HNSW usually gives a better speed/recall trade-off and handles inserts incrementally. It costs more memory (the vectors plus the links, in RAM) and builds more slowly.",
-                "title": "Real defaults"
+                "type": "prose",
+                "title": "Turn the query-time knob first",
+                "md": "Users report that relevant items are sometimes missing from your HNSW search. Latency has room to spare."
               }
             },
             {
-              "id": "blk-emb-hnsw-05",
+              "id": "blk-emb-hnsw-f-11",
               "block": {
-                "type": "check",
-                "question": {
-                  "id": "q-hnsw-ef",
-                  "kind": "mcq",
-                  "difficulty": 2,
-                  "kcs": [
-                    "kc-hnsw"
-                  ],
-                  "prompt_md": "Users report that relevant items are sometimes missing from your HNSW-backed search. Latency has headroom. What's the first knob to try?",
+                "type": "turn",
+                "id": "tn-hnsw-first-knob",
+                "form": "pick",
+                "prompt_md": "What do you change first?",
+                "spec": {
                   "options": [
                     {
                       "id": "a",
                       "md": "Raise `efSearch`",
-                      "why_md": "Right. It's a query-time knob: a wider beam means higher recall, no rebuild, and some extra latency.",
-                      "correct": true
+                      "correct": true,
+                      "why_md": "A wider beam finds more true neighbours, needs no rebuild, and uses the spare latency."
                     },
                     {
                       "id": "b",
-                      "md": "Lower `M`",
-                      "why_md": "Fewer links make the graph sparser, which hurts recall (and needs a rebuild)."
+                      "md": "Raise `M` and rebuild",
+                      "why_md": "That would also lift recall, but it costs memory and a full rebuild. Try the query-time knob first."
                     },
                     {
                       "id": "c",
-                      "md": "Switch to cosine",
-                      "why_md": "The metric isn't the issue. Recall is a property of the index search."
+                      "md": "Lower `M`",
+                      "why_md": "That would make the graph sparser, so the walk stalls more often and recall falls."
                     }
-                  ],
-                  "est_seconds": 70
+                  ]
                 }
               }
             },
             {
-              "id": "blk-emb-hnsw-06",
+              "id": "blk-emb-hnsw-f-12",
               "block": {
-                "type": "check",
-                "question": {
-                  "id": "q-hnsw-local-min",
-                  "kind": "mcq",
-                  "difficulty": 2,
-                  "kcs": [
-                    "kc-hnsw"
-                  ],
-                  "prompt_md": "In a pure greedy graph walk (`ef = 1`), the search stops at a node whose neighbours are all farther from the query, but the true nearest neighbour is elsewhere. This is called:",
-                  "options": [
-                    {
-                      "id": "a",
-                      "md": "A local minimum",
-                      "why_md": "Right. Greedy descent got stuck. Beam search (ef > 1) and the upper layers' long jumps make this rarer.",
-                      "correct": true
-                    },
-                    {
-                      "id": "b",
-                      "md": "A hash collision",
-                      "why_md": "There's no hashing in HNSW."
-                    },
-                    {
-                      "id": "c",
-                      "md": "Quantization error",
-                      "why_md": "No compression is involved here."
-                    }
-                  ],
-                  "est_seconds": 70
-                }
+                "type": "remember",
+                "ask": "Why does HNSW keep a beam of candidates instead of following the single closest neighbour?",
+                "points": [
+                  "HNSW walks a layered graph greedily: long jumps on top, refinement on layer 0.",
+                  "M and efConstruction buy recall with memory and build time, fixed at build.",
+                  "efSearch buys recall with latency, per query, with no rebuild."
+                ],
+                "pitfall": "Rebuilding with a bigger M to fix missing results, when raising efSearch would do it without a rebuild."
+              }
+            },
+            {
+              "id": "blk-emb-hnsw-f-13",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Real defaults, and HNSW against IVF",
+                "md": "pgvector's defaults are `m = 16`, `ef_construction = 64` and `hnsw.ef_search = 40`. Compared with IVF, HNSW usually gives a better speed and recall trade-off and takes new vectors one at a time, with no retraining. It costs more memory, because the links are stored in RAM next to the vectors, and it builds more slowly."
+              }
+            },
+            {
+              "id": "blk-emb-hnsw-f-14",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Where the name comes from",
+                "md": "HNSW was introduced by Malkov and Yashunin (2016, published 2018) and is the most widely used ANN index today. \"Navigable small world\" describes graphs where a few hops cross the whole dataset, as a few acquaintances link any two people. The layers add the \"hierarchical\" part: the number of hops grows roughly like log N, so the saving over brute force grows as N grows."
               }
             }
           ]
         }
       ]
     }
-  ],
-  "exit_ticket": [
-    "q-cp3-hnsw"
-  ],
-  "recap": {
-    "pitfall": "Raising efSearch buys recall with latency; raising M buys recall with memory and build time."
-  },
-  "depth_threads": [],
-  "anticipated_doubts": [
-    {
-      "id": "d-hnsw-layers",
-      "beat": "b-hnsw",
-      "question": "Why do the upper HNSW layers make search faster?",
-      "match": [
-        "layer",
-        "upper",
-        "hierarch",
-        "why faster",
-        "hnsw"
-      ],
-      "answer_md": "The upper layers hold a few nodes connected by **long-range** links, like motorways. Searching starts there and covers big distances in a few hops, then drops to denser layers to refine (city streets). Without them, a greedy walk on the dense bottom graph would need many small hops to cross the dataset.",
-      "deeper_md": "Driving across a country: you take the motorway to the right region, then main roads to the town, then local streets to the house. Starting on local streets would take forever.",
-      "bridge": {
-        "kind": "analogy",
-        "title": "Motorways, main roads, streets",
-        "md": [
-          "- **Top layer:** very few nodes and long links. 1–3 hops get you to the right region.\n- **Middle layers:** more nodes. Get you to the right neighbourhood.\n- **Layer 0:** every node. A beam of `efSearch` candidates refines the exact neighbours.",
-          "Each vector reaches higher layers with exponentially lower probability, so the number of hops grows roughly like log N."
-        ],
-        "verify": {
-          "id": "q-br-hnsw",
-          "kind": "mcq",
-          "difficulty": 2,
-          "kcs": [
-            "kc-hnsw"
-          ],
-          "prompt_md": "Remove HNSW's upper layers (keep only layer 0). What gets worse first?",
-          "options": [
-            {
-              "id": "a",
-              "md": "Search speed: many more hops to reach the query's region",
-              "why_md": "Right.",
-              "correct": true
-            },
-            {
-              "id": "b",
-              "md": "Memory goes up",
-              "why_md": "Upper layers cost a little memory, so removing them saves some."
-            },
-            {
-              "id": "c",
-              "md": "Results become exact",
-              "why_md": "Greedy search on one layer is still approximate."
-            }
-          ],
-          "est_seconds": 70
-        }
-      }
-    }
-  ],
-  "problem_ideas": [
-    "Trace a greedy search on a 10-node graph",
-    "Predict recall at efSearch 10 and 100",
-    "Estimate link memory for M = 16 and 10M vectors",
-    "Tune efSearch to recall@10 ≥ 0.95 of exact",
-    "Explain why the top layer has so few nodes",
-    "Choose between IVF and HNSW for a corpus that changes hourly"
-  ],
-  "sources": [
-    {
-      "source": "roadmap-ai-engineer",
-      "entry": "indexing-embeddings"
-    },
-    {
-      "source": "strata-pack",
-      "entry": "advanced/b-hnsw"
-    },
-    {
-      "source": "faiss-docs",
-      "entry": "hnsw"
-    }
-  ],
-  "provenance": {
-    "origin": "static"
-  },
-  "status": "drafted"
+  ]
 }
