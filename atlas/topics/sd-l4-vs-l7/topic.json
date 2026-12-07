@@ -1,4 +1,407 @@
 {
+  "hook": {
+    "md": "An online shop serves pages at /shop and videos at /video. Video needs big servers, so it gets its own pool. All traffic reaches one load balancer on port 443. That balancer sees only each connection's IP address and port. Can it send /video requests to the video pool?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-route",
+      "form": "pick",
+      "prompt_md": "Can the balancer split /video from /shop using only the IP address and port?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Yes, the IP address and port are enough",
+            "why_md": "That would mean the address or port changes with the path. Every page and video arrives on the same address and port 443.",
+            "misconception": "mc-l4-reads-path"
+          },
+          {
+            "id": "b",
+            "md": "No, it must read inside the request",
+            "correct": true,
+            "why_md": "The path is written inside the HTTP request, not in the address or port."
+          },
+          {
+            "id": "c",
+            "md": "No balancer can ever split by path",
+            "why_md": "That would rule out balancers that do read the request. Some do, and they can route by path."
+          }
+        ]
+      },
+      "explain_md": "The path is inside the HTTP request. A balancer that looks only at address and port never sees it, so something that reads the request is needed."
+    }
+  },
+  "answer": "A **layer 4 load balancer** picks a backend using only the IP address and port, without reading the request. A **layer 7 load balancer** reads the HTTP request, so it can route by path, host or header.",
+  "flow": [
+    {
+      "id": "s-same-request-two-views",
+      "kind": "example",
+      "title": "The same request, seen two ways",
+      "md": "A browser asks for /video/intro on port 443.\n\n1. Layer 4 sees the address and port 443. It picks a server and passes the bytes on unread. The path stays hidden.\n2. Layer 7 reads `GET /video/intro`, sees the path starts with /video, and sends it to the video pool.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-two-balancers",
+        "kind": "sequence",
+        "title": "One request, two balancers",
+        "alt": "A browser asks for a video. A layer 4 balancer sees only the address and port 443 and forwards the bytes to any server. A layer 7 balancer reads the request path and sends it to the video pool.",
+        "spec": {
+          "participants": [
+            {
+              "id": "b",
+              "label": "Browser"
+            },
+            {
+              "id": "l4",
+              "label": "Layer 4 balancer"
+            },
+            {
+              "id": "l7",
+              "label": "Layer 7 balancer"
+            },
+            {
+              "id": "s",
+              "label": "Any server"
+            },
+            {
+              "id": "v",
+              "label": "Video pool"
+            }
+          ],
+          "messages": [
+            {
+              "from": "b",
+              "to": "l4",
+              "label": "connect, port 443",
+              "step": 1
+            },
+            {
+              "from": "l4",
+              "to": "s",
+              "label": "forward bytes unread",
+              "step": 1
+            },
+            {
+              "from": "b",
+              "to": "l7",
+              "label": "GET /video/intro",
+              "step": 2
+            },
+            {
+              "from": "l7",
+              "to": "v",
+              "label": "route by path",
+              "step": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-what-each-layer-reads",
+      "kind": "explain",
+      "title": "Reading the request has a price",
+      "md": "A layer 4 balancer is fast and works for any TCP or UDP traffic, such as a game on UDP port 7777. A layer 7 balancer **terminates** the client connection: it ends the client's connection itself, reads the request, and opens its own connection to a backend. That costs more CPU, and it buys routing by path, host or header, called path-based routing.",
+      "block": {
+        "type": "compare",
+        "title": "Layer 4 and layer 7 side by side",
+        "columns": [
+          "",
+          "Layer 4",
+          "Layer 7"
+        ],
+        "rows": [
+          [
+            "Reads",
+            "IP address and port",
+            "The whole HTTP request"
+          ],
+          [
+            "Routes by",
+            "Address and port only",
+            "Path, host or header"
+          ],
+          [
+            "Traffic",
+            "Any TCP or UDP",
+            "HTTP and similar protocols"
+          ],
+          [
+            "CPU cost",
+            "Low",
+            "Higher"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-sort-the-rules",
+      "kind": "try",
+      "title": "Sort six routing rules",
+      "md": "Each rule says what the balancer must look at.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-rules",
+        "form": "sort",
+        "prompt_md": "Which layer can enforce each rule?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "l4",
+              "label": "Layer 4 can do it"
+            },
+            {
+              "id": "l7",
+              "label": "Needs layer 7"
+            }
+          ],
+          "items": [
+            {
+              "id": "i1",
+              "md": "Send UDP port 7777 to game servers",
+              "bucket": "l4",
+              "why_md": "UDP and the port are visible without reading any request."
+            },
+            {
+              "id": "i2",
+              "md": "Send /api to the API pool",
+              "bucket": "l7",
+              "why_md": "The path is inside the HTTP request, so the balancer must read it."
+            },
+            {
+              "id": "i3",
+              "md": "Spread port 443 connections evenly",
+              "bucket": "l4",
+              "why_md": "Spreading connections needs only the address and port."
+            },
+            {
+              "id": "i4",
+              "md": "Send a beta header to a test pool",
+              "bucket": "l7",
+              "why_md": "Headers are part of the request, which only layer 7 reads."
+            },
+            {
+              "id": "i5",
+              "md": "Keep each client IP on one server",
+              "bucket": "l4",
+              "why_md": "The client's IP address is visible at layer 4, so it can be hashed."
+            },
+            {
+              "id": "i6",
+              "md": "Send host images.shop.example to image servers",
+              "bucket": "l7",
+              "why_md": "The host is named inside the HTTP request."
+            }
+          ]
+        },
+        "explain_md": "Rules that use only the address, the port or the protocol work at layer 4. Rules that use the path, host or a header need layer 7 to read the request."
+      }
+    },
+    {
+      "id": "s-cpu-cost-of-reading",
+      "kind": "worked",
+      "title": "What reading costs in CPU",
+      "md": "Say TLS and parsing cost 0.2 ms of CPU per request (a rough figure). The load is 50,000 requests per second.",
+      "block": {
+        "type": "worked_example",
+        "title": "Cores for layer 7",
+        "problem_md": "How many CPU cores does a layer 7 balancer need at 50,000 requests per second?",
+        "steps": [
+          {
+            "md": "Each request costs 0.2 ms, which is 0.0002 seconds of CPU.",
+            "why_md": "Convert to seconds so the units match the per-second load."
+          },
+          {
+            "md": "50,000 × 0.0002 s = **10 seconds** of CPU work arriving every second.",
+            "why_md": "Requests per second times seconds per request gives seconds of work per second."
+          }
+        ],
+        "answer_md": "Every second brings 10 seconds of CPU work."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-fill-cores",
+        "form": "fill",
+        "prompt_md": "Finish it.",
+        "spec": {
+          "text": "One core does 1 second of work per second, so this load needs at least {{1}} cores.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "10",
+              "options": [
+                "1",
+                "10",
+                "100"
+              ]
+            }
+          ]
+        },
+        "explain_md": "10 seconds of work per second, at 1 second per core: 10 ÷ 1 = 10 cores, before any spare room."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A balancer must send /api and /images to different pools. Which layer does it need, and why?",
+    "points": [
+      "Layer 4 routes on IP address and port without reading the request: fast, works for any TCP or UDP.",
+      "Layer 7 reads the HTTP request, so it can route by path, host or header.",
+      "Layer 7 costs more CPU because it ends the client connection and parses every request."
+    ],
+    "pitfall": "Do not pick layer 7 by default. If you only need to spread connections, layer 4 is cheaper and simpler."
+  },
+  "deeper": [
+    {
+      "title": "Why one gRPC client can pin one backend",
+      "md": "gRPC runs on HTTP/2, which sends many requests over one long-lived connection. A layer 4 balancer picks a backend once per connection, so every request on that connection goes to the same backend. A client that opens one connection can then keep one backend busy while others sit idle. A layer 7 balancer that understands HTTP/2 sees each request and can spread them across backends."
+    },
+    {
+      "title": "Why layer 4 cannot see a path in HTTPS",
+      "md": "With HTTPS the request is encrypted between the browser and whoever holds the certificate. A layer 4 balancer that only passes the bytes on cannot read the path inside. A layer 7 balancer does TLS termination first, so it holds the certificate, decrypts the request and then reads it. That is part of its extra cost."
+    },
+    {
+      "title": "The interview angle",
+      "md": "Name the need first. Path, host or header routing, or sending 5% of traffic to a canary by header, needs layer 7. Plain TCP or UDP traffic, or the highest raw throughput, points to layer 4. Some designs use both: a layer 4 balancer in front, spreading connections across a fleet of layer 7 balancers."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "The two balancers differ in what they see of one request over time; a sequence shows the path staying hidden at layer 4."
+  },
+  "glossary": [
+    {
+      "term": "layer 4 load balancing",
+      "md": "Spreading traffic across backends using only the IP address and TCP or UDP port, without reading the request."
+    },
+    {
+      "term": "layer 7 load balancing",
+      "md": "Spreading traffic after reading the HTTP request, so the path, host or headers can decide the backend."
+    },
+    {
+      "term": "path-based routing",
+      "md": "Choosing a backend pool from the URL path, such as /api to one pool and /images to another."
+    },
+    {
+      "term": "terminate a connection",
+      "md": "End the client's connection at the balancer, which then opens its own connection to a backend."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-l4-reads-path",
+      "statement": "A layer 4 load balancer can route by URL path, because it sees the port.",
+      "tags": [
+        "kc-l4-lb"
+      ]
+    },
+    {
+      "id": "mc-l7-always-better",
+      "statement": "Layer 7 is always the better choice because it knows more about the request.",
+      "tags": [
+        "kc-l7-lb",
+        "kc-l4-lb"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-port-vs-path",
+      "beat": "b-lesson",
+      "question": "Can't the port tell a layer 4 balancer which pool a URL belongs to?",
+      "match": [
+        "port",
+        "tell the pool",
+        "url",
+        "path from the port"
+      ],
+      "answer_md": "No. A port names the kind of service, such as 443 for HTTPS. Every page, video and API call to one site arrives on the same port, so the port says nothing about the path.",
+      "deeper_md": "The path sits inside the request bytes. Only a balancer that parses the HTTP request can read it.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Same port, different paths",
+        "md": "/api/users and /images/cat.png both go to port 443 of the same address. At layer 4 they look alike. At layer 7 the paths differ.",
+        "verify": {
+          "id": "q-br-port-vs-path",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-l4-lb"
+          ],
+          "prompt_md": "Two requests, /api/users and /images/cat.png, both go to port 443 of one address. Can a layer 4 balancer send them to different pools by path?",
+          "options": [
+            {
+              "id": "a",
+              "md": "No, the path is inside the request, which it does not read",
+              "correct": true,
+              "why_md": "Right. It sees the same address and port for both."
+            },
+            {
+              "id": "b",
+              "md": "Yes, the two paths use different ports",
+              "correct": false,
+              "why_md": "Both use port 443, so the port cannot separate them."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-why-not-always-l7",
+      "beat": "b-lesson",
+      "question": "If layer 7 can do more, why not use it everywhere?",
+      "match": [
+        "always layer 7",
+        "why not l7",
+        "use layer 7 everywhere",
+        "more cpu"
+      ],
+      "answer_md": "Reading every request costs CPU, and the balancer must end the client connection. If you only need to spread connections, or the traffic is not HTTP, layer 4 does the job with less work.",
+      "deeper_md": "Layer 7 also needs a certificate for HTTPS traffic it reads, which is more to run and protect.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "A game on UDP",
+        "md": "A game sends UDP packets to port 7777. There is no HTTP request to read, so a layer 7 balancer has nothing to parse. A layer 4 balancer spreads the traffic by address and port.",
+        "verify": {
+          "id": "q-br-udp-game",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-l4-lb",
+            "kc-l7-lb"
+          ],
+          "prompt_md": "A game server uses UDP on port 7777 and needs no routing by URL. Which balancer fits?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Layer 4",
+              "correct": true,
+              "why_md": "Right. It works on any UDP or TCP traffic and needs no request to read."
+            },
+            {
+              "id": "b",
+              "md": "Layer 7",
+              "correct": false,
+              "why_md": "UDP game packets are not HTTP requests, so there is nothing for layer 7 to read."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-http2-pinning",
+      "kind": "edge",
+      "title": "Why gRPC traffic can pile onto one backend",
+      "level": 3,
+      "status": "stub"
+    },
+    {
+      "id": "dt-l7-capacity",
+      "kind": "math",
+      "title": "Sizing layer 7 balancers for peak load",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-l4-vs-l7",
   "version": 1,
@@ -70,5 +473,348 @@
       "entry": "layers-2/layers"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-l4-vs-l7/exit-1",
+    "sd-l4-vs-l7/exit-2",
+    "sd-l4-vs-l7/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-l4-vs-l7"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Layer 4 vs layer 7 load balancing",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Layer 4 vs layer 7 load balancing",
+          "kcs": [
+            "kc-l4-lb",
+            "kc-l7-lb"
+          ],
+          "est_minutes": 17,
+          "blocks": [
+            {
+              "id": "blk-sd-l4-vs-l7-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "An online shop serves pages at /shop and videos at /video. Video needs big servers, so it gets its own pool. All traffic reaches one load balancer on port 443. That balancer sees only each connection's IP address and port. Can it send /video requests to the video pool?"
+              }
+            },
+            {
+              "id": "blk-sd-l4-vs-l7-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-route",
+                "form": "pick",
+                "prompt_md": "Can the balancer split /video from /shop using only the IP address and port?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Yes, the IP address and port are enough",
+                      "why_md": "That would mean the address or port changes with the path. Every page and video arrives on the same address and port 443.",
+                      "misconception": "mc-l4-reads-path"
+                    },
+                    {
+                      "id": "b",
+                      "md": "No, it must read inside the request",
+                      "correct": true,
+                      "why_md": "The path is written inside the HTTP request, not in the address or port."
+                    },
+                    {
+                      "id": "c",
+                      "md": "No balancer can ever split by path",
+                      "why_md": "That would rule out balancers that do read the request. Some do, and they can route by path."
+                    }
+                  ]
+                },
+                "explain_md": "The path is inside the HTTP request. A balancer that looks only at address and port never sees it, so something that reads the request is needed."
+              }
+            },
+            {
+              "id": "blk-sd-l4-vs-l7-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "A **layer 4 load balancer** picks a backend using only the IP address and port, without reading the request. A **layer 7 load balancer** reads the HTTP request, so it can route by path, host or header."
+              }
+            },
+            {
+              "id": "blk-sd-l4-vs-l7-same-request-two-views-01",
+              "block": {
+                "type": "prose",
+                "title": "The same request, seen two ways",
+                "md": "A browser asks for /video/intro on port 443.\n\n1. Layer 4 sees the address and port 443. It picks a server and passes the bytes on unread. The path stays hidden.\n2. Layer 7 reads `GET /video/intro`, sees the path starts with /video, and sends it to the video pool."
+              }
+            },
+            {
+              "id": "blk-sd-l4-vs-l7-same-request-two-views-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-two-balancers",
+                "kind": "sequence",
+                "title": "One request, two balancers",
+                "alt": "A browser asks for a video. A layer 4 balancer sees only the address and port 443 and forwards the bytes to any server. A layer 7 balancer reads the request path and sends it to the video pool.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "b",
+                      "label": "Browser"
+                    },
+                    {
+                      "id": "l4",
+                      "label": "Layer 4 balancer"
+                    },
+                    {
+                      "id": "l7",
+                      "label": "Layer 7 balancer"
+                    },
+                    {
+                      "id": "s",
+                      "label": "Any server"
+                    },
+                    {
+                      "id": "v",
+                      "label": "Video pool"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "b",
+                      "to": "l4",
+                      "label": "connect, port 443",
+                      "step": 1
+                    },
+                    {
+                      "from": "l4",
+                      "to": "s",
+                      "label": "forward bytes unread",
+                      "step": 1
+                    },
+                    {
+                      "from": "b",
+                      "to": "l7",
+                      "label": "GET /video/intro",
+                      "step": 2
+                    },
+                    {
+                      "from": "l7",
+                      "to": "v",
+                      "label": "route by path",
+                      "step": 2
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-l4-vs-l7-what-each-layer-reads-01",
+              "block": {
+                "type": "prose",
+                "title": "Reading the request has a price",
+                "md": "A layer 4 balancer is fast and works for any TCP or UDP traffic, such as a game on UDP port 7777. A layer 7 balancer **terminates** the client connection: it ends the client's connection itself, reads the request, and opens its own connection to a backend. That costs more CPU, and it buys routing by path, host or header, called path-based routing."
+              }
+            },
+            {
+              "id": "blk-sd-l4-vs-l7-what-each-layer-reads-02",
+              "block": {
+                "type": "compare",
+                "title": "Layer 4 and layer 7 side by side",
+                "columns": [
+                  "",
+                  "Layer 4",
+                  "Layer 7"
+                ],
+                "rows": [
+                  [
+                    "Reads",
+                    "IP address and port",
+                    "The whole HTTP request"
+                  ],
+                  [
+                    "Routes by",
+                    "Address and port only",
+                    "Path, host or header"
+                  ],
+                  [
+                    "Traffic",
+                    "Any TCP or UDP",
+                    "HTTP and similar protocols"
+                  ],
+                  [
+                    "CPU cost",
+                    "Low",
+                    "Higher"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-l4-vs-l7-sort-the-rules-01",
+              "block": {
+                "type": "prose",
+                "title": "Sort six routing rules",
+                "md": "Each rule says what the balancer must look at."
+              }
+            },
+            {
+              "id": "blk-sd-l4-vs-l7-sort-the-rules-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-rules",
+                "form": "sort",
+                "prompt_md": "Which layer can enforce each rule?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "l4",
+                      "label": "Layer 4 can do it"
+                    },
+                    {
+                      "id": "l7",
+                      "label": "Needs layer 7"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "i1",
+                      "md": "Send UDP port 7777 to game servers",
+                      "bucket": "l4",
+                      "why_md": "UDP and the port are visible without reading any request."
+                    },
+                    {
+                      "id": "i2",
+                      "md": "Send /api to the API pool",
+                      "bucket": "l7",
+                      "why_md": "The path is inside the HTTP request, so the balancer must read it."
+                    },
+                    {
+                      "id": "i3",
+                      "md": "Spread port 443 connections evenly",
+                      "bucket": "l4",
+                      "why_md": "Spreading connections needs only the address and port."
+                    },
+                    {
+                      "id": "i4",
+                      "md": "Send a beta header to a test pool",
+                      "bucket": "l7",
+                      "why_md": "Headers are part of the request, which only layer 7 reads."
+                    },
+                    {
+                      "id": "i5",
+                      "md": "Keep each client IP on one server",
+                      "bucket": "l4",
+                      "why_md": "The client's IP address is visible at layer 4, so it can be hashed."
+                    },
+                    {
+                      "id": "i6",
+                      "md": "Send host images.shop.example to image servers",
+                      "bucket": "l7",
+                      "why_md": "The host is named inside the HTTP request."
+                    }
+                  ]
+                },
+                "explain_md": "Rules that use only the address, the port or the protocol work at layer 4. Rules that use the path, host or a header need layer 7 to read the request."
+              }
+            },
+            {
+              "id": "blk-sd-l4-vs-l7-cpu-cost-of-reading-01",
+              "block": {
+                "type": "prose",
+                "title": "What reading costs in CPU",
+                "md": "Say TLS and parsing cost 0.2 ms of CPU per request (a rough figure). The load is 50,000 requests per second."
+              }
+            },
+            {
+              "id": "blk-sd-l4-vs-l7-cpu-cost-of-reading-02",
+              "block": {
+                "type": "worked_example",
+                "title": "Cores for layer 7",
+                "problem_md": "How many CPU cores does a layer 7 balancer need at 50,000 requests per second?",
+                "steps": [
+                  {
+                    "md": "Each request costs 0.2 ms, which is 0.0002 seconds of CPU.",
+                    "why_md": "Convert to seconds so the units match the per-second load."
+                  },
+                  {
+                    "md": "50,000 × 0.0002 s = **10 seconds** of CPU work arriving every second.",
+                    "why_md": "Requests per second times seconds per request gives seconds of work per second."
+                  }
+                ],
+                "answer_md": "Every second brings 10 seconds of CPU work."
+              }
+            },
+            {
+              "id": "blk-sd-l4-vs-l7-cpu-cost-of-reading-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-fill-cores",
+                "form": "fill",
+                "prompt_md": "Finish it.",
+                "spec": {
+                  "text": "One core does 1 second of work per second, so this load needs at least {{1}} cores.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "10",
+                      "options": [
+                        "1",
+                        "10",
+                        "100"
+                      ]
+                    }
+                  ]
+                },
+                "explain_md": "10 seconds of work per second, at 1 second per core: 10 ÷ 1 = 10 cores, before any spare room."
+              }
+            },
+            {
+              "id": "blk-sd-l4-vs-l7-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A balancer must send /api and /images to different pools. Which layer does it need, and why?",
+                "points": [
+                  "Layer 4 routes on IP address and port without reading the request: fast, works for any TCP or UDP.",
+                  "Layer 7 reads the HTTP request, so it can route by path, host or header.",
+                  "Layer 7 costs more CPU because it ends the client connection and parses every request."
+                ],
+                "pitfall": "Do not pick layer 7 by default. If you only need to spread connections, layer 4 is cheaper and simpler."
+              }
+            },
+            {
+              "id": "blk-sd-l4-vs-l7-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Why one gRPC client can pin one backend",
+                "md": "gRPC runs on HTTP/2, which sends many requests over one long-lived connection. A layer 4 balancer picks a backend once per connection, so every request on that connection goes to the same backend. A client that opens one connection can then keep one backend busy while others sit idle. A layer 7 balancer that understands HTTP/2 sees each request and can spread them across backends."
+              }
+            },
+            {
+              "id": "blk-sd-l4-vs-l7-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Why layer 4 cannot see a path in HTTPS",
+                "md": "With HTTPS the request is encrypted between the browser and whoever holds the certificate. A layer 4 balancer that only passes the bytes on cannot read the path inside. A layer 7 balancer does TLS termination first, so it holds the certificate, decrypts the request and then reads it. That is part of its extra cost."
+              }
+            },
+            {
+              "id": "blk-sd-l4-vs-l7-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The interview angle",
+                "md": "Name the need first. Path, host or header routing, or sending 5% of traffic to a canary by header, needs layer 7. Plain TCP or UDP traffic, or the highest raw throughput, points to layer 4. Some designs use both: a layer 4 balancer in front, spreading connections across a fleet of layer 7 balancers."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
