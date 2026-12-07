@@ -12,25 +12,25 @@
             "id": "a",
             "md": "Yes: it can stop where no neighbour is closer",
             "correct": true,
-            "why_md": "A closer point can sit two hops away, behind a neighbour that is farther from the query."
+            "why_md": "A closer point can sit two hops away, behind a neighbour that is farther from the query. The walk never takes that farther step, so it stops."
           },
           {
             "id": "b",
             "md": "No: stepping closer every time must end at the nearest point",
-            "why_md": "That would need every point linked to the nearest one. Links are local, so the walk can stall."
+            "why_md": "That would need every point, except the nearest, to have a neighbour closer to the query. Links are local, so some points have none and the walk stalls there."
           }
         ]
       },
-      "explain_md": "Such a walk can stall at a dead end. HNSW keeps several candidates so it can get past one."
+      "explain_md": "A walk that only steps closer stops wherever no neighbour is closer, which may not be the nearest point. HNSW keeps several candidates at once so it can get past such a dead end."
     }
   },
-  "answer": "**HNSW** (Hierarchical Navigable Small World) is an ANN index: a layered graph linking each vector to near neighbours. A search walks it greedily from a sparse top layer down, keeping the **efSearch** best candidates to escape dead ends.",
+  "answer": "**HNSW** (Hierarchical Navigable Small World) is an ANN index: a layered graph linking each vector to near neighbours. A search descends greedily from a sparse top layer; on layer 0 it keeps the **efSearch** closest candidates found so far.",
   "flow": [
     {
       "id": "s-greedy-walks-can-stall-short-nearest",
       "kind": "example",
       "title": "Greedy walks can stall short of the nearest",
-      "md": "On one layer, a search runs like this:\n\n1. Start at an entry point and measure its neighbours' distances to the query.\n2. Hop to the closest neighbour, if it is closer than where you stand.\n3. Stop when no neighbour is closer.\n\nWith efSearch (ef) = 1, the walk can stop at a **local minimum**: no neighbour is closer, yet the nearest point lies elsewhere. A wider beam keeps the ef best candidates and steps around it.",
+      "md": "On one layer of linked points, a search runs like this:\n\n1. Start at the entry point, where every search begins, and measure its neighbours' distances to the query.\n2. Hop to the closest neighbour, if it is closer than where you stand.\n3. Stop when no neighbour is closer.\n\nWith ef = 1 the walk can stop at a **local minimum**: no neighbour is closer, yet the nearest point lies elsewhere. A wider ef keeps several candidates, like saving spare routes: when one stalls, it tries another.",
       "block": {
         "type": "visual",
         "id": "v-hnsw",
@@ -65,9 +65,14 @@
           },
           {
             "id": "t2",
-            "prompt": "Find the true nearest neighbour while computing **fewer than 75 distances** (brute force would need 150).",
+            "prompt": "Keep a query where ef = 1 got stuck. Raise **ef** and run the walk again until it finds the true nearest neighbour with **fewer than 75 distances** computed (brute force needs 150).",
             "when": {
               "all": [
+                {
+                  "var": "ef",
+                  "op": ">=",
+                  "value": 2
+                },
                 {
                   "var": "done",
                   "op": "==",
@@ -85,7 +90,7 @@
                 }
               ]
             },
-            "aha_md": "That's ANN in one sentence: the right answer from a fraction of the comparisons. The saving grows with N, because hops grow roughly like log N."
+            "aha_md": "The wider beam kept a spare route alive past the dead end, and the walk still measured far fewer distances than brute force. The counter is this toy's own comparison work."
           }
         ],
         "params": {
@@ -156,33 +161,33 @@
       "id": "s-build-time-knobs-need-rebuild-efsearch",
       "kind": "explain",
       "title": "Build-time knobs need a rebuild; efSearch does not",
-      "md": "Three knobs trade recall for cost. **M** (links per point) and efConstruction are fixed when the index is built, so changing them means a rebuild. efSearch is set per query, so you can turn it at any time.",
+      "md": "Three knobs trade recall for cost. **M** caps the links each point keeps per layer. efConstruction is the candidate list's width while a point is inserted, used to choose its links.\n\nBoth are fixed when the index is built, so changing them means a rebuild. efSearch is the candidate list's width at query time, set per query.",
       "block": {
         "type": "compare",
         "title": "HNSW knobs",
         "columns": [
           "Knob",
           "Set at",
-          "Raising it buys",
+          "Raising it can buy",
           "It costs"
         ],
         "rows": [
           [
-            "`M`, links per point",
+            "`M`, max links per point",
             "Build",
-            "Higher recall",
+            "Higher recall, often",
             "Memory and build time"
           ],
           [
             "`efConstruction`",
             "Build",
-            "A better graph, higher recall",
-            "Slower build"
+            "A better graph, often higher recall",
+            "Slower build and inserts"
           ],
           [
             "`efSearch`",
             "Each query",
-            "Higher recall",
+            "Higher recall, often",
             "Higher latency"
           ]
         ]
@@ -191,8 +196,8 @@
     {
       "id": "s-turn-query-time-knob-first",
       "kind": "try",
-      "title": "Turn the query-time knob first",
-      "md": "Users report that relevant items are sometimes missing from your HNSW search. Latency has room to spare.",
+      "title": "Choose the first knob to try",
+      "md": "You compared your HNSW search with exact search on the same queries and filters: it misses true neighbours that exact search finds. Latency has room to spare.",
       "turn": {
         "type": "turn",
         "id": "tn-hnsw-first-knob",
@@ -204,40 +209,32 @@
               "id": "a",
               "md": "Raise `efSearch`",
               "correct": true,
-              "why_md": "A wider beam finds more true neighbours, needs no rebuild, and uses the spare latency."
+              "why_md": "A wider candidate list is the cheapest experiment: no rebuild, paid in latency you can spare. Then measure recall against exact search again."
             },
             {
               "id": "b",
               "md": "Raise `M` and rebuild",
-              "why_md": "That would also lift recall, but it costs memory and a full rebuild. Try the query-time knob first."
+              "why_md": "That can also lift recall, but it costs memory and a full rebuild. Reach for it if a wider efSearch is not enough."
             },
             {
               "id": "c",
               "md": "Lower `M`",
-              "why_md": "That would make the graph sparser, so the walk stalls more often and recall falls."
+              "why_md": "That would give each point fewer links, which usually makes the graph harder to navigate, so recall would likely fall, not rise."
             }
           ]
-        }
+        },
+        "explain_md": "Start with the knob that needs no rebuild: raise efSearch and re-measure recall against exact search. Change M only if that is not enough."
       }
     }
   ],
-  "recap": {
-    "ask": "Why does HNSW keep a beam of candidates instead of following the single closest neighbour?",
-    "points": [
-      "HNSW walks a layered graph greedily: long jumps on top, refinement on layer 0.",
-      "M and efConstruction buy recall with memory and build time, fixed at build.",
-      "efSearch buys recall with latency, per query, with no rebuild."
-    ],
-    "pitfall": "Rebuilding with a bigger M to fix missing results, when raising efSearch would do it without a rebuild."
-  },
   "deeper": [
     {
       "title": "Real defaults, and HNSW against IVF",
-      "md": "pgvector's defaults are `m = 16`, `ef_construction = 64` and `hnsw.ef_search = 40`. Compared with IVF, HNSW usually gives a better speed and recall trade-off and takes new vectors one at a time, with no retraining. It costs more memory, because the links are stored in RAM next to the vectors, and it builds more slowly."
+      "md": "pgvector's defaults are `m = 16`, `ef_construction = 64` and `hnsw.ef_search = 40`; its documentation calls the last two \"the size of the dynamic candidate list\" for building and for search. Compared with IVF, HNSW often gives a better speed and recall trade-off and takes new vectors one at a time, with no clustering step to train. It costs more memory, because the graph's links add to the index, and it builds more slowly."
     },
     {
       "title": "Where the name comes from",
-      "md": "HNSW was introduced by Malkov and Yashunin (2016, published 2018) and is the most widely used ANN index today. \"Navigable small world\" describes graphs where a few hops cross the whole dataset, as a few acquaintances link any two people. The layers add the \"hierarchical\" part: the number of hops grows roughly like log N, so the saving over brute force grows as N grows."
+      "md": "HNSW was introduced by Malkov and Yashunin (arXiv preprint 2016; IEEE TPAMI, published online 2018). \"Navigable small world\" describes graphs where a few hops cross the whole dataset, as a few acquaintances link any two people. The layers add the \"hierarchical\" part. The authors report search work growing roughly like log N on typical data, which is an observation, not a guarantee; it is why the saving over brute force tends to grow with N."
     }
   ],
   "visual_fit": {
@@ -255,15 +252,19 @@
     },
     {
       "term": "efSearch",
-      "md": "The number of candidates an HNSW search keeps on layer 0. Higher means better recall and higher latency; set per query, no rebuild."
+      "md": "The width of HNSW's candidate list at query time: how many of the closest points found so far it keeps on layer 0. Wider often means better recall and more latency; set per query."
     },
     {
       "term": "M",
-      "md": "In HNSW, the number of links each point keeps to its near neighbours. Set at build time."
+      "md": "In HNSW, the maximum number of links each point keeps per layer. Set at build time."
     },
     {
       "term": "local minimum",
       "md": "A point where no neighbour is closer to the query, though the true nearest point lies elsewhere. A pure greedy walk stops there."
+    },
+    {
+      "term": "efConstruction",
+      "md": "The width of HNSW's candidate list while a point is inserted, used to choose its links. Set at build time; higher often gives a better graph and a slower build."
     }
   ],
   "misconceptions": [
@@ -394,9 +395,18 @@
       "status": "stub"
     }
   ],
+  "recap": {
+    "ask": "Why does HNSW keep a beam of candidates instead of following the single closest neighbour?",
+    "points": [
+      "HNSW descends a layered graph greedily, then searches layer 0 with a list of efSearch candidates.",
+      "M and efConstruction are set at build: more can buy recall, paid in memory and build time.",
+      "efSearch is set per query: wider can buy recall, paid in latency, with no rebuild."
+    ],
+    "pitfall": "Rebuilding with a bigger M before measuring recall against exact search and trying a wider efSearch, which needs no rebuild."
+  },
   "schema": "adhy.topic/2",
   "id": "emb-hnsw",
-  "version": 2,
+  "version": 3,
   "title": "HNSW",
   "size": "standard",
   "est_min": 29,
@@ -501,23 +511,23 @@
                       "id": "a",
                       "md": "Yes: it can stop where no neighbour is closer",
                       "correct": true,
-                      "why_md": "A closer point can sit two hops away, behind a neighbour that is farther from the query."
+                      "why_md": "A closer point can sit two hops away, behind a neighbour that is farther from the query. The walk never takes that farther step, so it stops."
                     },
                     {
                       "id": "b",
                       "md": "No: stepping closer every time must end at the nearest point",
-                      "why_md": "That would need every point linked to the nearest one. Links are local, so the walk can stall."
+                      "why_md": "That would need every point, except the nearest, to have a neighbour closer to the query. Links are local, so some points have none and the walk stalls there."
                     }
                   ]
                 },
-                "explain_md": "Such a walk can stall at a dead end. HNSW keeps several candidates so it can get past one."
+                "explain_md": "A walk that only steps closer stops wherever no neighbour is closer, which may not be the nearest point. HNSW keeps several candidates at once so it can get past such a dead end."
               }
             },
             {
               "id": "blk-emb-hnsw-hook-03",
               "block": {
                 "type": "prose",
-                "md": "**HNSW** (Hierarchical Navigable Small World) is an ANN index: a layered graph linking each vector to near neighbours. A search walks it greedily from a sparse top layer down, keeping the **efSearch** best candidates to escape dead ends."
+                "md": "**HNSW** (Hierarchical Navigable Small World) is an ANN index: a layered graph linking each vector to near neighbours. A search descends greedily from a sparse top layer; on layer 0 it keeps the **efSearch** closest candidates found so far."
               }
             },
             {
@@ -525,7 +535,7 @@
               "block": {
                 "type": "prose",
                 "title": "Greedy walks can stall short of the nearest",
-                "md": "On one layer, a search runs like this:\n\n1. Start at an entry point and measure its neighbours' distances to the query.\n2. Hop to the closest neighbour, if it is closer than where you stand.\n3. Stop when no neighbour is closer.\n\nWith efSearch (ef) = 1, the walk can stop at a **local minimum**: no neighbour is closer, yet the nearest point lies elsewhere. A wider beam keeps the ef best candidates and steps around it."
+                "md": "On one layer of linked points, a search runs like this:\n\n1. Start at the entry point, where every search begins, and measure its neighbours' distances to the query.\n2. Hop to the closest neighbour, if it is closer than where you stand.\n3. Stop when no neighbour is closer.\n\nWith ef = 1 the walk can stop at a **local minimum**: no neighbour is closer, yet the nearest point lies elsewhere. A wider ef keeps several candidates, like saving spare routes: when one stalls, it tries another."
               }
             },
             {
@@ -564,9 +574,14 @@
                   },
                   {
                     "id": "t2",
-                    "prompt": "Find the true nearest neighbour while computing **fewer than 75 distances** (brute force would need 150).",
+                    "prompt": "Keep a query where ef = 1 got stuck. Raise **ef** and run the walk again until it finds the true nearest neighbour with **fewer than 75 distances** computed (brute force needs 150).",
                     "when": {
                       "all": [
+                        {
+                          "var": "ef",
+                          "op": ">=",
+                          "value": 2
+                        },
                         {
                           "var": "done",
                           "op": "==",
@@ -584,7 +599,7 @@
                         }
                       ]
                     },
-                    "aha_md": "That's ANN in one sentence: the right answer from a fraction of the comparisons. The saving grows with N, because hops grow roughly like log N."
+                    "aha_md": "The wider beam kept a spare route alive past the dead end, and the walk still measured far fewer distances than brute force. The counter is this toy's own comparison work."
                   }
                 ],
                 "params": {
@@ -661,7 +676,7 @@
               "block": {
                 "type": "prose",
                 "title": "Build-time knobs need a rebuild; efSearch does not",
-                "md": "Three knobs trade recall for cost. **M** (links per point) and efConstruction are fixed when the index is built, so changing them means a rebuild. efSearch is set per query, so you can turn it at any time."
+                "md": "Three knobs trade recall for cost. **M** caps the links each point keeps per layer. efConstruction is the candidate list's width while a point is inserted, used to choose its links.\n\nBoth are fixed when the index is built, so changing them means a rebuild. efSearch is the candidate list's width at query time, set per query."
               }
             },
             {
@@ -672,26 +687,26 @@
                 "columns": [
                   "Knob",
                   "Set at",
-                  "Raising it buys",
+                  "Raising it can buy",
                   "It costs"
                 ],
                 "rows": [
                   [
-                    "`M`, links per point",
+                    "`M`, max links per point",
                     "Build",
-                    "Higher recall",
+                    "Higher recall, often",
                     "Memory and build time"
                   ],
                   [
                     "`efConstruction`",
                     "Build",
-                    "A better graph, higher recall",
-                    "Slower build"
+                    "A better graph, often higher recall",
+                    "Slower build and inserts"
                   ],
                   [
                     "`efSearch`",
                     "Each query",
-                    "Higher recall",
+                    "Higher recall, often",
                     "Higher latency"
                   ]
                 ]
@@ -701,8 +716,8 @@
               "id": "blk-emb-hnsw-turn-query-time-knob-first-01",
               "block": {
                 "type": "prose",
-                "title": "Turn the query-time knob first",
-                "md": "Users report that relevant items are sometimes missing from your HNSW search. Latency has room to spare."
+                "title": "Choose the first knob to try",
+                "md": "You compared your HNSW search with exact search on the same queries and filters: it misses true neighbours that exact search finds. Latency has room to spare."
               }
             },
             {
@@ -718,20 +733,21 @@
                       "id": "a",
                       "md": "Raise `efSearch`",
                       "correct": true,
-                      "why_md": "A wider beam finds more true neighbours, needs no rebuild, and uses the spare latency."
+                      "why_md": "A wider candidate list is the cheapest experiment: no rebuild, paid in latency you can spare. Then measure recall against exact search again."
                     },
                     {
                       "id": "b",
                       "md": "Raise `M` and rebuild",
-                      "why_md": "That would also lift recall, but it costs memory and a full rebuild. Try the query-time knob first."
+                      "why_md": "That can also lift recall, but it costs memory and a full rebuild. Reach for it if a wider efSearch is not enough."
                     },
                     {
                       "id": "c",
                       "md": "Lower `M`",
-                      "why_md": "That would make the graph sparser, so the walk stalls more often and recall falls."
+                      "why_md": "That would give each point fewer links, which usually makes the graph harder to navigate, so recall would likely fall, not rise."
                     }
                   ]
-                }
+                },
+                "explain_md": "Start with the knob that needs no rebuild: raise efSearch and re-measure recall against exact search. Change M only if that is not enough."
               }
             },
             {
@@ -740,11 +756,11 @@
                 "type": "remember",
                 "ask": "Why does HNSW keep a beam of candidates instead of following the single closest neighbour?",
                 "points": [
-                  "HNSW walks a layered graph greedily: long jumps on top, refinement on layer 0.",
-                  "M and efConstruction buy recall with memory and build time, fixed at build.",
-                  "efSearch buys recall with latency, per query, with no rebuild."
+                  "HNSW descends a layered graph greedily, then searches layer 0 with a list of efSearch candidates.",
+                  "M and efConstruction are set at build: more can buy recall, paid in memory and build time.",
+                  "efSearch is set per query: wider can buy recall, paid in latency, with no rebuild."
                 ],
-                "pitfall": "Rebuilding with a bigger M to fix missing results, when raising efSearch would do it without a rebuild."
+                "pitfall": "Rebuilding with a bigger M before measuring recall against exact search and trying a wider efSearch, which needs no rebuild."
               }
             },
             {
@@ -753,7 +769,7 @@
                 "type": "callout",
                 "kind": "tip",
                 "title": "Real defaults, and HNSW against IVF",
-                "md": "pgvector's defaults are `m = 16`, `ef_construction = 64` and `hnsw.ef_search = 40`. Compared with IVF, HNSW usually gives a better speed and recall trade-off and takes new vectors one at a time, with no retraining. It costs more memory, because the links are stored in RAM next to the vectors, and it builds more slowly."
+                "md": "pgvector's defaults are `m = 16`, `ef_construction = 64` and `hnsw.ef_search = 40`; its documentation calls the last two \"the size of the dynamic candidate list\" for building and for search. Compared with IVF, HNSW often gives a better speed and recall trade-off and takes new vectors one at a time, with no clustering step to train. It costs more memory, because the graph's links add to the index, and it builds more slowly."
               }
             },
             {
@@ -762,7 +778,7 @@
                 "type": "callout",
                 "kind": "tip",
                 "title": "Where the name comes from",
-                "md": "HNSW was introduced by Malkov and Yashunin (2016, published 2018) and is the most widely used ANN index today. \"Navigable small world\" describes graphs where a few hops cross the whole dataset, as a few acquaintances link any two people. The layers add the \"hierarchical\" part: the number of hops grows roughly like log N, so the saving over brute force grows as N grows."
+                "md": "HNSW was introduced by Malkov and Yashunin (arXiv preprint 2016; IEEE TPAMI, published online 2018). \"Navigable small world\" describes graphs where a few hops cross the whole dataset, as a few acquaintances link any two people. The layers add the \"hierarchical\" part. The authors report search work growing roughly like log N on typical data, which is an observation, not a guarantee; it is why the saving over brute force tends to grow with N."
               }
             }
           ]
