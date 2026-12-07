@@ -1,4 +1,428 @@
 {
+  "hook": {
+    "md": "An orders table with 400 million rows no longer fits one database server, so it is split over 4 servers by `created_at`: shard 1 holds January to March, shard 4 holds October to December. It is November, and 2,000 new orders arrive every second.",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-newest",
+      "form": "pick",
+      "prompt_md": "Which shard takes the new orders?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "All four, about 500 per second each",
+            "why_md": "That would need new orders to carry dates from all four quarters, but every new order is dated today.",
+            "misconception": "mc-shard-range-spreads-writes"
+          },
+          {
+            "id": "b",
+            "md": "Shard 4 alone, all 2,000 per second",
+            "why_md": "Every new order is created in November, so every one falls in the Oct to Dec span.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "Shard 1, which holds the oldest rows",
+            "why_md": "Old rows stay on shard 1, but new rows are dated today, so they do not belong there."
+          }
+        ]
+      },
+      "explain_md": "A range shard owns a span of dates. Today's date falls in the last span, so shard 4 takes every new order and the other three sit idle."
+    }
+  },
+  "answer": "**Sharding** splits a table's rows across separate database servers, chosen by each row's **shard key**. The owner is found by key range, by hashing the key, or by looking it up in a directory.",
+  "flow": [
+    {
+      "id": "s-range-by-date",
+      "kind": "example",
+      "title": "Range sharding sends new orders to one shard",
+      "md": "In **range-based sharding**, each shard owns a span of shard-key values. Nearby dates share a shard, so 'all orders from October' reads one server. But every new order carries today's date, so all 2,000 writes per second land on shard 4.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-range-writes",
+        "kind": "chart",
+        "title": "Range by date: writes per shard",
+        "alt": "Bar chart of new orders per second on four shards sharded by date range: shards 1, 2 and 3 get 0 and shard 4 gets 2,000.",
+        "spec": {
+          "type": "bar",
+          "x": {
+            "label": "Shard",
+            "categories": [
+              "Shard 1",
+              "Shard 2",
+              "Shard 3",
+              "Shard 4"
+            ]
+          },
+          "y": {
+            "label": "New orders",
+            "unit": "per second",
+            "min": 0,
+            "max": 2000
+          },
+          "series": [
+            {
+              "label": "Range by created_at",
+              "values": [
+                0,
+                0,
+                0,
+                2000
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-hash-spreads-keys",
+      "kind": "explain",
+      "title": "Hash sharding spreads keys but scans hit all",
+      "md": "In **hash-based sharding**, the key goes through a hash function and the result picks the shard. Here `user_id mod 4` stands in for the hash: ids 10, 11, 12, 13 go to shards 2, 3, 0, 1. Neighbours land apart, so writes even out. A scan of the last hour must ask every shard.",
+      "block": {
+        "type": "compare",
+        "title": "Range and hash, side by side",
+        "columns": [
+          "Question",
+          "Range",
+          "Hash"
+        ],
+        "rows": [
+          [
+            "Neighbouring keys",
+            "Same shard",
+            "Different shards"
+          ],
+          [
+            "New sequential keys",
+            "All hit one shard",
+            "Spread evenly"
+          ],
+          [
+            "Last-hour scan",
+            "One shard",
+            "Every shard"
+          ],
+          [
+            "New orders at 2,000 per second",
+            "0, 0, 0, 2,000",
+            "500 on each"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-sort-the-needs",
+      "kind": "try",
+      "title": "Sort the needs by scheme",
+      "md": "Two schemes, two strengths.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-needs",
+        "form": "sort",
+        "prompt_md": "The shard key is a timestamp. Which scheme suits each need?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "range",
+              "label": "Range"
+            },
+            {
+              "id": "hash",
+              "label": "Hash"
+            }
+          ],
+          "items": [
+            {
+              "id": "a",
+              "md": "Read one hour of readings from a single shard",
+              "bucket": "range",
+              "why_md": "Range keeps neighbouring timestamps together, so one hour sits on one shard."
+            },
+            {
+              "id": "b",
+              "md": "Stop every new write landing on one shard",
+              "bucket": "hash",
+              "why_md": "Hashing scatters timestamps, so new writes spread over all shards."
+            },
+            {
+              "id": "c",
+              "md": "Report on a whole day while touching one shard",
+              "bucket": "range",
+              "why_md": "A day is a span of neighbouring keys, which range keeps on one shard."
+            },
+            {
+              "id": "d",
+              "md": "Spread 2,000 new orders a second evenly",
+              "bucket": "hash",
+              "why_md": "A hash gives neighbouring keys different shards, so the load evens out."
+            },
+            {
+              "id": "e",
+              "md": "Avoid asking every shard for a time-window report",
+              "bucket": "range",
+              "why_md": "Hash sends a window to all shards. Range keeps it together."
+            }
+          ]
+        },
+        "explain_md": "Range helps scans of neighbouring keys. Hash helps spread writes. You cannot have both with the same key."
+      }
+    },
+    {
+      "id": "s-directory-lookup",
+      "kind": "explain",
+      "title": "A directory lets single keys move",
+      "md": "**Directory-based sharding** keeps a lookup table from key to shard. To give tenant-b a shard of its own, you copy its data and edit one row. The cost is a lookup before every query, and the table becomes a component that must stay available.",
+      "block": {
+        "type": "code",
+        "lang": "json",
+        "code": "{\n  \"tenant-a\": \"shard 1\",\n  \"tenant-b\": \"shard 3\",\n  \"tenant-c\": \"shard 2\"\n}",
+        "caption_md": "A directory: one row per key."
+      }
+    },
+    {
+      "id": "s-move-one-customer",
+      "kind": "try",
+      "title": "Move one customer",
+      "md": "Three schemes decide where a key lives.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-pick-move",
+        "form": "pick",
+        "prompt_md": "A customer must move to its own shard tomorrow. Which scheme moves just that customer?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Range: shift the span boundaries",
+              "why_md": "Moving a boundary moves every key in the spans beside it, not only one customer."
+            },
+            {
+              "id": "b",
+              "md": "Hash: change the rule for that key",
+              "why_md": "The shard comes from the hash of the key, so one key cannot move without changing the rule for others."
+            },
+            {
+              "id": "c",
+              "md": "Directory: edit that customer's row",
+              "why_md": "A directory stores one row per key, so you copy the data and change one row.",
+              "correct": true
+            }
+          ]
+        },
+        "explain_md": "Only a directory stores a shard per key. The price is a lookup on every query and a table that must stay up."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "Orders are sharded by hash of order_id. Which touches every shard: one order by id, or orders from the last hour?",
+    "points": [
+      "Sharding splits rows across servers, and the shard key decides each row's shard.",
+      "Range keeps neighbours together but sends sequential keys to one shard. Hash spreads them but scans hit every shard.",
+      "A directory moves single keys, at the cost of a lookup and one more component to keep up."
+    ],
+    "pitfall": "Range sharding on a timestamp looks tidy, but all of today's traffic lands on the newest shard."
+  },
+  "deeper": [
+    {
+      "title": "Why adding a shard is costly with mod hashing",
+      "md": "With `key mod 4` a key's shard is fixed. Change to `key mod 5` and about four keys in five get a new shard, so most data must move. Hash sharding with a plain modulo makes adding a shard expensive. Placement schemes that move far fewer keys exist, and they are the next idea after this one. A very popular single key is also a problem: a hash cannot split one key, so its reads all reach the one shard that owns it."
+    },
+    {
+      "title": "Interview angle: start from the queries",
+      "md": "Pick the shard key from the questions the system must answer. Mostly lookups by id and heavy writes point to hash. Mostly time-window scans point to range, but say how you avoid the hot newest shard, for example by putting a device or user id before the timestamp in the key. Queries that do not include the shard key must ask every shard, and joins across shards are done by the application. Say what you give up."
+    }
+  ],
+  "visual_fit": {
+    "kind": "chart",
+    "why": "Writes per shard under range sharding is a changing quantity, and the bars show one shard taking everything."
+  },
+  "glossary": [
+    {
+      "term": "sharding",
+      "md": "Horizontal partitioning across separate database servers: each shard owns the rows whose shard key maps to it."
+    },
+    {
+      "term": "shard key",
+      "md": "The column whose value decides which shard a row lives on, such as `created_at` or `user_id`."
+    },
+    {
+      "term": "range-based sharding",
+      "md": "Each shard owns a span of shard-key values. Neighbouring keys share a shard, so range scans hit one shard."
+    },
+    {
+      "term": "hash-based sharding",
+      "md": "A hash of the shard key picks the shard. Keys spread evenly, but a range scan must ask every shard."
+    },
+    {
+      "term": "directory-based sharding",
+      "md": "A lookup table maps each key to its shard. Single keys can move, at the cost of a lookup per query."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-shard-range-spreads-writes",
+      "statement": "Range sharding on a timestamp spreads new writes evenly over the shards.",
+      "tags": [
+        "kc-range-vs-hash"
+      ]
+    },
+    {
+      "id": "mc-shard-hash-scan-one",
+      "statement": "Hash sharding keeps a range of neighbouring keys on one shard.",
+      "tags": [
+        "kc-range-vs-hash"
+      ]
+    },
+    {
+      "id": "mc-shard-directory-free",
+      "statement": "Directory-based sharding adds no cost, because it only maps keys to shards.",
+      "tags": [
+        "kc-directory-sharding"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-shard-vs-partition",
+      "beat": "b-lesson",
+      "question": "How is sharding different from horizontal partitioning?",
+      "match": [
+        "sharding different",
+        "partitioning vs sharding",
+        "same as partitioning",
+        "horizontal partitioning"
+      ],
+      "answer_md": "Sharding is horizontal partitioning where each part lives on its own database server. The shard key decides which server owns a row.",
+      "deeper_md": "A table can also be split into parts inside one server. That is partitioning, but it is not sharding, because the parts share one machine.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Parts on one machine or many",
+        "md": "Rows split by key into parts on one server: partitioning. The same split with each part on a separate server: sharding.",
+        "verify": {
+          "id": "q-br-shard-vs-partition",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-sharding-def"
+          ],
+          "prompt_md": "What makes horizontal partitioning into sharding?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Each part lives on its own database server",
+              "correct": true,
+              "why_md": "Right. Sharding puts each part on a separate server."
+            },
+            {
+              "id": "b",
+              "md": "The rows are split by key",
+              "correct": false,
+              "why_md": "Splitting rows by key is horizontal partitioning in general; sharding adds separate servers."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-shard-key-choice",
+      "beat": "b-lesson",
+      "question": "How do I choose the shard key?",
+      "match": [
+        "choose the shard key",
+        "which column",
+        "pick shard key",
+        "shard key choice"
+      ],
+      "answer_md": "Choose a column that most queries filter on, so each query reaches one shard, and whose values spread rows and traffic evenly. A timestamp spreads data over time, but new writes still all hit one shard under range sharding.",
+      "deeper_md": "A user id usually appears in many queries and spreads well, so it is a common choice.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Testing a key",
+        "md": "Key `created_at` with ranges: today's writes hit one shard. Key `user_id` with a hash: writes spread, and queries by user reach one shard.",
+        "verify": {
+          "id": "q-br-shard-key-choice",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-range-vs-hash"
+          ],
+          "prompt_md": "Writes arrive in order of created_at. Which choice keeps new writes off one shard?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Hash of the key",
+              "correct": true,
+              "why_md": "Right. A hash scatters neighbouring keys over all shards."
+            },
+            {
+              "id": "b",
+              "md": "Range of created_at",
+              "correct": false,
+              "why_md": "Range keeps neighbours together, so all new writes go to the newest shard."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-shard-directory-down",
+      "beat": "b-lesson",
+      "question": "What happens if the directory is down?",
+      "match": [
+        "directory is down",
+        "directory fails",
+        "lookup table down",
+        "directory outage"
+      ],
+      "answer_md": "Queries cannot find their shard, so they fail even though every shard is healthy. That is why the directory must stay available, for example by replicating it.",
+      "deeper_md": "Application servers can keep a copy of recent lookups, which helps with short outages but can go stale after a key moves.",
+      "bridge": {
+        "kind": "zoom-in",
+        "title": "The extra component",
+        "md": "Each query first asks the directory 'where is tenant-b?', then goes to that shard. If the first step fails, the second never starts.",
+        "verify": {
+          "id": "q-br-shard-directory-down",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-directory-sharding"
+          ],
+          "prompt_md": "The directory service is down but all shards are healthy. What happens to queries?",
+          "options": [
+            {
+              "id": "a",
+              "md": "They cannot find their shard and fail",
+              "correct": true,
+              "why_md": "Right. The lookup comes first, so its failure blocks the query."
+            },
+            {
+              "id": "b",
+              "md": "They work, because the shards hold the data",
+              "correct": false,
+              "why_md": "The data is there, but without the directory the query does not know which shard to ask."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-shard-rebalance",
+      "kind": "mechanism",
+      "title": "Moving data when a shard is added",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-shard-hot-key",
+      "kind": "edge",
+      "title": "One very popular key",
+      "level": 3,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-sharding-strategies",
   "version": 1,
@@ -68,5 +492,313 @@
       "entry": "partitioning-criteria/range-based"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-sharding-strategies"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Sharding strategies: range, hash and directory",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Sharding strategies: range, hash and directory",
+          "kcs": [
+            "kc-sharding-def",
+            "kc-range-vs-hash",
+            "kc-directory-sharding"
+          ],
+          "est_minutes": 25,
+          "blocks": [
+            {
+              "id": "blk-sd-sharding-strategies-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "An orders table with 400 million rows no longer fits one database server, so it is split over 4 servers by `created_at`: shard 1 holds January to March, shard 4 holds October to December. It is November, and 2,000 new orders arrive every second."
+              }
+            },
+            {
+              "id": "blk-sd-sharding-strategies-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-newest",
+                "form": "pick",
+                "prompt_md": "Which shard takes the new orders?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "All four, about 500 per second each",
+                      "why_md": "That would need new orders to carry dates from all four quarters, but every new order is dated today.",
+                      "misconception": "mc-shard-range-spreads-writes"
+                    },
+                    {
+                      "id": "b",
+                      "md": "Shard 4 alone, all 2,000 per second",
+                      "why_md": "Every new order is created in November, so every one falls in the Oct to Dec span.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Shard 1, which holds the oldest rows",
+                      "why_md": "Old rows stay on shard 1, but new rows are dated today, so they do not belong there."
+                    }
+                  ]
+                },
+                "explain_md": "A range shard owns a span of dates. Today's date falls in the last span, so shard 4 takes every new order and the other three sit idle."
+              }
+            },
+            {
+              "id": "blk-sd-sharding-strategies-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "**Sharding** splits a table's rows across separate database servers, chosen by each row's **shard key**. The owner is found by key range, by hashing the key, or by looking it up in a directory."
+              }
+            },
+            {
+              "id": "blk-sd-sharding-strategies-range-by-date-01",
+              "block": {
+                "type": "prose",
+                "title": "Range sharding sends new orders to one shard",
+                "md": "In **range-based sharding**, each shard owns a span of shard-key values. Nearby dates share a shard, so 'all orders from October' reads one server. But every new order carries today's date, so all 2,000 writes per second land on shard 4."
+              }
+            },
+            {
+              "id": "blk-sd-sharding-strategies-range-by-date-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-range-writes",
+                "kind": "chart",
+                "title": "Range by date: writes per shard",
+                "alt": "Bar chart of new orders per second on four shards sharded by date range: shards 1, 2 and 3 get 0 and shard 4 gets 2,000.",
+                "spec": {
+                  "type": "bar",
+                  "x": {
+                    "label": "Shard",
+                    "categories": [
+                      "Shard 1",
+                      "Shard 2",
+                      "Shard 3",
+                      "Shard 4"
+                    ]
+                  },
+                  "y": {
+                    "label": "New orders",
+                    "unit": "per second",
+                    "min": 0,
+                    "max": 2000
+                  },
+                  "series": [
+                    {
+                      "label": "Range by created_at",
+                      "values": [
+                        0,
+                        0,
+                        0,
+                        2000
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-sharding-strategies-hash-spreads-keys-01",
+              "block": {
+                "type": "prose",
+                "title": "Hash sharding spreads keys but scans hit all",
+                "md": "In **hash-based sharding**, the key goes through a hash function and the result picks the shard. Here `user_id mod 4` stands in for the hash: ids 10, 11, 12, 13 go to shards 2, 3, 0, 1. Neighbours land apart, so writes even out. A scan of the last hour must ask every shard."
+              }
+            },
+            {
+              "id": "blk-sd-sharding-strategies-hash-spreads-keys-02",
+              "block": {
+                "type": "compare",
+                "title": "Range and hash, side by side",
+                "columns": [
+                  "Question",
+                  "Range",
+                  "Hash"
+                ],
+                "rows": [
+                  [
+                    "Neighbouring keys",
+                    "Same shard",
+                    "Different shards"
+                  ],
+                  [
+                    "New sequential keys",
+                    "All hit one shard",
+                    "Spread evenly"
+                  ],
+                  [
+                    "Last-hour scan",
+                    "One shard",
+                    "Every shard"
+                  ],
+                  [
+                    "New orders at 2,000 per second",
+                    "0, 0, 0, 2,000",
+                    "500 on each"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-sharding-strategies-sort-the-needs-01",
+              "block": {
+                "type": "prose",
+                "title": "Sort the needs by scheme",
+                "md": "Two schemes, two strengths."
+              }
+            },
+            {
+              "id": "blk-sd-sharding-strategies-sort-the-needs-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-needs",
+                "form": "sort",
+                "prompt_md": "The shard key is a timestamp. Which scheme suits each need?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "range",
+                      "label": "Range"
+                    },
+                    {
+                      "id": "hash",
+                      "label": "Hash"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "Read one hour of readings from a single shard",
+                      "bucket": "range",
+                      "why_md": "Range keeps neighbouring timestamps together, so one hour sits on one shard."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Stop every new write landing on one shard",
+                      "bucket": "hash",
+                      "why_md": "Hashing scatters timestamps, so new writes spread over all shards."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Report on a whole day while touching one shard",
+                      "bucket": "range",
+                      "why_md": "A day is a span of neighbouring keys, which range keeps on one shard."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Spread 2,000 new orders a second evenly",
+                      "bucket": "hash",
+                      "why_md": "A hash gives neighbouring keys different shards, so the load evens out."
+                    },
+                    {
+                      "id": "e",
+                      "md": "Avoid asking every shard for a time-window report",
+                      "bucket": "range",
+                      "why_md": "Hash sends a window to all shards. Range keeps it together."
+                    }
+                  ]
+                },
+                "explain_md": "Range helps scans of neighbouring keys. Hash helps spread writes. You cannot have both with the same key."
+              }
+            },
+            {
+              "id": "blk-sd-sharding-strategies-directory-lookup-01",
+              "block": {
+                "type": "prose",
+                "title": "A directory lets single keys move",
+                "md": "**Directory-based sharding** keeps a lookup table from key to shard. To give tenant-b a shard of its own, you copy its data and edit one row. The cost is a lookup before every query, and the table becomes a component that must stay available."
+              }
+            },
+            {
+              "id": "blk-sd-sharding-strategies-directory-lookup-02",
+              "block": {
+                "type": "code",
+                "lang": "json",
+                "code": "{\n  \"tenant-a\": \"shard 1\",\n  \"tenant-b\": \"shard 3\",\n  \"tenant-c\": \"shard 2\"\n}",
+                "caption_md": "A directory: one row per key."
+              }
+            },
+            {
+              "id": "blk-sd-sharding-strategies-move-one-customer-01",
+              "block": {
+                "type": "prose",
+                "title": "Move one customer",
+                "md": "Three schemes decide where a key lives."
+              }
+            },
+            {
+              "id": "blk-sd-sharding-strategies-move-one-customer-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-pick-move",
+                "form": "pick",
+                "prompt_md": "A customer must move to its own shard tomorrow. Which scheme moves just that customer?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Range: shift the span boundaries",
+                      "why_md": "Moving a boundary moves every key in the spans beside it, not only one customer."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Hash: change the rule for that key",
+                      "why_md": "The shard comes from the hash of the key, so one key cannot move without changing the rule for others."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Directory: edit that customer's row",
+                      "why_md": "A directory stores one row per key, so you copy the data and change one row.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "Only a directory stores a shard per key. The price is a lookup on every query and a table that must stay up."
+              }
+            },
+            {
+              "id": "blk-sd-sharding-strategies-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Orders are sharded by hash of order_id. Which touches every shard: one order by id, or orders from the last hour?",
+                "points": [
+                  "Sharding splits rows across servers, and the shard key decides each row's shard.",
+                  "Range keeps neighbours together but sends sequential keys to one shard. Hash spreads them but scans hit every shard.",
+                  "A directory moves single keys, at the cost of a lookup and one more component to keep up."
+                ],
+                "pitfall": "Range sharding on a timestamp looks tidy, but all of today's traffic lands on the newest shard."
+              }
+            },
+            {
+              "id": "blk-sd-sharding-strategies-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Why adding a shard is costly with mod hashing",
+                "md": "With `key mod 4` a key's shard is fixed. Change to `key mod 5` and about four keys in five get a new shard, so most data must move. Hash sharding with a plain modulo makes adding a shard expensive. Placement schemes that move far fewer keys exist, and they are the next idea after this one. A very popular single key is also a problem: a hash cannot split one key, so its reads all reach the one shard that owns it."
+              }
+            },
+            {
+              "id": "blk-sd-sharding-strategies-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Interview angle: start from the queries",
+                "md": "Pick the shard key from the questions the system must answer. Mostly lookups by id and heavy writes point to hash. Mostly time-window scans point to range, but say how you avoid the hot newest shard, for example by putting a device or user id before the timestamp in the key. Queries that do not include the shard key must ask every shard, and joins across shards are done by the application. Say what you give up."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
