@@ -1,4 +1,459 @@
 {
+  "hook": {
+    "md": "A user saves a new bio. The write commits on the leader database. The leader copies it to a follower, which takes about 1 second. The user refreshes 0.3 seconds after saving, and the page reads from that follower. What does the page show?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-bio",
+      "form": "pick",
+      "prompt_md": "What bio does the refreshed page show?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "The old bio",
+            "correct": true,
+            "why_md": "The follower has not received the write yet, so it still holds the old bio."
+          },
+          {
+            "id": "b",
+            "md": "The new bio",
+            "misconception": "mc-follower-always-current",
+            "why_md": "That would mean the follower already has the write, but the copy needs about 1 second to arrive."
+          },
+          {
+            "id": "c",
+            "md": "An error",
+            "why_md": "That would mean the follower knows it is behind. It does not: it answers with what it has."
+          }
+        ]
+      },
+      "explain_md": "The write reached the leader at 0 s but the follower only gets it at about 1 s. At 0.3 s the follower answers with the old bio, and no error is raised."
+    }
+  },
+  "answer": "**Replication lag** is the delay between a write committing on the leader and appearing on a follower, so a follower read in that gap returns old data. **Read-your-writes** means a user always sees their own writes.",
+  "flow": [
+    {
+      "id": "s-read-in-the-gap",
+      "kind": "example",
+      "title": "Reads in the gap see the old bio",
+      "md": "The user saves at 0 s. The leader commits at once. The copy reaches the follower at 1 s.\n\n1. **Save.** The leader commits and replies.\n2. **Refresh at 0.3 s.** The follower has not applied the write, so it returns the old bio.\n3. **Read at 1.5 s.** The follower now has the write and returns the new bio.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-read-in-gap",
+        "kind": "sequence",
+        "title": "One save, two reads",
+        "alt": "The user saves a bio on the leader, which replies done. At 0.3 seconds the user reads from the follower and gets the old bio. At 1 second the copy arrives at the follower, and a read at 1.5 seconds returns the new bio.",
+        "spec": {
+          "participants": [
+            {
+              "id": "u",
+              "label": "User"
+            },
+            {
+              "id": "l",
+              "label": "Leader"
+            },
+            {
+              "id": "f",
+              "label": "Follower"
+            }
+          ],
+          "messages": [
+            {
+              "from": "u",
+              "to": "l",
+              "label": "save new bio",
+              "step": 1
+            },
+            {
+              "from": "l",
+              "to": "u",
+              "kind": "reply",
+              "label": "saved",
+              "step": 1
+            },
+            {
+              "from": "u",
+              "to": "f",
+              "label": "read at 0.3 s",
+              "step": 2
+            },
+            {
+              "from": "f",
+              "to": "u",
+              "kind": "reply",
+              "label": "old bio",
+              "step": 2
+            },
+            {
+              "from": "l",
+              "to": "f",
+              "kind": "async",
+              "label": "copy lands, 1 s",
+              "step": 3
+            },
+            {
+              "from": "u",
+              "to": "f",
+              "label": "read at 1.5 s",
+              "step": 3
+            },
+            {
+              "from": "f",
+              "to": "u",
+              "kind": "reply",
+              "label": "new bio",
+              "step": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-sort-the-reads",
+      "kind": "try",
+      "title": "Sort the reads by what they show",
+      "md": "The lag is 1 s right now. The user saved a new bio at 0 s. Each read below goes to the follower.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-reads",
+        "form": "sort",
+        "prompt_md": "What does each follower read show?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "old",
+              "label": "Old bio"
+            },
+            {
+              "id": "new",
+              "label": "New bio"
+            }
+          ],
+          "items": [
+            {
+              "id": "a",
+              "md": "A read 0.3 s after saving",
+              "bucket": "old",
+              "why_md": "The copy needs 1 s, so at 0.3 s the follower is still behind."
+            },
+            {
+              "id": "b",
+              "md": "A read 0.9 s after saving",
+              "bucket": "old",
+              "why_md": "That is still inside the 1 s lag, so the follower has not applied the write."
+            },
+            {
+              "id": "c",
+              "md": "A read 1.5 s after saving",
+              "bucket": "new",
+              "why_md": "The copy arrived at 1 s, so the follower has applied the write."
+            },
+            {
+              "id": "d",
+              "md": "A read 6 s after saving",
+              "bucket": "new",
+              "why_md": "Long after the lag, the follower has caught up."
+            }
+          ]
+        },
+        "explain_md": "Only reads that land inside the 1 s gap are stale. Reads before 1 s see the old bio, and reads after it see the new one."
+      }
+    },
+    {
+      "id": "s-route-writers-to-leader",
+      "kind": "explain",
+      "title": "Send a writer's reads to the leader",
+      "md": "Read-your-writes is fixed by routing. After a user writes, send that user's reads to the leader for a short window, such as 5 seconds, which is longer than the 1 s lag. Everyone else, and this user later, reads from followers.\n\nAnother rule: send the reads to the leader until a follower has applied that write.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-route-to-leader",
+        "kind": "architecture",
+        "title": "Reads go where the write is",
+        "alt": "An app server sends writes to the leader database. Right after a write, it also sends that user's reads to the leader. Later reads go to the follower, and the leader copies changes to the follower in the background.",
+        "spec": {
+          "nodes": [
+            {
+              "id": "app",
+              "type": "server",
+              "label": "App server"
+            },
+            {
+              "id": "l",
+              "type": "db",
+              "label": "Leader"
+            },
+            {
+              "id": "f",
+              "type": "db",
+              "label": "Follower"
+            }
+          ],
+          "edges": [
+            {
+              "from": "app",
+              "to": "l",
+              "label": "writes, 5 s reads"
+            },
+            {
+              "from": "app",
+              "to": "f",
+              "label": "all other reads"
+            },
+            {
+              "from": "l",
+              "to": "f",
+              "label": "copies",
+              "async": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-cost-of-the-window",
+      "kind": "worked",
+      "title": "What the window costs the leader",
+      "md": "Routing writers to the leader adds read load there. A rough estimate:",
+      "block": {
+        "type": "worked_example",
+        "title": "Extra leader reads",
+        "problem_md": "100 users write each second. Each stays on the leader for 5 s and reads 2 times per second. How many extra reads per second reach the leader?",
+        "steps": [
+          {
+            "md": "A user stays in the window for 5 s, and 100 new users enter each second: 100 × 5 = **500 users** in the window at any moment.",
+            "why_md": "Users enter and leave at the same rate, so the count settles."
+          },
+          {
+            "md": "Each of those users reads 2 times per second."
+          },
+          {
+            "md": "Multiply the users in the window by their reads per second."
+          }
+        ],
+        "answer_md": "500 users are in the window, each reading 2 times per second."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-fill-extra-reads",
+        "form": "fill",
+        "prompt_md": "Finish it.",
+        "spec": {
+          "text": "The leader takes about {{1}} extra reads per second.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "1000",
+              "numeric": true,
+              "tolerance": 0
+            }
+          ]
+        },
+        "explain_md": "500 users × 2 reads per second = 1,000 extra reads per second. A longer window grows this number in proportion."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A user saves, then refreshes 0.3 s later. Where should that read go, and why?",
+    "points": [
+      "Replication lag is the gap between a leader commit and the follower showing it.",
+      "A follower read inside that gap returns old data.",
+      "Read-your-writes: route a writer's reads to the leader for a short window."
+    ],
+    "pitfall": "A window shorter than the lag sends reads back to a follower that is still behind."
+  },
+  "deeper": [
+    {
+      "title": "Two followers at different lag",
+      "md": "A leader can have several followers, and each applies writes at its own speed. A user posts a comment, and one read goes to follower A, which has it. The next read goes to follower B, which is further behind, and the comment seems to disappear.\n\nThe cause is the same lag, seen through two copies. A common fix is to send each user's reads to the same follower every time, so that user's view never goes back in time."
+    },
+    {
+      "title": "When lag spikes",
+      "md": "Lag is not constant. A big batch import can push it from 200 ms to 30 s, and then a 5 s window is too short: the user's reads return to a follower that is still behind.\n\nThis is why the second rule matters. The leader records a position for each write, and the system sends a user's read to a follower only once that follower reports it has applied that position. Other features also suffer when lag is long, such as anything that reads straight after a write."
+    },
+    {
+      "title": "The interview angle",
+      "md": "Say the trade-off aloud: followers give read capacity but serve slightly old data, so you pick per read. A profile page for other users can be stale for a second. A user's own just-saved edit must not be. A bank balance shown before a transfer should come from the leader.\n\nAlso state how you would measure it: track lag per follower, and look at the worst cases, not only the average."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "The stale read depends on the order of the save, the read and the copy arriving, which a sequence shows."
+  },
+  "glossary": [
+    {
+      "term": "replication lag",
+      "md": "The delay between a write committing on the leader and appearing on a follower. Until it passes, a follower read can return old data."
+    },
+    {
+      "term": "read-your-writes",
+      "md": "A guarantee that a user's reads show that user's own earlier writes, for example by reading from the leader for a short window after a write."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-follower-always-current",
+      "statement": "A follower always has the latest write, so a read right after a save shows it.",
+      "tags": [
+        "kc-replication-lag"
+      ]
+    },
+    {
+      "id": "mc-lag-means-lost-write",
+      "statement": "If a follower read does not show a write, the write was lost.",
+      "tags": [
+        "kc-replication-lag"
+      ]
+    },
+    {
+      "id": "mc-ryw-all-reads-leader",
+      "statement": "Read-your-writes needs every read to go to the leader.",
+      "tags": [
+        "kc-read-your-writes"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-lag-write-lost",
+      "beat": "b-lesson",
+      "question": "Does a stale read mean the write was lost?",
+      "match": [
+        "write lost",
+        "was it lost",
+        "missing write",
+        "lost the write"
+      ],
+      "answer_md": "No. The leader committed the write. The follower has not applied it yet, so it still answers with older data. Once the copy arrives, the same read shows the write.",
+      "deeper_md": "A write is lost only if the leader fails before it was copied, which is the asynchronous replication risk from the earlier topic. Lag is just the normal wait.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Late versus lost",
+        "md": "Late: the leader has the write and the copy is on its way. Lost: the leader died before copying it. A stale follower read is the first case.",
+        "verify": {
+          "id": "q-br-lag-write-lost",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-replication-lag"
+          ],
+          "prompt_md": "A user saves, and a follower read 0.2 s later shows the old value. What is the most likely reason?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The follower has not applied the write yet",
+              "correct": true,
+              "why_md": "Right. The leader has it, and the copy is still on its way."
+            },
+            {
+              "id": "b",
+              "md": "The leader never stored the write",
+              "correct": false,
+              "why_md": "The leader acknowledged the write, so it has it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-why-not-all-leader",
+      "beat": "b-lesson",
+      "question": "Why not send every read to the leader?",
+      "match": [
+        "all reads to the leader",
+        "every read to the leader",
+        "why not leader",
+        "just use the leader"
+      ],
+      "answer_md": "One leader has the capacity of one node. Followers exist so that reads spread across copies. Only a recent writer's reads need the leader, so most reads still go to followers.",
+      "deeper_md": "If every read went to the leader, adding followers would add copies but no read capacity.",
+      "bridge": {
+        "kind": "zoom-in",
+        "title": "Who needs the leader",
+        "md": "1,000 users read profiles. Only the 5 who saved in the last few seconds need the leader. The other 995 reads can go to followers.",
+        "verify": {
+          "id": "q-br-why-not-all-leader",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-read-your-writes"
+          ],
+          "prompt_md": "Why route only recent writers' reads to the leader?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Most reads can stay on followers, so read capacity still grows with followers",
+              "correct": true,
+              "why_md": "Right. Only a small share of users have just written."
+            },
+            {
+              "id": "b",
+              "md": "Followers can never serve reads correctly",
+              "correct": false,
+              "why_md": "Followers serve most reads fine. Only reads just after a write are at risk."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-window-length",
+      "beat": "b-lesson",
+      "question": "How long should the window be?",
+      "match": [
+        "how long",
+        "window length",
+        "how many seconds",
+        "window too short"
+      ],
+      "answer_md": "Longer than the usual lag. If lag is 1 s, a 5 s window leaves room. A window that is too short sends reads back to a follower that is still behind.",
+      "deeper_md": "Lag spikes make a fixed window risky. Waiting until the follower has applied the write does not depend on a guessed time.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Window against lag",
+        "md": "Lag is 1 s and the window is 5 s: reads after 5 s are safe. If lag spikes to 30 s, a read at 6 s goes to a follower that is still behind.",
+        "verify": {
+          "id": "q-br-window-length",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-read-your-writes"
+          ],
+          "prompt_md": "The window is 5 s and lag spikes to 30 s. A user saves, then reads 6 s later. What can happen?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The read goes to a follower that has not applied the write yet",
+              "correct": true,
+              "why_md": "Right. The window ended before the follower caught up."
+            },
+            {
+              "id": "b",
+              "md": "The read still goes to the leader",
+              "correct": false,
+              "why_md": "The 5 s window ended at 5 s, so the read goes to a follower."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-replication-position",
+      "kind": "implementation",
+      "title": "How a follower reports what it has applied",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-same-follower-routing",
+      "kind": "edge",
+      "title": "Keeping a user on one follower",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-replication-lag",
   "version": 1,
@@ -54,5 +509,358 @@
       "entry": "database/master-slave-replication"
     }
   ],
-  "status": "stub"
+  "mode": "prediction",
+  "exit_ticket": [],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-replication-lag"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Replication lag and read-your-writes",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Replication lag and read-your-writes",
+          "kcs": [
+            "kc-replication-lag",
+            "kc-read-your-writes"
+          ],
+          "est_minutes": 17,
+          "blocks": [
+            {
+              "id": "blk-sd-replication-lag-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A user saves a new bio. The write commits on the leader database. The leader copies it to a follower, which takes about 1 second. The user refreshes 0.3 seconds after saving, and the page reads from that follower. What does the page show?"
+              }
+            },
+            {
+              "id": "blk-sd-replication-lag-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-bio",
+                "form": "pick",
+                "prompt_md": "What bio does the refreshed page show?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The old bio",
+                      "correct": true,
+                      "why_md": "The follower has not received the write yet, so it still holds the old bio."
+                    },
+                    {
+                      "id": "b",
+                      "md": "The new bio",
+                      "misconception": "mc-follower-always-current",
+                      "why_md": "That would mean the follower already has the write, but the copy needs about 1 second to arrive."
+                    },
+                    {
+                      "id": "c",
+                      "md": "An error",
+                      "why_md": "That would mean the follower knows it is behind. It does not: it answers with what it has."
+                    }
+                  ]
+                },
+                "explain_md": "The write reached the leader at 0 s but the follower only gets it at about 1 s. At 0.3 s the follower answers with the old bio, and no error is raised."
+              }
+            },
+            {
+              "id": "blk-sd-replication-lag-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "**Replication lag** is the delay between a write committing on the leader and appearing on a follower, so a follower read in that gap returns old data. **Read-your-writes** means a user always sees their own writes."
+              }
+            },
+            {
+              "id": "blk-sd-replication-lag-read-in-the-gap-01",
+              "block": {
+                "type": "prose",
+                "title": "Reads in the gap see the old bio",
+                "md": "The user saves at 0 s. The leader commits at once. The copy reaches the follower at 1 s.\n\n1. **Save.** The leader commits and replies.\n2. **Refresh at 0.3 s.** The follower has not applied the write, so it returns the old bio.\n3. **Read at 1.5 s.** The follower now has the write and returns the new bio."
+              }
+            },
+            {
+              "id": "blk-sd-replication-lag-read-in-the-gap-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-read-in-gap",
+                "kind": "sequence",
+                "title": "One save, two reads",
+                "alt": "The user saves a bio on the leader, which replies done. At 0.3 seconds the user reads from the follower and gets the old bio. At 1 second the copy arrives at the follower, and a read at 1.5 seconds returns the new bio.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "u",
+                      "label": "User"
+                    },
+                    {
+                      "id": "l",
+                      "label": "Leader"
+                    },
+                    {
+                      "id": "f",
+                      "label": "Follower"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "u",
+                      "to": "l",
+                      "label": "save new bio",
+                      "step": 1
+                    },
+                    {
+                      "from": "l",
+                      "to": "u",
+                      "kind": "reply",
+                      "label": "saved",
+                      "step": 1
+                    },
+                    {
+                      "from": "u",
+                      "to": "f",
+                      "label": "read at 0.3 s",
+                      "step": 2
+                    },
+                    {
+                      "from": "f",
+                      "to": "u",
+                      "kind": "reply",
+                      "label": "old bio",
+                      "step": 2
+                    },
+                    {
+                      "from": "l",
+                      "to": "f",
+                      "kind": "async",
+                      "label": "copy lands, 1 s",
+                      "step": 3
+                    },
+                    {
+                      "from": "u",
+                      "to": "f",
+                      "label": "read at 1.5 s",
+                      "step": 3
+                    },
+                    {
+                      "from": "f",
+                      "to": "u",
+                      "kind": "reply",
+                      "label": "new bio",
+                      "step": 3
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-replication-lag-sort-the-reads-01",
+              "block": {
+                "type": "prose",
+                "title": "Sort the reads by what they show",
+                "md": "The lag is 1 s right now. The user saved a new bio at 0 s. Each read below goes to the follower."
+              }
+            },
+            {
+              "id": "blk-sd-replication-lag-sort-the-reads-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-reads",
+                "form": "sort",
+                "prompt_md": "What does each follower read show?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "old",
+                      "label": "Old bio"
+                    },
+                    {
+                      "id": "new",
+                      "label": "New bio"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "A read 0.3 s after saving",
+                      "bucket": "old",
+                      "why_md": "The copy needs 1 s, so at 0.3 s the follower is still behind."
+                    },
+                    {
+                      "id": "b",
+                      "md": "A read 0.9 s after saving",
+                      "bucket": "old",
+                      "why_md": "That is still inside the 1 s lag, so the follower has not applied the write."
+                    },
+                    {
+                      "id": "c",
+                      "md": "A read 1.5 s after saving",
+                      "bucket": "new",
+                      "why_md": "The copy arrived at 1 s, so the follower has applied the write."
+                    },
+                    {
+                      "id": "d",
+                      "md": "A read 6 s after saving",
+                      "bucket": "new",
+                      "why_md": "Long after the lag, the follower has caught up."
+                    }
+                  ]
+                },
+                "explain_md": "Only reads that land inside the 1 s gap are stale. Reads before 1 s see the old bio, and reads after it see the new one."
+              }
+            },
+            {
+              "id": "blk-sd-replication-lag-route-writers-to-leader-01",
+              "block": {
+                "type": "prose",
+                "title": "Send a writer's reads to the leader",
+                "md": "Read-your-writes is fixed by routing. After a user writes, send that user's reads to the leader for a short window, such as 5 seconds, which is longer than the 1 s lag. Everyone else, and this user later, reads from followers.\n\nAnother rule: send the reads to the leader until a follower has applied that write."
+              }
+            },
+            {
+              "id": "blk-sd-replication-lag-route-writers-to-leader-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-route-to-leader",
+                "kind": "architecture",
+                "title": "Reads go where the write is",
+                "alt": "An app server sends writes to the leader database. Right after a write, it also sends that user's reads to the leader. Later reads go to the follower, and the leader copies changes to the follower in the background.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "app",
+                      "type": "server",
+                      "label": "App server"
+                    },
+                    {
+                      "id": "l",
+                      "type": "db",
+                      "label": "Leader"
+                    },
+                    {
+                      "id": "f",
+                      "type": "db",
+                      "label": "Follower"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "app",
+                      "to": "l",
+                      "label": "writes, 5 s reads"
+                    },
+                    {
+                      "from": "app",
+                      "to": "f",
+                      "label": "all other reads"
+                    },
+                    {
+                      "from": "l",
+                      "to": "f",
+                      "label": "copies",
+                      "async": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-replication-lag-cost-of-the-window-01",
+              "block": {
+                "type": "prose",
+                "title": "What the window costs the leader",
+                "md": "Routing writers to the leader adds read load there. A rough estimate:"
+              }
+            },
+            {
+              "id": "blk-sd-replication-lag-cost-of-the-window-02",
+              "block": {
+                "type": "worked_example",
+                "title": "Extra leader reads",
+                "problem_md": "100 users write each second. Each stays on the leader for 5 s and reads 2 times per second. How many extra reads per second reach the leader?",
+                "steps": [
+                  {
+                    "md": "A user stays in the window for 5 s, and 100 new users enter each second: 100 × 5 = **500 users** in the window at any moment.",
+                    "why_md": "Users enter and leave at the same rate, so the count settles."
+                  },
+                  {
+                    "md": "Each of those users reads 2 times per second."
+                  },
+                  {
+                    "md": "Multiply the users in the window by their reads per second."
+                  }
+                ],
+                "answer_md": "500 users are in the window, each reading 2 times per second."
+              }
+            },
+            {
+              "id": "blk-sd-replication-lag-cost-of-the-window-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-fill-extra-reads",
+                "form": "fill",
+                "prompt_md": "Finish it.",
+                "spec": {
+                  "text": "The leader takes about {{1}} extra reads per second.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "1000",
+                      "numeric": true,
+                      "tolerance": 0
+                    }
+                  ]
+                },
+                "explain_md": "500 users × 2 reads per second = 1,000 extra reads per second. A longer window grows this number in proportion."
+              }
+            },
+            {
+              "id": "blk-sd-replication-lag-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A user saves, then refreshes 0.3 s later. Where should that read go, and why?",
+                "points": [
+                  "Replication lag is the gap between a leader commit and the follower showing it.",
+                  "A follower read inside that gap returns old data.",
+                  "Read-your-writes: route a writer's reads to the leader for a short window."
+                ],
+                "pitfall": "A window shorter than the lag sends reads back to a follower that is still behind."
+              }
+            },
+            {
+              "id": "blk-sd-replication-lag-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Two followers at different lag",
+                "md": "A leader can have several followers, and each applies writes at its own speed. A user posts a comment, and one read goes to follower A, which has it. The next read goes to follower B, which is further behind, and the comment seems to disappear.\n\nThe cause is the same lag, seen through two copies. A common fix is to send each user's reads to the same follower every time, so that user's view never goes back in time."
+              }
+            },
+            {
+              "id": "blk-sd-replication-lag-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "When lag spikes",
+                "md": "Lag is not constant. A big batch import can push it from 200 ms to 30 s, and then a 5 s window is too short: the user's reads return to a follower that is still behind.\n\nThis is why the second rule matters. The leader records a position for each write, and the system sends a user's read to a follower only once that follower reports it has applied that position. Other features also suffer when lag is long, such as anything that reads straight after a write."
+              }
+            },
+            {
+              "id": "blk-sd-replication-lag-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The interview angle",
+                "md": "Say the trade-off aloud: followers give read capacity but serve slightly old data, so you pick per read. A profile page for other users can be stale for a second. A user's own just-saved edit must not be. A bank balance shown before a transfer should come from the leader.\n\nAlso state how you would measure it: track lag per follower, and look at the worst cases, not only the average."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

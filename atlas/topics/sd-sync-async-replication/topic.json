@@ -1,4 +1,424 @@
 {
+  "hook": {
+    "md": "A user saves a profile. The leader stores it in 2 ms, then copies it to a follower in another region (80 ms round trip time). The leader may reply \"saved\" before the follower confirms, or after. If it waits for the follower's confirmation, how long does the user wait?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-sync-wait",
+      "form": "number",
+      "prompt_md": "If the leader waits for the follower's confirmation, how long does the user wait?",
+      "spec": {
+        "min": 0,
+        "max": 200,
+        "step": 2,
+        "unit": "ms",
+        "start": 40,
+        "answer": 82,
+        "tolerance": 6
+      },
+      "explain_md": "The leader stores the write (2 ms), then waits one round trip to the follower (80 ms). 2 + 80 = 82 ms, ignoring the follower's own small write time."
+    }
+  },
+  "answer": "**Synchronous replication** makes the leader wait for follower acknowledgments before telling the client its write succeeded. **Asynchronous replication** answers the client at once and copies the write to followers afterwards.",
+  "flow": [
+    {
+      "id": "s-same-write-two-ways",
+      "kind": "example",
+      "title": "The same write, answered two ways",
+      "md": "Synchronous, in order:\n\n1. The client sends the write to the leader.\n2. The leader stores it (2 ms) and copies it to the follower.\n3. The follower stores it and sends an **acknowledgment**: a reply saying its copy is safe.\n4. The leader tells the client \"saved\": 82 ms in all.\n\nAsynchronous skips the wait: \"saved\" comes after 2 ms, and the copy follows later.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-sync-write",
+        "kind": "sequence",
+        "title": "One synchronous write",
+        "alt": "The client sends a write to the leader. The leader stores it and copies it to the follower. The follower replies with an acknowledgment. Only then does the leader tell the client the write is saved.",
+        "spec": {
+          "participants": [
+            {
+              "id": "c",
+              "label": "Client"
+            },
+            {
+              "id": "l",
+              "label": "Leader",
+              "sub": "2 ms to store"
+            },
+            {
+              "id": "f",
+              "label": "Follower",
+              "sub": "80 ms round trip"
+            }
+          ],
+          "messages": [
+            {
+              "from": "c",
+              "to": "l",
+              "label": "write",
+              "step": 1
+            },
+            {
+              "from": "l",
+              "to": "f",
+              "label": "copy the write",
+              "step": 2
+            },
+            {
+              "from": "f",
+              "to": "l",
+              "kind": "reply",
+              "label": "acknowledgment",
+              "step": 3
+            },
+            {
+              "from": "l",
+              "to": "c",
+              "kind": "reply",
+              "label": "saved",
+              "step": 4
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-count-lost-writes",
+      "kind": "worked",
+      "title": "Count the writes an async leader can lose",
+      "md": "Asynchronous replies first and copies later, so a dying leader takes its unreplicated writes with it.",
+      "block": {
+        "type": "worked_example",
+        "title": "Writes lost by an asynchronous leader",
+        "problem_md": "The leader takes 5,000 writes per second. It dies with 2 seconds of writes not yet copied. How many writes are lost?",
+        "steps": [
+          {
+            "md": "Lost writes = write rate × seconds not yet copied.",
+            "why_md": "Anything already copied before the crash survives on a follower."
+          },
+          {
+            "md": "5,000 × 2 = **10,000 writes** that clients were told were saved, but only the dead leader held."
+          }
+        ],
+        "answer_md": "10,000 writes are lost for a 2-second gap."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-lost-writes",
+        "form": "fill",
+        "prompt_md": "Same leader, new gap. Finish the sentence.",
+        "spec": {
+          "text": "With 3 seconds not yet copied, the leader loses {{1}} writes.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "15,000",
+              "options": [
+                "10,000",
+                "15,000",
+                "20,000"
+              ]
+            }
+          ]
+        },
+        "explain_md": "5,000 × 3 = 15,000. The loss grows with the write rate and with how far the copies lag behind."
+      }
+    },
+    {
+      "id": "s-wait-costs-latency",
+      "kind": "explain",
+      "title": "Waiting buys safety and costs speed",
+      "md": "Every synchronous write is as slow as its slowest required acknowledgment. If a required follower is down, writes stall until it returns.\n\nThe safety gain also needs a durable copy to survive, and failover to promote a follower that has it.",
+      "block": {
+        "type": "compare",
+        "title": "Synchronous or asynchronous",
+        "columns": [
+          "",
+          "Synchronous",
+          "Asynchronous"
+        ],
+        "rows": [
+          [
+            "Write latency",
+            "82 ms: waits for the follower",
+            "2 ms: replies at once"
+          ],
+          [
+            "Leader dies",
+            "Acknowledged writes can be kept",
+            "Unreplicated writes are lost"
+          ],
+          [
+            "A follower is down",
+            "Writes stall",
+            "Writes carry on"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-sort-the-writes",
+      "kind": "try",
+      "title": "Sort the writes by what loss costs",
+      "md": "Decide by what losing one acknowledged write would cost.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-writes",
+        "form": "sort",
+        "prompt_md": "Sort each write by the replication it needs.",
+        "spec": {
+          "buckets": [
+            {
+              "id": "sync",
+              "label": "Wait for a follower"
+            },
+            {
+              "id": "async",
+              "label": "Reply at once"
+            }
+          ],
+          "items": [
+            {
+              "id": "a",
+              "md": "A bank ledger entry",
+              "bucket": "sync",
+              "why_md": "Losing an acknowledged entry means lost money, so the extra wait is worth it."
+            },
+            {
+              "id": "b",
+              "md": "A post's like count",
+              "bucket": "async",
+              "why_md": "One lost like costs little; fast replies matter more."
+            },
+            {
+              "id": "c",
+              "md": "A paid order's confirmation",
+              "bucket": "sync",
+              "why_md": "The customer has paid, so the record must survive a leader failure."
+            },
+            {
+              "id": "d",
+              "md": "A page-view counter",
+              "bucket": "async",
+              "why_md": "A few lost views barely change the total, and writes stay fast."
+            }
+          ]
+        },
+        "explain_md": "Ask what losing one acknowledged write costs. Money records justify the wait; counters do not."
+      }
+    },
+    {
+      "id": "s-one-sync-rest-async",
+      "kind": "explain",
+      "title": "Many systems wait for only one follower",
+      "md": "Waiting for every follower lets one slow follower slow every write. A common compromise is to wait for one follower and copy to the rest afterwards. Each acknowledged write is then on two nodes.",
+      "block": {
+        "type": "callout",
+        "kind": "production",
+        "title": "If the one synchronous follower dies",
+        "md": "Writes would stall. Systems either promote another follower to the synchronous role or fall back to asynchronous, which gives up the extra safety."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A leader dies right after telling a client \"saved\". Under which replication is that write at risk, and why?",
+    "points": [
+      "Synchronous waits for follower acknowledgments: slower writes, and writes stall if a required follower is down.",
+      "Asynchronous replies at once: fast writes, but unreplicated writes are lost if the leader dies.",
+      "Lost writes = write rate × seconds not yet copied."
+    ],
+    "pitfall": "Waiting for a follower protects a write only if failover promotes a follower that has it. A lagging replica loses it anyway.",
+    "formula": "lost writes = writes per second × seconds not yet copied"
+  },
+  "deeper": [
+    {
+      "title": "Why the wait protects only some failovers",
+      "md": "An acknowledgment is a promise that the copy is **durable**: stored where it survives a restart, such as on disk. Even then, the write is safe only if a replica holding it is promoted. If failover picks a follower that missed the write, the acknowledged write is gone from the new leader. That is why the failover rule matters as much as the wait."
+    },
+    {
+      "title": "The interview sentence",
+      "md": "Say the trade-off in one breath: asynchronous replication gives low write latency but can lose the latest writes if the leader dies; synchronous replication protects acknowledged writes but makes each write wait, and stalls writes when a required follower is down. Then name the data: money needs the wait, likes do not."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "The difference is who replies to whom, and when; a sequence shows the leader waiting for the follower."
+  },
+  "glossary": [
+    {
+      "term": "synchronous replication",
+      "md": "The leader acknowledges a write to the client only after the required followers have acknowledged it."
+    },
+    {
+      "term": "asynchronous replication",
+      "md": "The leader acknowledges a write to the client at once and sends it to followers afterwards."
+    },
+    {
+      "term": "acknowledgment",
+      "md": "A reply saying a write has been received and stored."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-sync-always-safe",
+      "statement": "Synchronous replication guarantees no acknowledged write is ever lost, whatever happens.",
+      "tags": [
+        "kc-sync-replication"
+      ]
+    },
+    {
+      "id": "mc-async-loses-everything",
+      "statement": "With asynchronous replication, a leader failure loses all the data.",
+      "tags": [
+        "kc-async-replication"
+      ]
+    },
+    {
+      "id": "mc-sync-waits-for-all",
+      "statement": "Synchronous replication always means waiting for every follower.",
+      "tags": [
+        "kc-sync-replication"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-async-loses-all",
+      "beat": "b-lesson",
+      "question": "Does async replication lose all my data when the leader dies?",
+      "match": [
+        "lose all",
+        "lose everything",
+        "all my data",
+        "leader dies"
+      ],
+      "answer_md": "No. Only the writes not yet copied are lost. Everything already on a follower survives.",
+      "deeper_md": "How much is at risk depends on the copy delay and the write rate: 5,000 writes per second with a 2-second gap risks 10,000 writes.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "What survives",
+        "md": "The leader holds writes 1 to 1,000. Followers have received 1 to 940. If the leader dies, 940 writes survive and 60 are lost.",
+        "verify": {
+          "id": "q-br-async-loses-all",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-async-replication"
+          ],
+          "prompt_md": "Followers hold writes 1 to 940. The leader had acknowledged 1,000 writes under asynchronous replication, then dies. How many writes are lost?",
+          "options": [
+            {
+              "id": "a",
+              "md": "60",
+              "correct": true,
+              "why_md": "Right: only writes 941 to 1,000 never reached a follower."
+            },
+            {
+              "id": "b",
+              "md": "1,000",
+              "correct": false,
+              "why_md": "That would mean followers hold nothing, but they hold 940 writes."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-sync-follower-down",
+      "beat": "b-lesson",
+      "question": "What happens to writes when the synchronous follower is down?",
+      "match": [
+        "follower is down",
+        "follower down",
+        "sync follower",
+        "writes stall"
+      ],
+      "answer_md": "The leader cannot collect the acknowledgment it needs, so it cannot tell clients \"saved\". Writes stall until the follower returns, another follower takes over, or the system falls back to asynchronous.",
+      "deeper_md": "Falling back keeps writes flowing but gives up the extra safety until the follower is back.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Follower down, two setups",
+        "md": "Synchronous: the leader waits and writes stall. Asynchronous: the leader replies at once and writes carry on, and the follower catches up later.",
+        "verify": {
+          "id": "q-br-sync-follower-down",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-sync-replication"
+          ],
+          "prompt_md": "The one follower a leader must wait for goes down. What happens to new writes under synchronous replication?",
+          "options": [
+            {
+              "id": "a",
+              "md": "They stall until a required acknowledgment can arrive",
+              "correct": true,
+              "why_md": "Right: without the acknowledgment the leader cannot reply \"saved\"."
+            },
+            {
+              "id": "b",
+              "md": "They carry on as normal",
+              "correct": false,
+              "why_md": "That describes asynchronous replication, which does not wait for followers."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-why-not-always-sync",
+      "beat": "b-lesson",
+      "question": "If sync is safer, why not use it for everything?",
+      "match": [
+        "always sync",
+        "why not sync",
+        "everything sync",
+        "cost of sync"
+      ],
+      "answer_md": "Each write waits for the slowest required acknowledgment, and a down follower can stall writes. For data where a lost write is cheap, such as likes, that cost buys little.",
+      "deeper_md": "A follower in another region adds a full round trip, such as 80 ms, to every write.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "The price of waiting",
+        "md": "Local write: 2 ms. Waiting for a follower 80 ms away: 82 ms, forty-one times slower, for every write.",
+        "verify": {
+          "id": "q-br-why-not-always-sync",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-sync-replication"
+          ],
+          "prompt_md": "A write takes 2 ms locally and the follower is 80 ms away. How much slower is a synchronous write than an asynchronous one?",
+          "options": [
+            {
+              "id": "a",
+              "md": "About 41 times (82 ms against 2 ms)",
+              "correct": true,
+              "why_md": "Right: 82 ÷ 2 = 41."
+            },
+            {
+              "id": "b",
+              "md": "About the same",
+              "correct": false,
+              "why_md": "That ignores the 80 ms round trip the leader waits for."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-sync-quorum",
+      "kind": "adjacent",
+      "title": "Waiting for a majority instead of one follower",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-sync-failover-choice",
+      "kind": "mechanism",
+      "title": "Choosing which follower to promote",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-sync-async-replication",
   "version": 1,
@@ -54,5 +474,323 @@
       "entry": "master-slave-replication/disadvantages"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-sync-async-replication/exit-1",
+    "sd-sync-async-replication/exit-2",
+    "sd-sync-async-replication/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-sync-async-replication"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Synchronous vs asynchronous replication",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Synchronous vs asynchronous replication",
+          "kcs": [
+            "kc-sync-replication",
+            "kc-async-replication"
+          ],
+          "est_minutes": 17,
+          "blocks": [
+            {
+              "id": "blk-sd-sync-async-replication-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A user saves a profile. The leader stores it in 2 ms, then copies it to a follower in another region (80 ms round trip time). The leader may reply \"saved\" before the follower confirms, or after. If it waits for the follower's confirmation, how long does the user wait?"
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-sync-wait",
+                "form": "number",
+                "prompt_md": "If the leader waits for the follower's confirmation, how long does the user wait?",
+                "spec": {
+                  "min": 0,
+                  "max": 200,
+                  "step": 2,
+                  "unit": "ms",
+                  "start": 40,
+                  "answer": 82,
+                  "tolerance": 6
+                },
+                "explain_md": "The leader stores the write (2 ms), then waits one round trip to the follower (80 ms). 2 + 80 = 82 ms, ignoring the follower's own small write time."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "**Synchronous replication** makes the leader wait for follower acknowledgments before telling the client its write succeeded. **Asynchronous replication** answers the client at once and copies the write to followers afterwards."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-same-write-two-ways-01",
+              "block": {
+                "type": "prose",
+                "title": "The same write, answered two ways",
+                "md": "Synchronous, in order:\n\n1. The client sends the write to the leader.\n2. The leader stores it (2 ms) and copies it to the follower.\n3. The follower stores it and sends an **acknowledgment**: a reply saying its copy is safe.\n4. The leader tells the client \"saved\": 82 ms in all.\n\nAsynchronous skips the wait: \"saved\" comes after 2 ms, and the copy follows later."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-same-write-two-ways-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-sync-write",
+                "kind": "sequence",
+                "title": "One synchronous write",
+                "alt": "The client sends a write to the leader. The leader stores it and copies it to the follower. The follower replies with an acknowledgment. Only then does the leader tell the client the write is saved.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "c",
+                      "label": "Client"
+                    },
+                    {
+                      "id": "l",
+                      "label": "Leader",
+                      "sub": "2 ms to store"
+                    },
+                    {
+                      "id": "f",
+                      "label": "Follower",
+                      "sub": "80 ms round trip"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "c",
+                      "to": "l",
+                      "label": "write",
+                      "step": 1
+                    },
+                    {
+                      "from": "l",
+                      "to": "f",
+                      "label": "copy the write",
+                      "step": 2
+                    },
+                    {
+                      "from": "f",
+                      "to": "l",
+                      "kind": "reply",
+                      "label": "acknowledgment",
+                      "step": 3
+                    },
+                    {
+                      "from": "l",
+                      "to": "c",
+                      "kind": "reply",
+                      "label": "saved",
+                      "step": 4
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-count-lost-writes-01",
+              "block": {
+                "type": "prose",
+                "title": "Count the writes an async leader can lose",
+                "md": "Asynchronous replies first and copies later, so a dying leader takes its unreplicated writes with it."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-count-lost-writes-02",
+              "block": {
+                "type": "worked_example",
+                "title": "Writes lost by an asynchronous leader",
+                "problem_md": "The leader takes 5,000 writes per second. It dies with 2 seconds of writes not yet copied. How many writes are lost?",
+                "steps": [
+                  {
+                    "md": "Lost writes = write rate × seconds not yet copied.",
+                    "why_md": "Anything already copied before the crash survives on a follower."
+                  },
+                  {
+                    "md": "5,000 × 2 = **10,000 writes** that clients were told were saved, but only the dead leader held."
+                  }
+                ],
+                "answer_md": "10,000 writes are lost for a 2-second gap."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-count-lost-writes-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-lost-writes",
+                "form": "fill",
+                "prompt_md": "Same leader, new gap. Finish the sentence.",
+                "spec": {
+                  "text": "With 3 seconds not yet copied, the leader loses {{1}} writes.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "15,000",
+                      "options": [
+                        "10,000",
+                        "15,000",
+                        "20,000"
+                      ]
+                    }
+                  ]
+                },
+                "explain_md": "5,000 × 3 = 15,000. The loss grows with the write rate and with how far the copies lag behind."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-wait-costs-latency-01",
+              "block": {
+                "type": "prose",
+                "title": "Waiting buys safety and costs speed",
+                "md": "Every synchronous write is as slow as its slowest required acknowledgment. If a required follower is down, writes stall until it returns.\n\nThe safety gain also needs a durable copy to survive, and failover to promote a follower that has it."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-wait-costs-latency-02",
+              "block": {
+                "type": "compare",
+                "title": "Synchronous or asynchronous",
+                "columns": [
+                  "",
+                  "Synchronous",
+                  "Asynchronous"
+                ],
+                "rows": [
+                  [
+                    "Write latency",
+                    "82 ms: waits for the follower",
+                    "2 ms: replies at once"
+                  ],
+                  [
+                    "Leader dies",
+                    "Acknowledged writes can be kept",
+                    "Unreplicated writes are lost"
+                  ],
+                  [
+                    "A follower is down",
+                    "Writes stall",
+                    "Writes carry on"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-sort-the-writes-01",
+              "block": {
+                "type": "prose",
+                "title": "Sort the writes by what loss costs",
+                "md": "Decide by what losing one acknowledged write would cost."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-sort-the-writes-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-writes",
+                "form": "sort",
+                "prompt_md": "Sort each write by the replication it needs.",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "sync",
+                      "label": "Wait for a follower"
+                    },
+                    {
+                      "id": "async",
+                      "label": "Reply at once"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "A bank ledger entry",
+                      "bucket": "sync",
+                      "why_md": "Losing an acknowledged entry means lost money, so the extra wait is worth it."
+                    },
+                    {
+                      "id": "b",
+                      "md": "A post's like count",
+                      "bucket": "async",
+                      "why_md": "One lost like costs little; fast replies matter more."
+                    },
+                    {
+                      "id": "c",
+                      "md": "A paid order's confirmation",
+                      "bucket": "sync",
+                      "why_md": "The customer has paid, so the record must survive a leader failure."
+                    },
+                    {
+                      "id": "d",
+                      "md": "A page-view counter",
+                      "bucket": "async",
+                      "why_md": "A few lost views barely change the total, and writes stay fast."
+                    }
+                  ]
+                },
+                "explain_md": "Ask what losing one acknowledged write costs. Money records justify the wait; counters do not."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-one-sync-rest-async-01",
+              "block": {
+                "type": "prose",
+                "title": "Many systems wait for only one follower",
+                "md": "Waiting for every follower lets one slow follower slow every write. A common compromise is to wait for one follower and copy to the rest afterwards. Each acknowledged write is then on two nodes."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-one-sync-rest-async-02",
+              "block": {
+                "type": "callout",
+                "kind": "production",
+                "title": "If the one synchronous follower dies",
+                "md": "Writes would stall. Systems either promote another follower to the synchronous role or fall back to asynchronous, which gives up the extra safety."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A leader dies right after telling a client \"saved\". Under which replication is that write at risk, and why?",
+                "points": [
+                  "Synchronous waits for follower acknowledgments: slower writes, and writes stall if a required follower is down.",
+                  "Asynchronous replies at once: fast writes, but unreplicated writes are lost if the leader dies.",
+                  "Lost writes = write rate × seconds not yet copied."
+                ],
+                "pitfall": "Waiting for a follower protects a write only if failover promotes a follower that has it. A lagging replica loses it anyway.",
+                "formula": "lost writes = writes per second × seconds not yet copied"
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Why the wait protects only some failovers",
+                "md": "An acknowledgment is a promise that the copy is **durable**: stored where it survives a restart, such as on disk. Even then, the write is safe only if a replica holding it is promoted. If failover picks a follower that missed the write, the acknowledged write is gone from the new leader. That is why the failover rule matters as much as the wait."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The interview sentence",
+                "md": "Say the trade-off in one breath: asynchronous replication gives low write latency but can lose the latest writes if the leader dies; synchronous replication protects acknowledged writes but makes each write wait, and stalls writes when a required follower is down. Then name the data: money needs the wait, likes do not."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
