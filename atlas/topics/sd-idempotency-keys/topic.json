@@ -1,4 +1,437 @@
 {
+  "hook": {
+    "md": "A wallet app sends \"pay \\$20 to Sam\". The request times out, so the app sends it again. The server had already taken \\$20 from the balance before the timeout. A plain retry would take \\$20 a second time. How can the server tell a retry from a second, real payment?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-tell-retry",
+      "form": "pick",
+      "prompt_md": "How can the server tell a retry from a new payment?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Same amount to the same person within a minute means a retry",
+            "why_md": "That would block two real \\$20 payments to Sam a minute apart. Amount and time cannot show what the user meant.",
+            "misconception": "mc-idem-match-on-content"
+          },
+          {
+            "id": "b",
+            "md": "The app puts a unique ID on the payment and repeats it on every retry",
+            "correct": true,
+            "why_md": "A repeat of the same ID can only be a retry, and a new payment gets a new ID."
+          },
+          {
+            "id": "c",
+            "md": "The app never retries and asks the user to check",
+            "why_md": "That is safe but turns every timeout into manual work. Retries are normal, so the server must make them safe."
+          }
+        ]
+      },
+      "explain_md": "The ID names the operation, not its content. The same ID again means the same operation, so the server answers from its record instead of acting again."
+    }
+  },
+  "answer": "An **idempotency key** is a unique ID a client repeats on every retry, so the server returns the stored result instead of acting twice. An **idempotent consumer** skips any message id it has already recorded.",
+  "flow": [
+    {
+      "id": "s-retry-reuses-key",
+      "kind": "example",
+      "title": "A retry reuses the same key",
+      "md": "The app generates a random unique key, k1, for this one payment. The balance starts at \\$100.\n\n1. **First try.** The server has no record of k1. It takes \\$20, saves k1 with the result \"paid\", and replies. The reply is lost.\n2. **Retry.** Same key k1. The server finds it and returns \"paid\". The balance stays \\$80.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-retry-same-key",
+        "kind": "sequence",
+        "title": "One payment, tried twice",
+        "alt": "The client sends a payment with key k1. The server saves k1 and debits 20, but its reply is lost. The client retries with k1, the server finds the saved result and returns paid without debiting again.",
+        "spec": {
+          "participants": [
+            {
+              "id": "c",
+              "label": "Client"
+            },
+            {
+              "id": "s",
+              "label": "Server"
+            },
+            {
+              "id": "st",
+              "label": "Store",
+              "sub": "key and balance"
+            }
+          ],
+          "messages": [
+            {
+              "from": "c",
+              "to": "s",
+              "label": "pay 20, key k1",
+              "step": 1
+            },
+            {
+              "from": "s",
+              "to": "st",
+              "label": "save k1, debit 20",
+              "step": 1
+            },
+            {
+              "from": "s",
+              "to": "c",
+              "kind": "reply",
+              "label": "paid, reply lost",
+              "step": 1
+            },
+            {
+              "from": "c",
+              "to": "s",
+              "label": "retry, key k1",
+              "step": 2
+            },
+            {
+              "from": "s",
+              "to": "st",
+              "label": "look up k1",
+              "step": 2
+            },
+            {
+              "from": "st",
+              "to": "s",
+              "kind": "reply",
+              "label": "found: paid",
+              "step": 2
+            },
+            {
+              "from": "s",
+              "to": "c",
+              "kind": "reply",
+              "label": "paid, no debit",
+              "step": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-key-and-effect-together",
+      "kind": "explain",
+      "title": "Save the key and the effect together",
+      "md": "The server must record the key and apply the effect in one transaction: both happen or neither does. If it debited first and crashed before saving k1, the retry would find no key and debit again.\n\nKeys cannot be kept forever. Keep each for a TTL longer than the **retry horizon**, the longest time a client keeps retrying.",
+      "block": {
+        "type": "code",
+        "lang": "python",
+        "code": "import sqlite3\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"CREATE TABLE balance (amt INTEGER)\")\ndb.execute(\"INSERT INTO balance VALUES (100)\")\ndb.execute(\"CREATE TABLE keys (k TEXT PRIMARY KEY, result TEXT)\")\n\ndef pay(key, amount):\n    with db:  # one transaction\n        row = db.execute(\"SELECT result FROM keys WHERE k = ?\", (key,)).fetchone()\n        if row:\n            return row[0]\n        db.execute(\"UPDATE balance SET amt = amt - ?\", (amount,))\n        db.execute(\"INSERT INTO keys VALUES (?, 'paid')\", (key,))\n        return \"paid\"\n\nprint(pay(\"k1\", 20), pay(\"k1\", 20))\nprint(db.execute(\"SELECT amt FROM balance\").fetchone()[0])",
+        "caption_md": "The lookup, the debit and the key insert commit together or not at all."
+      }
+    },
+    {
+      "id": "s-consumer-skips-seen-ids",
+      "kind": "explain",
+      "title": "A consumer skips ids it has seen",
+      "md": "A queue can deliver a message twice. An **idempotent consumer** keeps a **deduplication store**: a table of processed message ids. It applies the message and records its id in one transaction, and skips any id already there.\n\nThat works only when the effect lives in the same database. A card charge or an SMS does not, so that service must enforce idempotency too, for example by accepting your key.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-consumer-flow",
+        "kind": "flow",
+        "title": "One message, checked by id",
+        "alt": "A message arrives and the consumer checks the deduplication store. If the id is there, it skips the work. If not, it applies the effect and records the id in one transaction. Either way it then acknowledges.",
+        "spec": {
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "m",
+              "label": "Message",
+              "shape": "pill"
+            },
+            {
+              "id": "q",
+              "label": "Id recorded?"
+            },
+            {
+              "id": "sk",
+              "label": "Skip"
+            },
+            {
+              "id": "ap",
+              "label": "Apply and record"
+            },
+            {
+              "id": "ack",
+              "label": "Acknowledge",
+              "shape": "pill"
+            }
+          ],
+          "edges": [
+            {
+              "from": "m",
+              "to": "q"
+            },
+            {
+              "from": "q",
+              "to": "sk",
+              "label": "yes"
+            },
+            {
+              "from": "q",
+              "to": "ap",
+              "label": "no"
+            },
+            {
+              "from": "sk",
+              "to": "ack"
+            },
+            {
+              "from": "ap",
+              "to": "ack"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-stop-the-double-text",
+      "kind": "try",
+      "title": "Stop the double text",
+      "md": "A consumer sends an SMS, then crashes before it records the message id. The queue redelivers the message and the user gets two texts.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-fix-double-sms",
+        "form": "pick",
+        "prompt_md": "The SMS provider accepts idempotency keys. Which change makes the text go out once?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Record the id before sending the SMS",
+              "why_md": "A crash after recording but before sending loses the text. That swaps a duplicate for a missing message.",
+              "misconception": "mc-idem-local-dedupe-covers-external"
+            },
+            {
+              "id": "b",
+              "md": "Send the SMS inside the database transaction",
+              "why_md": "Rolling back the database cannot unsend a text. The provider sits outside that transaction.",
+              "misconception": "mc-idem-local-dedupe-covers-external"
+            },
+            {
+              "id": "c",
+              "md": "Send the message id to the provider as the idempotency key",
+              "correct": true,
+              "why_md": "On redelivery the provider sees the same key and sends one text."
+            }
+          ]
+        },
+        "explain_md": "Only the provider knows whether it already sent the text. Given the message id as a key, it drops the repeat. This needs a provider that supports keys."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A request arrives with a key the store has never seen. Is it a retry or a new operation?",
+    "points": [
+      "The client makes one key per operation and reuses it on every retry; the server returns the stored result.",
+      "Commit the id with the effect, and keep ids longer than clients retry.",
+      "An effect outside your database, such as an SMS, needs the outside service to enforce idempotency too."
+    ],
+    "pitfall": "Do not check for the key and then act as two separate steps. A crash between them, or two retries at once, brings the duplicate back."
+  },
+  "deeper": [
+    {
+      "title": "Two retries at once, or a changed amount",
+      "md": "If two requests with the same key arrive together, only one may run. A primary key on the key makes the second insert fail. Some stores mark the key as in progress first, and the second request waits or gets a conflict error.\n\nIf the same key comes back with a different amount, that is a client bug. Reject it with an error response such as 422 instead of returning the old result."
+    },
+    {
+      "title": "How to say it in an interview",
+      "md": "Name what the key identifies (one operation), who creates it (the client, before the first try), where it is stored, and that the check and the effect commit together. Then name the gap: an outside call cannot join the transaction, so pass the key onward. Give the TTL a number: for 24 h of retries, keep keys for more than 24 h."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "A retry differs from the first try in what the server looks up and what it skips; a sequence shows the order."
+  },
+  "glossary": [
+    {
+      "term": "idempotency key",
+      "md": "A unique ID the client creates for one operation and repeats on every retry, so the server can spot the repeat."
+    },
+    {
+      "term": "idempotent consumer",
+      "md": "A consumer that records each processed message id with the message's effect and skips ids it has already recorded."
+    },
+    {
+      "term": "deduplication store",
+      "md": "A table of keys or message ids already processed, used to skip repeats."
+    },
+    {
+      "term": "retry horizon",
+      "md": "The longest time a client keeps retrying one operation."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-idem-match-on-content",
+      "statement": "Two requests with the same amount and receiver close together must be duplicates.",
+      "tags": [
+        "kc-idem-key-client-generated"
+      ]
+    },
+    {
+      "id": "mc-idem-check-then-act",
+      "statement": "Checking for the key and then acting as two separate steps is safe.",
+      "tags": [
+        "kc-idem-key-atomic-ttl"
+      ]
+    },
+    {
+      "id": "mc-idem-local-dedupe-covers-external",
+      "statement": "Recording the message id in your own database is enough to make an SMS or a card charge happen once.",
+      "tags": [
+        "kc-idempotent-consumer"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-idem-who-makes-key",
+      "beat": "b-lesson",
+      "question": "Does the client or the server create the idempotency key?",
+      "match": [
+        "who creates the key",
+        "who generates the key",
+        "client or server",
+        "key generated"
+      ],
+      "answer_md": "The client. It must have the key before the first try so it can send the same one again. A key the server invents would travel in the reply, and the lost reply is the one that never arrives.",
+      "deeper_md": "A random unique ID such as a UUID works well. One key covers one logical operation; a new payment gets a new key.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Who can repeat a key",
+        "md": "Client-made: the client holds k1 before trying and sends it again after a timeout. Server-made: the first reply carries the key, the reply is lost, and the client has nothing to repeat.",
+        "verify": {
+          "id": "q-br-idem-who-makes-key",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-idem-key-client-generated"
+          ],
+          "prompt_md": "The first reply is lost in a timeout. Which key can the client still resend?",
+          "options": [
+            {
+              "id": "a",
+              "md": "One the client made before the first try",
+              "correct": true,
+              "why_md": "Right. The client already holds it, so it can send it again."
+            },
+            {
+              "id": "b",
+              "md": "One the server put in the reply",
+              "correct": false,
+              "why_md": "That reply was lost, so the client never saw the key."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-idem-key-vs-message-id",
+      "beat": "b-lesson",
+      "question": "Is a message id the same thing as an idempotency key?",
+      "match": [
+        "message id",
+        "same as an idempotency key",
+        "message id vs key",
+        "consumer key"
+      ],
+      "answer_md": "They do the same job on different sides. A client's key names a request. A message id names a queue message. Both let the receiver spot a repeat. Pass the message id onward as the key when you call an outside service.",
+      "deeper_md": "The consumer becomes the client of the outside service. It must send the same key on every redelivery, so the key comes from the message id, not from a fresh random value.",
+      "bridge": {
+        "kind": "zoom-in",
+        "title": "The consumer is a client too",
+        "md": "A consumer calls an SMS provider. If it makes a fresh key on each redelivery, the provider sees two operations. If it uses the message id, the provider sees one.",
+        "verify": {
+          "id": "q-br-idem-message-id-key",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-idempotent-consumer"
+          ],
+          "prompt_md": "A message is delivered twice and the consumer calls a provider each time. Which key makes the provider act once?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The message id, sent both times",
+              "correct": true,
+              "why_md": "Right. The same key on both calls shows one operation."
+            },
+            {
+              "id": "b",
+              "md": "A new random key on each call",
+              "correct": false,
+              "why_md": "Two different keys look like two operations, so the provider acts twice."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-idem-keep-keys-forever",
+      "beat": "b-lesson",
+      "question": "Why not keep every idempotency key forever?",
+      "match": [
+        "keep keys forever",
+        "ttl for keys",
+        "expire keys",
+        "store grow"
+      ],
+      "answer_md": "The store grows with every operation. At 2,000 payments per second, 24 h of keys is 172.8 million keys, about 17 GB at 100 bytes each. Expiring keys after the retry horizon caps that.",
+      "deeper_md": "Expire too early and a late retry finds no key, so it runs again. Keep the TTL longer than the longest time any client retries.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Sizing the key store",
+        "md": "Keys held = rate × seconds kept. 2,000 per second × 86,400 seconds = 172.8 million keys. At 100 bytes each that is 17.28 GB.",
+        "verify": {
+          "id": "q-br-idem-key-store-size",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-idem-key-atomic-ttl"
+          ],
+          "prompt_md": "1,000 payments per second, keys kept for 1 hour, 100 bytes each. About how much storage?",
+          "options": [
+            {
+              "id": "a",
+              "md": "About 360 MB",
+              "correct": true,
+              "why_md": "Right. 1,000 × 3,600 = 3.6 million keys, and × 100 B is 360 MB."
+            },
+            {
+              "id": "b",
+              "md": "About 36 MB",
+              "correct": false,
+              "why_md": "That is ten times too small: 3.6 million keys at 100 B is 360 MB."
+            },
+            {
+              "id": "c",
+              "md": "About 3.6 GB",
+              "correct": false,
+              "why_md": "That is ten times too large: 3.6 million keys at 100 B is 360 MB."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-idem-in-progress",
+      "kind": "implementation",
+      "title": "Handling a key that is still in progress",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-idem-outbox",
+      "kind": "adjacent",
+      "title": "Sending messages reliably with an outbox",
+      "level": 3,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-idempotency-keys",
   "version": 1,
@@ -67,5 +500,319 @@
       "entry": "tradeoffs/tradeoffs"
     }
   ],
-  "status": "stub"
+  "mode": "code",
+  "exit_ticket": [
+    "sd-idempotency-keys/exit-1",
+    "sd-idempotency-keys/exit-2",
+    "sd-idempotency-keys/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-idempotency-keys"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Idempotency keys and idempotent consumers",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Idempotency keys and idempotent consumers",
+          "kcs": [
+            "kc-idem-key-client-generated",
+            "kc-idem-key-atomic-ttl",
+            "kc-idempotent-consumer"
+          ],
+          "est_minutes": 25,
+          "blocks": [
+            {
+              "id": "blk-sd-idempotency-keys-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A wallet app sends \"pay \\$20 to Sam\". The request times out, so the app sends it again. The server had already taken \\$20 from the balance before the timeout. A plain retry would take \\$20 a second time. How can the server tell a retry from a second, real payment?"
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-tell-retry",
+                "form": "pick",
+                "prompt_md": "How can the server tell a retry from a new payment?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Same amount to the same person within a minute means a retry",
+                      "why_md": "That would block two real \\$20 payments to Sam a minute apart. Amount and time cannot show what the user meant.",
+                      "misconception": "mc-idem-match-on-content"
+                    },
+                    {
+                      "id": "b",
+                      "md": "The app puts a unique ID on the payment and repeats it on every retry",
+                      "correct": true,
+                      "why_md": "A repeat of the same ID can only be a retry, and a new payment gets a new ID."
+                    },
+                    {
+                      "id": "c",
+                      "md": "The app never retries and asks the user to check",
+                      "why_md": "That is safe but turns every timeout into manual work. Retries are normal, so the server must make them safe."
+                    }
+                  ]
+                },
+                "explain_md": "The ID names the operation, not its content. The same ID again means the same operation, so the server answers from its record instead of acting again."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "An **idempotency key** is a unique ID a client repeats on every retry, so the server returns the stored result instead of acting twice. An **idempotent consumer** skips any message id it has already recorded."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-retry-reuses-key-01",
+              "block": {
+                "type": "prose",
+                "title": "A retry reuses the same key",
+                "md": "The app generates a random unique key, k1, for this one payment. The balance starts at \\$100.\n\n1. **First try.** The server has no record of k1. It takes \\$20, saves k1 with the result \"paid\", and replies. The reply is lost.\n2. **Retry.** Same key k1. The server finds it and returns \"paid\". The balance stays \\$80."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-retry-reuses-key-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-retry-same-key",
+                "kind": "sequence",
+                "title": "One payment, tried twice",
+                "alt": "The client sends a payment with key k1. The server saves k1 and debits 20, but its reply is lost. The client retries with k1, the server finds the saved result and returns paid without debiting again.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "c",
+                      "label": "Client"
+                    },
+                    {
+                      "id": "s",
+                      "label": "Server"
+                    },
+                    {
+                      "id": "st",
+                      "label": "Store",
+                      "sub": "key and balance"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "c",
+                      "to": "s",
+                      "label": "pay 20, key k1",
+                      "step": 1
+                    },
+                    {
+                      "from": "s",
+                      "to": "st",
+                      "label": "save k1, debit 20",
+                      "step": 1
+                    },
+                    {
+                      "from": "s",
+                      "to": "c",
+                      "kind": "reply",
+                      "label": "paid, reply lost",
+                      "step": 1
+                    },
+                    {
+                      "from": "c",
+                      "to": "s",
+                      "label": "retry, key k1",
+                      "step": 2
+                    },
+                    {
+                      "from": "s",
+                      "to": "st",
+                      "label": "look up k1",
+                      "step": 2
+                    },
+                    {
+                      "from": "st",
+                      "to": "s",
+                      "kind": "reply",
+                      "label": "found: paid",
+                      "step": 2
+                    },
+                    {
+                      "from": "s",
+                      "to": "c",
+                      "kind": "reply",
+                      "label": "paid, no debit",
+                      "step": 2
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-key-and-effect-together-01",
+              "block": {
+                "type": "prose",
+                "title": "Save the key and the effect together",
+                "md": "The server must record the key and apply the effect in one transaction: both happen or neither does. If it debited first and crashed before saving k1, the retry would find no key and debit again.\n\nKeys cannot be kept forever. Keep each for a TTL longer than the **retry horizon**, the longest time a client keeps retrying."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-key-and-effect-together-02",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "import sqlite3\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"CREATE TABLE balance (amt INTEGER)\")\ndb.execute(\"INSERT INTO balance VALUES (100)\")\ndb.execute(\"CREATE TABLE keys (k TEXT PRIMARY KEY, result TEXT)\")\n\ndef pay(key, amount):\n    with db:  # one transaction\n        row = db.execute(\"SELECT result FROM keys WHERE k = ?\", (key,)).fetchone()\n        if row:\n            return row[0]\n        db.execute(\"UPDATE balance SET amt = amt - ?\", (amount,))\n        db.execute(\"INSERT INTO keys VALUES (?, 'paid')\", (key,))\n        return \"paid\"\n\nprint(pay(\"k1\", 20), pay(\"k1\", 20))\nprint(db.execute(\"SELECT amt FROM balance\").fetchone()[0])",
+                "caption_md": "The lookup, the debit and the key insert commit together or not at all."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-consumer-skips-seen-ids-01",
+              "block": {
+                "type": "prose",
+                "title": "A consumer skips ids it has seen",
+                "md": "A queue can deliver a message twice. An **idempotent consumer** keeps a **deduplication store**: a table of processed message ids. It applies the message and records its id in one transaction, and skips any id already there.\n\nThat works only when the effect lives in the same database. A card charge or an SMS does not, so that service must enforce idempotency too, for example by accepting your key."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-consumer-skips-seen-ids-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-consumer-flow",
+                "kind": "flow",
+                "title": "One message, checked by id",
+                "alt": "A message arrives and the consumer checks the deduplication store. If the id is there, it skips the work. If not, it applies the effect and records the id in one transaction. Either way it then acknowledges.",
+                "spec": {
+                  "direction": "LR",
+                  "nodes": [
+                    {
+                      "id": "m",
+                      "label": "Message",
+                      "shape": "pill"
+                    },
+                    {
+                      "id": "q",
+                      "label": "Id recorded?"
+                    },
+                    {
+                      "id": "sk",
+                      "label": "Skip"
+                    },
+                    {
+                      "id": "ap",
+                      "label": "Apply and record"
+                    },
+                    {
+                      "id": "ack",
+                      "label": "Acknowledge",
+                      "shape": "pill"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "m",
+                      "to": "q"
+                    },
+                    {
+                      "from": "q",
+                      "to": "sk",
+                      "label": "yes"
+                    },
+                    {
+                      "from": "q",
+                      "to": "ap",
+                      "label": "no"
+                    },
+                    {
+                      "from": "sk",
+                      "to": "ack"
+                    },
+                    {
+                      "from": "ap",
+                      "to": "ack"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-stop-the-double-text-01",
+              "block": {
+                "type": "prose",
+                "title": "Stop the double text",
+                "md": "A consumer sends an SMS, then crashes before it records the message id. The queue redelivers the message and the user gets two texts."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-stop-the-double-text-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-fix-double-sms",
+                "form": "pick",
+                "prompt_md": "The SMS provider accepts idempotency keys. Which change makes the text go out once?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Record the id before sending the SMS",
+                      "why_md": "A crash after recording but before sending loses the text. That swaps a duplicate for a missing message.",
+                      "misconception": "mc-idem-local-dedupe-covers-external"
+                    },
+                    {
+                      "id": "b",
+                      "md": "Send the SMS inside the database transaction",
+                      "why_md": "Rolling back the database cannot unsend a text. The provider sits outside that transaction.",
+                      "misconception": "mc-idem-local-dedupe-covers-external"
+                    },
+                    {
+                      "id": "c",
+                      "md": "Send the message id to the provider as the idempotency key",
+                      "correct": true,
+                      "why_md": "On redelivery the provider sees the same key and sends one text."
+                    }
+                  ]
+                },
+                "explain_md": "Only the provider knows whether it already sent the text. Given the message id as a key, it drops the repeat. This needs a provider that supports keys."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A request arrives with a key the store has never seen. Is it a retry or a new operation?",
+                "points": [
+                  "The client makes one key per operation and reuses it on every retry; the server returns the stored result.",
+                  "Commit the id with the effect, and keep ids longer than clients retry.",
+                  "An effect outside your database, such as an SMS, needs the outside service to enforce idempotency too."
+                ],
+                "pitfall": "Do not check for the key and then act as two separate steps. A crash between them, or two retries at once, brings the duplicate back."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Two retries at once, or a changed amount",
+                "md": "If two requests with the same key arrive together, only one may run. A primary key on the key makes the second insert fail. Some stores mark the key as in progress first, and the second request waits or gets a conflict error.\n\nIf the same key comes back with a different amount, that is a client bug. Reject it with an error response such as 422 instead of returning the old result."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "How to say it in an interview",
+                "md": "Name what the key identifies (one operation), who creates it (the client, before the first try), where it is stored, and that the check and the effect commit together. Then name the gap: an outside call cannot join the transaction, so pass the key onward. Give the TTL a number: for 24 h of retries, keep keys for more than 24 h."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

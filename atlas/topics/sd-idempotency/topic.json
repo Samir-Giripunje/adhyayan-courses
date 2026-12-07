@@ -1,4 +1,352 @@
 {
+  "hook": {
+    "md": "A phone app buys a book by sending `POST /orders`. After 2 seconds no reply has come, so the request has timed out. The app could send it again. Did the first request reach the server, and is sending it again safe?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-timeout",
+      "form": "pick",
+      "prompt_md": "After the timeout, what can the app know about the first request?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "It failed, so sending again is safe",
+            "why_md": "That would mean no reply proves no order was made. The server may have saved the order and the reply may be lost.",
+            "misconception": "mc-timeout-means-failed"
+          },
+          {
+            "id": "b",
+            "md": "It succeeded, so the app should not send again",
+            "why_md": "That would mean silence proves success. The request may never have arrived.",
+            "misconception": "mc-timeout-means-failed"
+          },
+          {
+            "id": "c",
+            "md": "Nothing: the server may or may not have applied it",
+            "correct": true,
+            "why_md": "Right. A timeout is only silence, and silence fits both a lost request and a lost reply."
+          }
+        ]
+      },
+      "explain_md": "The app only sees that no reply arrived. The request may have been lost on the way, or the server may have saved the order and the reply was lost. Both look the same."
+    }
+  },
+  "answer": "**Idempotency** means applying an operation many times has the same effect as applying it once. **Retries**, the repeat attempts a client makes after a timeout, are safe for idempotent operations and risky for the rest.",
+  "flow": [
+    {
+      "id": "s-set-versus-add",
+      "kind": "example",
+      "title": "Setting a balance repeats safely; adding does not",
+      "md": "An account holds 50. Run each operation once, then three times.",
+      "block": {
+        "type": "compare",
+        "title": "Same operation, repeated",
+        "columns": [
+          "Operation",
+          "After 1 run",
+          "After 3 runs",
+          "Idempotent?"
+        ],
+        "rows": [
+          [
+            "Set balance to 100",
+            "100",
+            "100",
+            "Yes"
+          ],
+          [
+            "Add 10 to balance",
+            "60",
+            "80",
+            "No"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-timeout-hides-outcome",
+      "kind": "explain",
+      "title": "A timeout hides what the server did",
+      "md": "Follow one request.\n\n1. The phone sends `POST /orders`.\n2. The server saves the order.\n3. The reply is lost, and the phone's 2-second timer ends.\n\nThe phone sees the same silence as when the request itself was lost. So it cannot tell whether the server applied it.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-timeout-lost-reply",
+        "kind": "sequence",
+        "title": "A lost reply",
+        "alt": "The phone sends POST /orders. The server saves the order and sends a reply, but the reply is lost. The phone's 2-second timer ends with no answer, so it cannot tell that the order was saved.",
+        "spec": {
+          "participants": [
+            {
+              "id": "p",
+              "label": "Phone"
+            },
+            {
+              "id": "s",
+              "label": "Server"
+            }
+          ],
+          "messages": [
+            {
+              "from": "p",
+              "to": "s",
+              "label": "POST /orders",
+              "step": 1
+            },
+            {
+              "from": "s",
+              "kind": "note",
+              "label": "Order saved",
+              "step": 2
+            },
+            {
+              "from": "s",
+              "to": "p",
+              "kind": "reply",
+              "label": "201 Created (lost)",
+              "step": 3
+            },
+            {
+              "from": "p",
+              "kind": "note",
+              "label": "Timer ends after 2 s",
+              "step": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-retry-only-if-idempotent",
+      "kind": "explain",
+      "title": "Retry only what repeats safely",
+      "md": "After a timeout, a retry sends the request again. If the first one was applied, a retry of an idempotent operation changes nothing more. By HTTP's rules, `GET`, `PUT` and `DELETE` are idempotent and `POST` is not: a retried `POST /orders` can create a second order.",
+      "block": {
+        "type": "callout",
+        "kind": "tip",
+        "title": "DELETE and the 404",
+        "md": "Deleting item 42 twice may give 200, then 404. The replies differ, but the server ends in the same state: item 42 is gone. That is still idempotent."
+      }
+    },
+    {
+      "id": "s-sort-operations",
+      "kind": "try",
+      "title": "Sort the operations",
+      "md": "Decide whether repeating each operation changes the outcome beyond the first run.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-idempotent",
+        "form": "sort",
+        "prompt_md": "Is each operation idempotent?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "yes",
+              "label": "Idempotent"
+            },
+            {
+              "id": "no",
+              "label": "Not idempotent"
+            }
+          ],
+          "items": [
+            {
+              "id": "a",
+              "md": "Set a user's profile photo to photo_9",
+              "bucket": "yes",
+              "why_md": "Running it again leaves the photo set to photo_9."
+            },
+            {
+              "id": "b",
+              "md": "Append a message to a chat",
+              "bucket": "no",
+              "why_md": "Each run adds another message."
+            },
+            {
+              "id": "c",
+              "md": "Add 10 credits to a balance",
+              "bucket": "no",
+              "why_md": "Each run adds another 10, so repeats keep changing the balance."
+            },
+            {
+              "id": "d",
+              "md": "Delete the file report.pdf",
+              "bucket": "yes",
+              "why_md": "After the first run the file is gone; more runs leave it gone."
+            },
+            {
+              "id": "e",
+              "md": "Transfer 50 from account A to account B",
+              "bucket": "no",
+              "why_md": "Each run moves another 50."
+            },
+            {
+              "id": "f",
+              "md": "Set an order's status to shipped",
+              "bucket": "yes",
+              "why_md": "The status is shipped after one run and after ten."
+            }
+          ]
+        },
+        "explain_md": "Operations that set a final value or remove something repeat safely. Operations that add to or append onto existing state do not."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A request times out. Why can the client not simply assume it failed?",
+    "points": [
+      "Idempotent: N runs have the same effect as one run.",
+      "A timeout does not say whether the server applied the request.",
+      "Retry idempotent operations; by HTTP rules GET, PUT and DELETE qualify and POST does not."
+    ],
+    "pitfall": "Do not retry a POST after a timeout and assume it is safe. The first attempt may have worked."
+  },
+  "deeper": [
+    {
+      "title": "Same effect does not mean same reply",
+      "md": "Idempotent describes the effect on the server's state, not the reply. The second DELETE of an item may return 404 where the first returned 200, and it is still idempotent, because the state afterwards is the same. HTTP also describes what a method is meant to do. A server that does not follow those rules can break it: a badly written GET that changes data is not idempotent in practice."
+    },
+    {
+      "title": "Making a POST safe to retry",
+      "md": "POST is not idempotent by definition, yet clients still need to retry it. The usual fix is to give each request a unique key so the server can recognise a repeat and answer without doing the work twice. That idea, an idempotency key, has its own lesson. In an interview, say the three possible server states after a timeout, then name the key as the fix."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "A lost reply is about order in time: the server acts before the reply goes missing, and a sequence shows that."
+  },
+  "glossary": [
+    {
+      "term": "idempotency",
+      "md": "The property of an operation whose repeated runs have the same effect as one run. Setting a balance to 100 has it; adding 10 does not."
+    },
+    {
+      "term": "retries",
+      "md": "Repeat attempts a client makes when it gets no reply, usually after a timeout. They are safe when the operation is idempotent."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-timeout-means-failed",
+      "statement": "If a request times out, the server did not apply it, so sending it again is safe.",
+      "tags": [
+        "kc-retry-needs-idempotency"
+      ]
+    },
+    {
+      "id": "mc-retry-always-safe",
+      "statement": "Retrying any request after a timeout is safe.",
+      "tags": [
+        "kc-retry-needs-idempotency"
+      ]
+    },
+    {
+      "id": "mc-404-not-idempotent",
+      "statement": "A DELETE that returns 404 on the second call is not idempotent.",
+      "tags": [
+        "kc-idempotent-definition"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-delete-404",
+      "beat": "b-lesson",
+      "question": "If the second DELETE returns 404, is DELETE still idempotent?",
+      "match": [
+        "delete 404",
+        "404 on the second",
+        "second delete",
+        "delete idempotent"
+      ],
+      "answer_md": "Yes. Idempotent is about the effect on the server, not the reply. After one DELETE or ten, item 42 is gone, so the state is the same.",
+      "deeper_md": "A different reply is allowed. What matters is that repeating it does no further harm.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Reply versus effect",
+        "md": "First `DELETE /items/42`: item removed, reply 200. Second: nothing left to remove, reply 404. The replies differ; the state afterwards is identical: no item 42.",
+        "verify": {
+          "id": "q-br-delete-404",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-idempotent-definition"
+          ],
+          "prompt_md": "A client sends `DELETE /items/42` twice. The first reply is 200 and the second is 404. Is the operation idempotent?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Yes, the state afterwards is the same either way",
+              "correct": true,
+              "why_md": "Right. Idempotency is about the effect, and item 42 is gone after either run."
+            },
+            {
+              "id": "b",
+              "md": "No, because the two replies differ",
+              "correct": false,
+              "why_md": "That would make idempotency depend on the reply. It depends on the effect on the server."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-why-not-always-retry",
+      "beat": "b-lesson",
+      "question": "Why not just retry every timed-out request?",
+      "match": [
+        "always retry",
+        "retry every",
+        "why not retry",
+        "retry post"
+      ],
+      "answer_md": "The first attempt may have worked. Retrying a non-idempotent request, such as a POST that creates an order, can repeat its effect, for example a second order.",
+      "deeper_md": "Retrying idempotent operations is safe because a repeat changes nothing more.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "A retried add",
+        "md": "A balance is 50. The app sends add 10. The server applies it (60), but the reply is lost. The app retries, and the balance becomes 70, not the 60 intended.",
+        "verify": {
+          "id": "q-br-retry-add",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-retry-needs-idempotency"
+          ],
+          "prompt_md": "A balance is 50. An add-10 request is applied, its reply is lost, and the client retries. What is the balance?",
+          "options": [
+            {
+              "id": "a",
+              "md": "70",
+              "correct": true,
+              "why_md": "Right. Both the first attempt and the retry were applied."
+            },
+            {
+              "id": "b",
+              "md": "60",
+              "correct": false,
+              "why_md": "That ignores the retry, which was also applied."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-idempotency-keys",
+      "kind": "adjacent",
+      "title": "Making a POST safe to retry with a key",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-idempotency-concurrent",
+      "kind": "edge",
+      "title": "Two retries arriving at the same time",
+      "level": 3,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-idempotency",
   "version": 1,
@@ -62,5 +410,288 @@
       "entry": "api-fundamentals/idempotency"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-idempotency/exit-1",
+    "sd-idempotency/exit-2",
+    "sd-idempotency/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-idempotency"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Idempotency and safe retries",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Idempotency and safe retries",
+          "kcs": [
+            "kc-idempotent-definition",
+            "kc-retry-needs-idempotency"
+          ],
+          "est_minutes": 17,
+          "blocks": [
+            {
+              "id": "blk-sd-idempotency-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A phone app buys a book by sending `POST /orders`. After 2 seconds no reply has come, so the request has timed out. The app could send it again. Did the first request reach the server, and is sending it again safe?"
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-timeout",
+                "form": "pick",
+                "prompt_md": "After the timeout, what can the app know about the first request?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "It failed, so sending again is safe",
+                      "why_md": "That would mean no reply proves no order was made. The server may have saved the order and the reply may be lost.",
+                      "misconception": "mc-timeout-means-failed"
+                    },
+                    {
+                      "id": "b",
+                      "md": "It succeeded, so the app should not send again",
+                      "why_md": "That would mean silence proves success. The request may never have arrived.",
+                      "misconception": "mc-timeout-means-failed"
+                    },
+                    {
+                      "id": "c",
+                      "md": "Nothing: the server may or may not have applied it",
+                      "correct": true,
+                      "why_md": "Right. A timeout is only silence, and silence fits both a lost request and a lost reply."
+                    }
+                  ]
+                },
+                "explain_md": "The app only sees that no reply arrived. The request may have been lost on the way, or the server may have saved the order and the reply was lost. Both look the same."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "**Idempotency** means applying an operation many times has the same effect as applying it once. **Retries**, the repeat attempts a client makes after a timeout, are safe for idempotent operations and risky for the rest."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-set-versus-add-01",
+              "block": {
+                "type": "prose",
+                "title": "Setting a balance repeats safely; adding does not",
+                "md": "An account holds 50. Run each operation once, then three times."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-set-versus-add-02",
+              "block": {
+                "type": "compare",
+                "title": "Same operation, repeated",
+                "columns": [
+                  "Operation",
+                  "After 1 run",
+                  "After 3 runs",
+                  "Idempotent?"
+                ],
+                "rows": [
+                  [
+                    "Set balance to 100",
+                    "100",
+                    "100",
+                    "Yes"
+                  ],
+                  [
+                    "Add 10 to balance",
+                    "60",
+                    "80",
+                    "No"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-timeout-hides-outcome-01",
+              "block": {
+                "type": "prose",
+                "title": "A timeout hides what the server did",
+                "md": "Follow one request.\n\n1. The phone sends `POST /orders`.\n2. The server saves the order.\n3. The reply is lost, and the phone's 2-second timer ends.\n\nThe phone sees the same silence as when the request itself was lost. So it cannot tell whether the server applied it."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-timeout-hides-outcome-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-timeout-lost-reply",
+                "kind": "sequence",
+                "title": "A lost reply",
+                "alt": "The phone sends POST /orders. The server saves the order and sends a reply, but the reply is lost. The phone's 2-second timer ends with no answer, so it cannot tell that the order was saved.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "p",
+                      "label": "Phone"
+                    },
+                    {
+                      "id": "s",
+                      "label": "Server"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "p",
+                      "to": "s",
+                      "label": "POST /orders",
+                      "step": 1
+                    },
+                    {
+                      "from": "s",
+                      "kind": "note",
+                      "label": "Order saved",
+                      "step": 2
+                    },
+                    {
+                      "from": "s",
+                      "to": "p",
+                      "kind": "reply",
+                      "label": "201 Created (lost)",
+                      "step": 3
+                    },
+                    {
+                      "from": "p",
+                      "kind": "note",
+                      "label": "Timer ends after 2 s",
+                      "step": 3
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-retry-only-if-idempotent-01",
+              "block": {
+                "type": "prose",
+                "title": "Retry only what repeats safely",
+                "md": "After a timeout, a retry sends the request again. If the first one was applied, a retry of an idempotent operation changes nothing more. By HTTP's rules, `GET`, `PUT` and `DELETE` are idempotent and `POST` is not: a retried `POST /orders` can create a second order."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-retry-only-if-idempotent-02",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "DELETE and the 404",
+                "md": "Deleting item 42 twice may give 200, then 404. The replies differ, but the server ends in the same state: item 42 is gone. That is still idempotent."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-sort-operations-01",
+              "block": {
+                "type": "prose",
+                "title": "Sort the operations",
+                "md": "Decide whether repeating each operation changes the outcome beyond the first run."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-sort-operations-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-idempotent",
+                "form": "sort",
+                "prompt_md": "Is each operation idempotent?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "yes",
+                      "label": "Idempotent"
+                    },
+                    {
+                      "id": "no",
+                      "label": "Not idempotent"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "Set a user's profile photo to photo_9",
+                      "bucket": "yes",
+                      "why_md": "Running it again leaves the photo set to photo_9."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Append a message to a chat",
+                      "bucket": "no",
+                      "why_md": "Each run adds another message."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Add 10 credits to a balance",
+                      "bucket": "no",
+                      "why_md": "Each run adds another 10, so repeats keep changing the balance."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Delete the file report.pdf",
+                      "bucket": "yes",
+                      "why_md": "After the first run the file is gone; more runs leave it gone."
+                    },
+                    {
+                      "id": "e",
+                      "md": "Transfer 50 from account A to account B",
+                      "bucket": "no",
+                      "why_md": "Each run moves another 50."
+                    },
+                    {
+                      "id": "f",
+                      "md": "Set an order's status to shipped",
+                      "bucket": "yes",
+                      "why_md": "The status is shipped after one run and after ten."
+                    }
+                  ]
+                },
+                "explain_md": "Operations that set a final value or remove something repeat safely. Operations that add to or append onto existing state do not."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A request times out. Why can the client not simply assume it failed?",
+                "points": [
+                  "Idempotent: N runs have the same effect as one run.",
+                  "A timeout does not say whether the server applied the request.",
+                  "Retry idempotent operations; by HTTP rules GET, PUT and DELETE qualify and POST does not."
+                ],
+                "pitfall": "Do not retry a POST after a timeout and assume it is safe. The first attempt may have worked."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Same effect does not mean same reply",
+                "md": "Idempotent describes the effect on the server's state, not the reply. The second DELETE of an item may return 404 where the first returned 200, and it is still idempotent, because the state afterwards is the same. HTTP also describes what a method is meant to do. A server that does not follow those rules can break it: a badly written GET that changes data is not idempotent in practice."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Making a POST safe to retry",
+                "md": "POST is not idempotent by definition, yet clients still need to retry it. The usual fix is to give each request a unique key so the server can recognise a repeat and answer without doing the work twice. That idea, an idempotency key, has its own lesson. In an interview, say the three possible server states after a timeout, then name the key as the fix."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

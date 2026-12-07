@@ -1,4 +1,400 @@
 {
+  "hook": {
+    "md": "A consumer takes the message \"charge card for order 42\" from a queue and charges the card. Then it crashes before sending the queue an **acknowledgement**, its \"done, you can delete this\" signal. The queue resends any message it has no acknowledgement for.",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-crash",
+      "form": "pick",
+      "prompt_md": "The queue resends any message it has no acknowledgement for. What happens to the customer?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "The card is charged twice",
+            "why_md": "Right. The first charge happened, and the resend causes a second.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "The card is charged once",
+            "why_md": "That would mean the resent message was ignored, but the queue sends it again."
+          },
+          {
+            "id": "c",
+            "md": "The card is not charged",
+            "why_md": "The consumer already charged the card before it crashed."
+          }
+        ]
+      },
+      "explain_md": "The charge happened before the crash, but the queue only knows it received no acknowledgement. It resends, and the consumer charges again."
+    }
+  },
+  "answer": "An **acknowledgement** is a consumer's signal that it has finished with a message. Acknowledge before processing and a crash loses the message (**at-most-once**); acknowledge after and a crash causes duplicates (**at-least-once**).",
+  "flow": [
+    {
+      "id": "s-crash-after-the-work",
+      "kind": "example",
+      "title": "A crash after the work causes a repeat",
+      "md": "The consumer takes \"charge card for order 42\", charges the card, then crashes before acknowledging. The queue sees no acknowledgement, so it resends the message and the card is charged again. Had the consumer acknowledged first and crashed mid-charge, the queue would not resend and the card would never be charged.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-crash-before-ack",
+        "kind": "sequence",
+        "title": "Crash before the acknowledgement",
+        "alt": "The queue gives the consumer the message charge order 42. The consumer charges the card, then crashes before acknowledging. The queue sees no acknowledgement, resends, and the consumer charges the card a second time.",
+        "spec": {
+          "participants": [
+            {
+              "id": "q",
+              "label": "Queue"
+            },
+            {
+              "id": "c",
+              "label": "Consumer"
+            },
+            {
+              "id": "k",
+              "label": "Card"
+            }
+          ],
+          "messages": [
+            {
+              "from": "q",
+              "to": "c",
+              "label": "charge order 42"
+            },
+            {
+              "from": "c",
+              "to": "k",
+              "label": "charge card"
+            },
+            {
+              "from": "c",
+              "kind": "note",
+              "label": "crash before ack"
+            },
+            {
+              "from": "q",
+              "to": "c",
+              "label": "no ack: resend"
+            },
+            {
+              "from": "c",
+              "to": "k",
+              "label": "charge card again"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-ack-position-decides",
+      "kind": "explain",
+      "title": "Where the acknowledgement sits decides the failure",
+      "md": "Acknowledge **before** processing and the queue never resends, so a crash loses the message but never repeats it. This is at-most-once. Acknowledge **after** processing and a crash before the acknowledgement causes a resend, so you get duplicates but no loss. This is at-least-once.",
+      "block": {
+        "type": "compare",
+        "title": "Two guarantees",
+        "columns": [
+          "",
+          "At-most-once",
+          "At-least-once"
+        ],
+        "rows": [
+          [
+            "Acknowledge",
+            "Before processing",
+            "After processing"
+          ],
+          [
+            "Crash mid-work",
+            "Message lost",
+            "Message resent"
+          ],
+          [
+            "Duplicates?",
+            "Never",
+            "Possible"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-predict-the-crash",
+      "kind": "try",
+      "title": "Predict a crash mid-save",
+      "md": "A consumer acknowledges a message first, then starts saving the order to a database.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-ack-first",
+        "form": "pick",
+        "prompt_md": "The consumer crashes while saving. What does the queue do?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Resends the message, so the order is saved twice",
+              "why_md": "The acknowledgement already arrived, so the queue considers the message done.",
+              "misconception": "mc-dg-ack-first-duplicates"
+            },
+            {
+              "id": "b",
+              "md": "Does nothing, and the order is never saved",
+              "why_md": "Right. The queue was told the message was done, so nothing is resent.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "Resends it until the consumer acknowledges again",
+              "why_md": "It was already acknowledged; there is nothing left for the queue to retry."
+            }
+          ]
+        },
+        "explain_md": "The acknowledgement came before the work, so the queue deleted the message. The crash loses the order and nothing repeats it."
+      }
+    },
+    {
+      "id": "s-exactly-once-needs-dedup",
+      "kind": "explain",
+      "title": "Exactly-once processing needs deduplication",
+      "md": "The network cannot make exactly-once delivery work in general: a sender cannot tell a lost message from a lost acknowledgement. Systems instead resend, then **deduplicate**: the consumer records each message ID in the same database transaction as its effect, so a repeat fails and changes nothing. A destination that gives the same result however often a request repeats is idempotent.",
+      "block": {
+        "type": "code",
+        "lang": "sql",
+        "code": "BEGIN;\nINSERT INTO processed (message_id) VALUES ('m-17');\nUPDATE accounts SET balance = balance - 20 WHERE id = 7;\nCOMMIT;",
+        "caption_md": "message_id is the primary key of processed. A repeat of m-17 makes the insert fail and the whole transaction is rolled back."
+      }
+    },
+    {
+      "id": "s-sort-repeat-safety",
+      "kind": "try",
+      "title": "Sort the handlers by repeat safety",
+      "md": "Under at-least-once delivery, a handler may run twice for one message.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-repeats",
+        "form": "sort",
+        "prompt_md": "Is each handler safe when its message is delivered twice?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "safe",
+              "label": "Safe on repeat"
+            },
+            {
+              "id": "unsafe",
+              "label": "Repeats the effect"
+            }
+          ],
+          "items": [
+            {
+              "id": "i1",
+              "md": "Set order 42's status to \"shipped\"",
+              "bucket": "safe",
+              "why_md": "Setting the same value twice leaves the same result."
+            },
+            {
+              "id": "i2",
+              "md": "Add \\$20 to a balance each time the message arrives",
+              "bucket": "unsafe",
+              "why_md": "Each delivery adds again, so the balance ends up \\$40 higher."
+            },
+            {
+              "id": "i3",
+              "md": "Insert the message ID, then update, in one transaction",
+              "bucket": "safe",
+              "why_md": "The second insert fails and the update rolls back."
+            },
+            {
+              "id": "i4",
+              "md": "Send an SMS each time the message arrives",
+              "bucket": "unsafe",
+              "why_md": "A repeated delivery sends another SMS, so the customer gets duplicates."
+            }
+          ]
+        },
+        "explain_md": "A handler is safe on repeat if a second run changes nothing, because it sets a value or checks a recorded message ID first."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A queue must not lose payment messages. Where should the consumer acknowledge, and what then stops a double charge?",
+    "points": [
+      "Acknowledge before processing: a crash loses the message but never repeats it (at-most-once).",
+      "Acknowledge after processing: a crash causes a resend, so duplicates are possible (at-least-once).",
+      "Exactly-once processing is at-least-once delivery plus deduplication that commits with the effect."
+    ],
+    "pitfall": "A broker's \"exactly-once\" label does not make your database write happen once. If the effect is not deduplicated or idempotent, a resend repeats it."
+  },
+  "deeper": [
+    {
+      "title": "Why exactly-once delivery is not achievable in general",
+      "md": "The queue only learns that a message was handled when the acknowledgement arrives. If no acknowledgement arrives, the queue cannot tell whether the consumer crashed, was slow, or the acknowledgement was lost in the network. It must either resend, risking a duplicate, or give up, risking loss. Some systems offer exactly-once inside their own boundaries, but an effect on an outside system, such as a database or a payment provider, still needs deduplication or an idempotent destination."
+    },
+    {
+      "title": "Interview angle: avoiding a double charge",
+      "md": "Asked how to avoid double-charging when the queue is at-least-once, say that the consumer sends a stable ID for the payment, such as the order number, to the payment provider as an idempotency key. A repeat with the same key returns the first result instead of charging again. Mention the alternative: record the message ID in the same transaction as the charge record."
+    },
+    {
+      "title": "Choosing a guarantee for a job",
+      "md": "Match the guarantee to the cost of each failure. Sampled metrics can accept at-most-once: a lost sample barely matters. Payments and inventory changes usually need at-least-once with deduplication, because a loss is unacceptable and a repeat must be harmless. Push notifications often use at-least-once, because a repeat is usually better than a missing alert."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "A crash before the acknowledgement is about the order of messages between queue, consumer and card, which a sequence shows."
+  },
+  "glossary": [
+    {
+      "term": "acknowledgement",
+      "md": "A consumer's signal to the queue that it has finished with a message, so the queue can delete it."
+    },
+    {
+      "term": "at-most-once delivery",
+      "md": "The consumer acknowledges before processing, so a crash loses the message but never duplicates it."
+    },
+    {
+      "term": "at-least-once delivery",
+      "md": "The consumer acknowledges after processing, so a crash before the acknowledgement causes a resend and a possible duplicate."
+    },
+    {
+      "term": "exactly-once processing",
+      "md": "Each message's effect happens once, achieved by at-least-once delivery plus deduplication or an idempotent destination."
+    },
+    {
+      "term": "deduplication",
+      "md": "Recording which messages were handled so that a repeat does nothing."
+    },
+    {
+      "term": "idempotent",
+      "md": "Giving the same result however many times the same request is repeated."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-dg-ack-first-duplicates",
+      "statement": "Acknowledging before processing can still produce duplicates when the consumer crashes.",
+      "tags": [
+        "kc-at-most-once"
+      ]
+    },
+    {
+      "id": "mc-dg-ack-after-no-duplicates",
+      "statement": "Acknowledging after processing means each message is handled exactly once.",
+      "tags": [
+        "kc-at-least-once"
+      ]
+    },
+    {
+      "id": "mc-dg-broker-exactly-once",
+      "statement": "If the broker promises exactly-once, the consumer's database write also happens exactly once.",
+      "tags": [
+        "kc-exactly-once-processing"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-dg-queue-cant-tell",
+      "beat": "b-lesson",
+      "question": "Why can't the queue tell whether the consumer finished?",
+      "match": [
+        "can't tell",
+        "cannot tell",
+        "does the queue know",
+        "lost ack",
+        "finished"
+      ],
+      "answer_md": "The queue only sees whether an acknowledgement arrives. A crash, slow work and a lost acknowledgement all look the same: silence. So it resends after a wait.",
+      "deeper_md": "This is why at-least-once is the usual safe choice: resending risks a duplicate, while giving up risks loss.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Three kinds of silence",
+        "md": "The consumer crashed before the work, crashed after it, or finished and its acknowledgement got lost. The queue sees no acknowledgement in all three cases.",
+        "verify": {
+          "id": "q-br-dg-silence",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-at-least-once"
+          ],
+          "prompt_md": "A consumer finished its work, but its acknowledgement was lost in the network. What does an at-least-once queue do?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Resends the message",
+              "correct": true,
+              "why_md": "Right. It sees no acknowledgement, so it cannot tell the work was done."
+            },
+            {
+              "id": "b",
+              "md": "Deletes it, because the work was done",
+              "correct": false,
+              "why_md": "The queue cannot know the work was done; it only knows no acknowledgement arrived."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-dg-how-dedup-works",
+      "beat": "b-lesson",
+      "question": "How does deduplication actually stop a repeat?",
+      "match": [
+        "deduplication",
+        "dedup",
+        "message id",
+        "repeat",
+        "idempotency key"
+      ],
+      "answer_md": "The consumer stores each message's ID where it also stores the effect, in one transaction. A repeat tries to store the same ID, fails, and the transaction undoes the effect.",
+      "deeper_md": "Storing the ID separately from the effect leaves a gap: a crash between the two writes brings back duplicates or losses.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "The second m-17",
+        "md": "First m-17: the insert works and the balance falls by 20. Second m-17: the insert fails because the ID exists, the transaction rolls back, and the balance is unchanged.",
+        "verify": {
+          "id": "q-br-dg-dedup",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-exactly-once-processing"
+          ],
+          "prompt_md": "Message m-17 is delivered twice. The insert of its ID and the balance update share one transaction. What happens on the second delivery?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The insert fails and the balance does not change again",
+              "correct": true,
+              "why_md": "Right. The existing ID makes the whole transaction roll back."
+            },
+            {
+              "id": "b",
+              "md": "The balance changes again, because the insert is separate",
+              "correct": false,
+              "why_md": "They share a transaction, so a failed insert undoes the update."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-dg-idempotency-keys",
+      "kind": "implementation",
+      "title": "Idempotency keys in payment APIs",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-dg-two-generals",
+      "kind": "mechanism",
+      "title": "Why a lost acknowledgement cannot be detected",
+      "level": 3,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-delivery-guarantees",
   "version": 1,
@@ -65,5 +461,329 @@
       "entry": "features-2/features"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-delivery-guarantees/exit-1",
+    "sd-delivery-guarantees/exit-2",
+    "sd-delivery-guarantees/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-delivery-guarantees"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "At-most-once, at-least-once, exactly-once",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "At-most-once, at-least-once, exactly-once",
+          "kcs": [
+            "kc-at-most-once",
+            "kc-at-least-once",
+            "kc-exactly-once-processing"
+          ],
+          "est_minutes": 25,
+          "blocks": [
+            {
+              "id": "blk-sd-delivery-guarantees-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A consumer takes the message \"charge card for order 42\" from a queue and charges the card. Then it crashes before sending the queue an **acknowledgement**, its \"done, you can delete this\" signal. The queue resends any message it has no acknowledgement for."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-crash",
+                "form": "pick",
+                "prompt_md": "The queue resends any message it has no acknowledgement for. What happens to the customer?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The card is charged twice",
+                      "why_md": "Right. The first charge happened, and the resend causes a second.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "The card is charged once",
+                      "why_md": "That would mean the resent message was ignored, but the queue sends it again."
+                    },
+                    {
+                      "id": "c",
+                      "md": "The card is not charged",
+                      "why_md": "The consumer already charged the card before it crashed."
+                    }
+                  ]
+                },
+                "explain_md": "The charge happened before the crash, but the queue only knows it received no acknowledgement. It resends, and the consumer charges again."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "An **acknowledgement** is a consumer's signal that it has finished with a message. Acknowledge before processing and a crash loses the message (**at-most-once**); acknowledge after and a crash causes duplicates (**at-least-once**)."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-crash-after-the-work-01",
+              "block": {
+                "type": "prose",
+                "title": "A crash after the work causes a repeat",
+                "md": "The consumer takes \"charge card for order 42\", charges the card, then crashes before acknowledging. The queue sees no acknowledgement, so it resends the message and the card is charged again. Had the consumer acknowledged first and crashed mid-charge, the queue would not resend and the card would never be charged."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-crash-after-the-work-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-crash-before-ack",
+                "kind": "sequence",
+                "title": "Crash before the acknowledgement",
+                "alt": "The queue gives the consumer the message charge order 42. The consumer charges the card, then crashes before acknowledging. The queue sees no acknowledgement, resends, and the consumer charges the card a second time.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "q",
+                      "label": "Queue"
+                    },
+                    {
+                      "id": "c",
+                      "label": "Consumer"
+                    },
+                    {
+                      "id": "k",
+                      "label": "Card"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "q",
+                      "to": "c",
+                      "label": "charge order 42"
+                    },
+                    {
+                      "from": "c",
+                      "to": "k",
+                      "label": "charge card"
+                    },
+                    {
+                      "from": "c",
+                      "kind": "note",
+                      "label": "crash before ack"
+                    },
+                    {
+                      "from": "q",
+                      "to": "c",
+                      "label": "no ack: resend"
+                    },
+                    {
+                      "from": "c",
+                      "to": "k",
+                      "label": "charge card again"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-ack-position-decides-01",
+              "block": {
+                "type": "prose",
+                "title": "Where the acknowledgement sits decides the failure",
+                "md": "Acknowledge **before** processing and the queue never resends, so a crash loses the message but never repeats it. This is at-most-once. Acknowledge **after** processing and a crash before the acknowledgement causes a resend, so you get duplicates but no loss. This is at-least-once."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-ack-position-decides-02",
+              "block": {
+                "type": "compare",
+                "title": "Two guarantees",
+                "columns": [
+                  "",
+                  "At-most-once",
+                  "At-least-once"
+                ],
+                "rows": [
+                  [
+                    "Acknowledge",
+                    "Before processing",
+                    "After processing"
+                  ],
+                  [
+                    "Crash mid-work",
+                    "Message lost",
+                    "Message resent"
+                  ],
+                  [
+                    "Duplicates?",
+                    "Never",
+                    "Possible"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-predict-the-crash-01",
+              "block": {
+                "type": "prose",
+                "title": "Predict a crash mid-save",
+                "md": "A consumer acknowledges a message first, then starts saving the order to a database."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-predict-the-crash-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-ack-first",
+                "form": "pick",
+                "prompt_md": "The consumer crashes while saving. What does the queue do?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Resends the message, so the order is saved twice",
+                      "why_md": "The acknowledgement already arrived, so the queue considers the message done.",
+                      "misconception": "mc-dg-ack-first-duplicates"
+                    },
+                    {
+                      "id": "b",
+                      "md": "Does nothing, and the order is never saved",
+                      "why_md": "Right. The queue was told the message was done, so nothing is resent.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Resends it until the consumer acknowledges again",
+                      "why_md": "It was already acknowledged; there is nothing left for the queue to retry."
+                    }
+                  ]
+                },
+                "explain_md": "The acknowledgement came before the work, so the queue deleted the message. The crash loses the order and nothing repeats it."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-exactly-once-needs-dedup-01",
+              "block": {
+                "type": "prose",
+                "title": "Exactly-once processing needs deduplication",
+                "md": "The network cannot make exactly-once delivery work in general: a sender cannot tell a lost message from a lost acknowledgement. Systems instead resend, then **deduplicate**: the consumer records each message ID in the same database transaction as its effect, so a repeat fails and changes nothing. A destination that gives the same result however often a request repeats is idempotent."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-exactly-once-needs-dedup-02",
+              "block": {
+                "type": "code",
+                "lang": "sql",
+                "code": "BEGIN;\nINSERT INTO processed (message_id) VALUES ('m-17');\nUPDATE accounts SET balance = balance - 20 WHERE id = 7;\nCOMMIT;",
+                "caption_md": "message_id is the primary key of processed. A repeat of m-17 makes the insert fail and the whole transaction is rolled back."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-sort-repeat-safety-01",
+              "block": {
+                "type": "prose",
+                "title": "Sort the handlers by repeat safety",
+                "md": "Under at-least-once delivery, a handler may run twice for one message."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-sort-repeat-safety-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-repeats",
+                "form": "sort",
+                "prompt_md": "Is each handler safe when its message is delivered twice?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "safe",
+                      "label": "Safe on repeat"
+                    },
+                    {
+                      "id": "unsafe",
+                      "label": "Repeats the effect"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "i1",
+                      "md": "Set order 42's status to \"shipped\"",
+                      "bucket": "safe",
+                      "why_md": "Setting the same value twice leaves the same result."
+                    },
+                    {
+                      "id": "i2",
+                      "md": "Add \\$20 to a balance each time the message arrives",
+                      "bucket": "unsafe",
+                      "why_md": "Each delivery adds again, so the balance ends up \\$40 higher."
+                    },
+                    {
+                      "id": "i3",
+                      "md": "Insert the message ID, then update, in one transaction",
+                      "bucket": "safe",
+                      "why_md": "The second insert fails and the update rolls back."
+                    },
+                    {
+                      "id": "i4",
+                      "md": "Send an SMS each time the message arrives",
+                      "bucket": "unsafe",
+                      "why_md": "A repeated delivery sends another SMS, so the customer gets duplicates."
+                    }
+                  ]
+                },
+                "explain_md": "A handler is safe on repeat if a second run changes nothing, because it sets a value or checks a recorded message ID first."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A queue must not lose payment messages. Where should the consumer acknowledge, and what then stops a double charge?",
+                "points": [
+                  "Acknowledge before processing: a crash loses the message but never repeats it (at-most-once).",
+                  "Acknowledge after processing: a crash causes a resend, so duplicates are possible (at-least-once).",
+                  "Exactly-once processing is at-least-once delivery plus deduplication that commits with the effect."
+                ],
+                "pitfall": "A broker's \"exactly-once\" label does not make your database write happen once. If the effect is not deduplicated or idempotent, a resend repeats it."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Why exactly-once delivery is not achievable in general",
+                "md": "The queue only learns that a message was handled when the acknowledgement arrives. If no acknowledgement arrives, the queue cannot tell whether the consumer crashed, was slow, or the acknowledgement was lost in the network. It must either resend, risking a duplicate, or give up, risking loss. Some systems offer exactly-once inside their own boundaries, but an effect on an outside system, such as a database or a payment provider, still needs deduplication or an idempotent destination."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Interview angle: avoiding a double charge",
+                "md": "Asked how to avoid double-charging when the queue is at-least-once, say that the consumer sends a stable ID for the payment, such as the order number, to the payment provider as an idempotency key. A repeat with the same key returns the first result instead of charging again. Mention the alternative: record the message ID in the same transaction as the charge record."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Choosing a guarantee for a job",
+                "md": "Match the guarantee to the cost of each failure. Sampled metrics can accept at-most-once: a lost sample barely matters. Payments and inventory changes usually need at-least-once with deduplication, because a loss is unacceptable and a repeat must be harmless. Push notifications often use at-least-once, because a repeat is usually better than a missing alert."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
