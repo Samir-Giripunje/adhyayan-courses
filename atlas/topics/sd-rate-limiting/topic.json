@@ -1,4 +1,448 @@
 {
+  "hook": {
+    "md": "A public API's free plan allows 100 requests per minute for each API key. A client's script sends its 101st request 20 seconds into the minute. The service behind the API could answer it, but it should not.\n\nWhat should the client get back?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-101",
+      "form": "pick",
+      "prompt_md": "What should the client get back for request 101?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "A normal answer, but slower",
+            "why_md": "That would mean the cap changes nothing. The point of a cap is that requests over it are refused."
+          },
+          {
+            "id": "b",
+            "md": "A rejection with status 429, saying when to retry",
+            "why_md": "A refusal with a clear status and a wait time lets the client slow down.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "A rejection with status 500, as if the server broke",
+            "why_md": "That would blame the server, and clients may retry at once. The server is fine; this client sent too many."
+          }
+        ]
+      },
+      "explain_md": "The server is healthy, so 500 is wrong. Serving it defeats the cap. Status 429 tells the client it sent too many requests, and a Retry-After header says how long to wait."
+    }
+  },
+  "answer": "**Rate limiting** caps how many requests one client may make in a time window, such as 100 per minute per API key. A request over the cap is rejected with **HTTP 429**, the status meaning Too Many Requests.",
+  "flow": [
+    {
+      "id": "s-request-101-gets-429",
+      "kind": "example",
+      "title": "Request 101 gets a 429",
+      "md": "The gateway counts each client's requests. The `Retry-After` header tells the client how many seconds to wait.\n\n1. Requests 1 to 100 pass through to the service.\n2. Request 101 arrives 20 seconds into the minute. The gateway answers 429 with `Retry-After: 40`. The service never sees it.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-request-101",
+        "kind": "sequence",
+        "title": "Request 101 on a 100-per-minute plan",
+        "alt": "The client sends requests 1 to 100 to the gateway, which forwards them to the service. Request 101 reaches the gateway, which answers 429 with Retry-After 40 and never forwards it to the service.",
+        "spec": {
+          "participants": [
+            {
+              "id": "c",
+              "label": "Client"
+            },
+            {
+              "id": "g",
+              "label": "Gateway",
+              "sub": "counts requests"
+            },
+            {
+              "id": "s",
+              "label": "Service"
+            }
+          ],
+          "messages": [
+            {
+              "from": "c",
+              "to": "g",
+              "label": "requests 1 to 100",
+              "step": 1
+            },
+            {
+              "from": "g",
+              "to": "s",
+              "label": "forward 100 requests",
+              "step": 1
+            },
+            {
+              "from": "c",
+              "to": "g",
+              "label": "request 101",
+              "step": 2
+            },
+            {
+              "from": "g",
+              "to": "c",
+              "kind": "reply",
+              "label": "429 Retry-After 40",
+              "step": 2,
+              "detail": "The service never sees request 101."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-count-per-client-key",
+      "kind": "explain",
+      "title": "The limit counts per client key",
+      "md": "The limiter counts requests per client key: an **API key** (one per customer), a user id (a signed-in person) or an IP address (anonymous traffic). It protects against three things: abuse such as a scraper, accidental overload such as a script stuck in a loop, and runaway cost when each request calls a paid service."
+    },
+    {
+      "id": "s-pick-the-key",
+      "kind": "try",
+      "title": "Pick the key for each case",
+      "md": "Pick the key that identifies who you want to cap.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-keys",
+        "form": "sort",
+        "prompt_md": "Sort each case under the key to limit on.",
+        "spec": {
+          "buckets": [
+            {
+              "id": "key",
+              "label": "API key"
+            },
+            {
+              "id": "user",
+              "label": "User id"
+            },
+            {
+              "id": "ip",
+              "label": "IP address"
+            }
+          ],
+          "items": [
+            {
+              "id": "a",
+              "md": "A paid public API, one key per customer",
+              "bucket": "key",
+              "why_md": "Each customer has its own key, so it names exactly who is calling."
+            },
+            {
+              "id": "b",
+              "md": "A signed-in mobile app",
+              "bucket": "user",
+              "why_md": "Everyone is logged in, so a user id caps each person, even on shared Wi-Fi."
+            },
+            {
+              "id": "c",
+              "md": "A sign-up page open to anyone",
+              "bucket": "ip",
+              "why_md": "Visitors have no account yet. The IP address is the only identity the request carries."
+            },
+            {
+              "id": "d",
+              "md": "A free search endpoint with no accounts",
+              "bucket": "ip",
+              "why_md": "There is no key or user to count, so the caller's IP address is what is left."
+            }
+          ]
+        },
+        "explain_md": "Use the most specific identity the request carries: a key for API customers, a user id once signed in, an IP address only when nothing else exists."
+      }
+    },
+    {
+      "id": "s-limiter-sits-before-logic",
+      "kind": "explain",
+      "title": "The limiter runs before business logic",
+      "md": "The limiter usually runs in the API gateway or middleware, before any business logic. A rejected request then costs one cheap check, not a database query. The gateway sees every request, so one set of rules covers all services.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-limiter-position",
+        "kind": "architecture",
+        "title": "The limiter checks first",
+        "alt": "A user's request reaches the API gateway, which holds the rate limiter. Allowed requests go on to the service, which queries the database. Rejected requests stop at the gateway.",
+        "spec": {
+          "nodes": [
+            {
+              "id": "u",
+              "type": "user",
+              "label": "Client"
+            },
+            {
+              "id": "g",
+              "type": "service",
+              "label": "API gateway",
+              "sub": "rate limiter"
+            },
+            {
+              "id": "s",
+              "type": "service",
+              "label": "Service",
+              "sub": "business logic"
+            },
+            {
+              "id": "d",
+              "type": "db",
+              "label": "Database"
+            }
+          ],
+          "edges": [
+            {
+              "from": "u",
+              "to": "g",
+              "label": "every request"
+            },
+            {
+              "from": "g",
+              "to": "s",
+              "label": "only allowed ones"
+            },
+            {
+              "from": "s",
+              "to": "d",
+              "label": "query"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-read-the-429",
+      "kind": "try",
+      "title": "React to a 429",
+      "md": "A client receives a 429 with `Retry-After: 30`.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-after-429",
+        "form": "pick",
+        "prompt_md": "What should a well-behaved client do next?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Retry at once, in a loop, until it works",
+              "why_md": "That would add more requests over the cap, so each gets another 429 and the load grows."
+            },
+            {
+              "id": "b",
+              "md": "Wait at least 30 seconds, then retry",
+              "why_md": "The header says when the window allows more requests, so waiting avoids further rejections.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "Treat it as a server crash and stop for good",
+              "why_md": "A 429 is temporary and blames the client's rate. The server is healthy and will accept requests later."
+            }
+          ]
+        },
+        "explain_md": "`Retry-After: 30` means wait 30 seconds. Retrying at once only earns more 429s."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A client sends request 101 on a 100-per-minute plan. What does it get back, and where was it stopped?",
+    "points": [
+      "Rate limiting caps requests per client key in a time window.",
+      "Over the cap, the answer is HTTP 429, ideally with a Retry-After header.",
+      "The gateway or middleware checks first, so rejected requests stay cheap."
+    ],
+    "pitfall": "Limiting by IP alone punishes everyone behind a shared address, such as an office. Use an API key or user id when you have one."
+  },
+  "deeper": [
+    {
+      "title": "Why IP addresses are a weak key",
+      "md": "Many people can share one public IP address, such as an office or a mobile network behind NAT. Limit by IP and one heavy user can lock out colleagues. One person can also switch IP addresses. That is why an API key or user id is better once the request carries one. IP stays useful for anonymous traffic."
+    },
+    {
+      "title": "Should internal calls be limited?",
+      "md": "Often yes, with higher limits. A bug in one internal service, such as a retry loop, can flood a shared dependency as badly as an outside client. A cap on each caller keeps one faulty service from taking others down. Interview angle: name the key, the limit, where the limiter sits, and the 429 the client sees."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "The cap only matters as a sequence: requests pass, then request 101 is refused before the service."
+  },
+  "glossary": [
+    {
+      "term": "rate limiting",
+      "md": "Capping how many requests one client may make in a time window, such as 100 per minute."
+    },
+    {
+      "term": "http 429",
+      "md": "The status code 429 Too Many Requests: the client is over its cap. A Retry-After header says how long to wait."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-rate-limit-500",
+      "statement": "A rate-limited request should be rejected with a 500 status.",
+      "tags": [
+        "kc-rate-limit-response"
+      ]
+    },
+    {
+      "id": "mc-limit-only-attackers",
+      "statement": "Rate limiting is only for stopping attackers.",
+      "tags": [
+        "kc-rate-limiting-purpose"
+      ]
+    },
+    {
+      "id": "mc-ip-key-always-fine",
+      "statement": "The IP address is always a good key to limit on.",
+      "tags": [
+        "kc-rate-limiting-purpose"
+      ]
+    },
+    {
+      "id": "mc-limit-deep-in-service",
+      "statement": "The limiter belongs deep inside each service, after the business logic starts.",
+      "tags": [
+        "kc-rate-limit-response"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-429-vs-503",
+      "beat": "b-lesson",
+      "question": "Why 429 and not 503 or 500?",
+      "match": [
+        "429 or 503",
+        "why 429",
+        "500 or 429",
+        "which status"
+      ],
+      "answer_md": "The status says who has the problem. 429 means this client sent too many requests. 503 means the server cannot serve anyone right now. A rate-limited request is a client problem.",
+      "deeper_md": "Clients and proxies treat these differently. A 429 asks that one client to slow down.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Whose problem?",
+        "md": "A healthy server turns away one noisy client: 429. An overloaded server turns away everyone: 503. A bug in the server: 500.",
+        "verify": {
+          "id": "q-br-429-vs-503",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-rate-limit-response"
+          ],
+          "prompt_md": "A server is healthy, but one client has used up its quota. Which status fits?",
+          "options": [
+            {
+              "id": "a",
+              "md": "429 Too Many Requests",
+              "correct": true,
+              "why_md": "Right. The client sent too many requests, and the server is fine."
+            },
+            {
+              "id": "b",
+              "md": "503 Service Unavailable",
+              "correct": false,
+              "why_md": "That would say the server cannot serve anyone. Here only this client is over its cap."
+            },
+            {
+              "id": "c",
+              "md": "500 Internal Server Error",
+              "correct": false,
+              "why_md": "That would say the server failed. It has not; it refused this client on purpose."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-retry-after-format",
+      "beat": "b-lesson",
+      "question": "What does a Retry-After value mean?",
+      "match": [
+        "retry-after",
+        "retry after",
+        "how long to wait",
+        "header value"
+      ],
+      "answer_md": "It tells the client how long to wait before trying again. It is usually a number of seconds, so `Retry-After: 40` means wait 40 seconds.",
+      "deeper_md": "A date is also allowed in place of the seconds.",
+      "bridge": {
+        "kind": "rewind",
+        "title": "Reading the header",
+        "md": "The response says 429 and `Retry-After: 40`. The limit window has 40 seconds left, so the client waits 40 seconds, then sends again.",
+        "verify": {
+          "id": "q-br-retry-after",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-rate-limit-response"
+          ],
+          "prompt_md": "A 429 response carries `Retry-After: 40`. What should the client do?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Wait about 40 seconds before retrying",
+              "correct": true,
+              "why_md": "Right. The header says when new requests will be accepted."
+            },
+            {
+              "id": "b",
+              "md": "Retry 40 times immediately",
+              "correct": false,
+              "why_md": "That would send 40 more requests over the cap, each rejected again."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-limiter-in-service",
+      "beat": "b-lesson",
+      "question": "Why not put the limiter inside each service?",
+      "match": [
+        "inside each service",
+        "in the service",
+        "why gateway",
+        "each service"
+      ],
+      "answer_md": "You could, but every service would repeat the same code and run it after the request is already accepted. At the gateway, one check covers every service and rejects early.",
+      "deeper_md": "Services can still keep their own limits for expensive operations.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "One check or many",
+        "md": "At the gateway, one limiter sees all traffic and stops over-cap requests before any service works. Inside services, each repeats the check after the request arrived.",
+        "verify": {
+          "id": "q-br-limiter-where",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-rate-limit-response"
+          ],
+          "prompt_md": "Why is the gateway a good place for the limiter?",
+          "options": [
+            {
+              "id": "a",
+              "md": "It sees every request first and rejects cheaply, before business logic",
+              "correct": true,
+              "why_md": "Right. One check covers all services and over-cap requests never reach them."
+            },
+            {
+              "id": "b",
+              "md": "Services cannot count requests at all",
+              "correct": false,
+              "why_md": "That would make service limits impossible. They can count; the gateway is just earlier and in one place."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-rl-algorithms",
+      "kind": "mechanism",
+      "title": "How a limiter counts requests",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-rate-limiting",
   "version": 1,
@@ -56,5 +500,339 @@
       "entry": "api-fundamentals/rate-limiting"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-rate-limiting/exit-1",
+    "sd-rate-limiting/exit-2",
+    "sd-rate-limiting/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-rate-limiting"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Rate limiting: why and where",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Rate limiting: why and where",
+          "kcs": [
+            "kc-rate-limiting-purpose",
+            "kc-rate-limit-response"
+          ],
+          "est_minutes": 17,
+          "blocks": [
+            {
+              "id": "blk-sd-rate-limiting-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A public API's free plan allows 100 requests per minute for each API key. A client's script sends its 101st request 20 seconds into the minute. The service behind the API could answer it, but it should not.\n\nWhat should the client get back?"
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-101",
+                "form": "pick",
+                "prompt_md": "What should the client get back for request 101?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "A normal answer, but slower",
+                      "why_md": "That would mean the cap changes nothing. The point of a cap is that requests over it are refused."
+                    },
+                    {
+                      "id": "b",
+                      "md": "A rejection with status 429, saying when to retry",
+                      "why_md": "A refusal with a clear status and a wait time lets the client slow down.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "A rejection with status 500, as if the server broke",
+                      "why_md": "That would blame the server, and clients may retry at once. The server is fine; this client sent too many."
+                    }
+                  ]
+                },
+                "explain_md": "The server is healthy, so 500 is wrong. Serving it defeats the cap. Status 429 tells the client it sent too many requests, and a Retry-After header says how long to wait."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "**Rate limiting** caps how many requests one client may make in a time window, such as 100 per minute per API key. A request over the cap is rejected with **HTTP 429**, the status meaning Too Many Requests."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-request-101-gets-429-01",
+              "block": {
+                "type": "prose",
+                "title": "Request 101 gets a 429",
+                "md": "The gateway counts each client's requests. The `Retry-After` header tells the client how many seconds to wait.\n\n1. Requests 1 to 100 pass through to the service.\n2. Request 101 arrives 20 seconds into the minute. The gateway answers 429 with `Retry-After: 40`. The service never sees it."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-request-101-gets-429-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-request-101",
+                "kind": "sequence",
+                "title": "Request 101 on a 100-per-minute plan",
+                "alt": "The client sends requests 1 to 100 to the gateway, which forwards them to the service. Request 101 reaches the gateway, which answers 429 with Retry-After 40 and never forwards it to the service.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "c",
+                      "label": "Client"
+                    },
+                    {
+                      "id": "g",
+                      "label": "Gateway",
+                      "sub": "counts requests"
+                    },
+                    {
+                      "id": "s",
+                      "label": "Service"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "c",
+                      "to": "g",
+                      "label": "requests 1 to 100",
+                      "step": 1
+                    },
+                    {
+                      "from": "g",
+                      "to": "s",
+                      "label": "forward 100 requests",
+                      "step": 1
+                    },
+                    {
+                      "from": "c",
+                      "to": "g",
+                      "label": "request 101",
+                      "step": 2
+                    },
+                    {
+                      "from": "g",
+                      "to": "c",
+                      "kind": "reply",
+                      "label": "429 Retry-After 40",
+                      "step": 2,
+                      "detail": "The service never sees request 101."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-count-per-client-key-01",
+              "block": {
+                "type": "prose",
+                "title": "The limit counts per client key",
+                "md": "The limiter counts requests per client key: an **API key** (one per customer), a user id (a signed-in person) or an IP address (anonymous traffic). It protects against three things: abuse such as a scraper, accidental overload such as a script stuck in a loop, and runaway cost when each request calls a paid service."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-pick-the-key-01",
+              "block": {
+                "type": "prose",
+                "title": "Pick the key for each case",
+                "md": "Pick the key that identifies who you want to cap."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-pick-the-key-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-keys",
+                "form": "sort",
+                "prompt_md": "Sort each case under the key to limit on.",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "key",
+                      "label": "API key"
+                    },
+                    {
+                      "id": "user",
+                      "label": "User id"
+                    },
+                    {
+                      "id": "ip",
+                      "label": "IP address"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "A paid public API, one key per customer",
+                      "bucket": "key",
+                      "why_md": "Each customer has its own key, so it names exactly who is calling."
+                    },
+                    {
+                      "id": "b",
+                      "md": "A signed-in mobile app",
+                      "bucket": "user",
+                      "why_md": "Everyone is logged in, so a user id caps each person, even on shared Wi-Fi."
+                    },
+                    {
+                      "id": "c",
+                      "md": "A sign-up page open to anyone",
+                      "bucket": "ip",
+                      "why_md": "Visitors have no account yet. The IP address is the only identity the request carries."
+                    },
+                    {
+                      "id": "d",
+                      "md": "A free search endpoint with no accounts",
+                      "bucket": "ip",
+                      "why_md": "There is no key or user to count, so the caller's IP address is what is left."
+                    }
+                  ]
+                },
+                "explain_md": "Use the most specific identity the request carries: a key for API customers, a user id once signed in, an IP address only when nothing else exists."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-limiter-sits-before-logic-01",
+              "block": {
+                "type": "prose",
+                "title": "The limiter runs before business logic",
+                "md": "The limiter usually runs in the API gateway or middleware, before any business logic. A rejected request then costs one cheap check, not a database query. The gateway sees every request, so one set of rules covers all services."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-limiter-sits-before-logic-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-limiter-position",
+                "kind": "architecture",
+                "title": "The limiter checks first",
+                "alt": "A user's request reaches the API gateway, which holds the rate limiter. Allowed requests go on to the service, which queries the database. Rejected requests stop at the gateway.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "u",
+                      "type": "user",
+                      "label": "Client"
+                    },
+                    {
+                      "id": "g",
+                      "type": "service",
+                      "label": "API gateway",
+                      "sub": "rate limiter"
+                    },
+                    {
+                      "id": "s",
+                      "type": "service",
+                      "label": "Service",
+                      "sub": "business logic"
+                    },
+                    {
+                      "id": "d",
+                      "type": "db",
+                      "label": "Database"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "u",
+                      "to": "g",
+                      "label": "every request"
+                    },
+                    {
+                      "from": "g",
+                      "to": "s",
+                      "label": "only allowed ones"
+                    },
+                    {
+                      "from": "s",
+                      "to": "d",
+                      "label": "query"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-read-the-429-01",
+              "block": {
+                "type": "prose",
+                "title": "React to a 429",
+                "md": "A client receives a 429 with `Retry-After: 30`."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-read-the-429-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-after-429",
+                "form": "pick",
+                "prompt_md": "What should a well-behaved client do next?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Retry at once, in a loop, until it works",
+                      "why_md": "That would add more requests over the cap, so each gets another 429 and the load grows."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Wait at least 30 seconds, then retry",
+                      "why_md": "The header says when the window allows more requests, so waiting avoids further rejections.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Treat it as a server crash and stop for good",
+                      "why_md": "A 429 is temporary and blames the client's rate. The server is healthy and will accept requests later."
+                    }
+                  ]
+                },
+                "explain_md": "`Retry-After: 30` means wait 30 seconds. Retrying at once only earns more 429s."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A client sends request 101 on a 100-per-minute plan. What does it get back, and where was it stopped?",
+                "points": [
+                  "Rate limiting caps requests per client key in a time window.",
+                  "Over the cap, the answer is HTTP 429, ideally with a Retry-After header.",
+                  "The gateway or middleware checks first, so rejected requests stay cheap."
+                ],
+                "pitfall": "Limiting by IP alone punishes everyone behind a shared address, such as an office. Use an API key or user id when you have one."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Why IP addresses are a weak key",
+                "md": "Many people can share one public IP address, such as an office or a mobile network behind NAT. Limit by IP and one heavy user can lock out colleagues. One person can also switch IP addresses. That is why an API key or user id is better once the request carries one. IP stays useful for anonymous traffic."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Should internal calls be limited?",
+                "md": "Often yes, with higher limits. A bug in one internal service, such as a retry loop, can flood a shared dependency as badly as an outside client. A cap on each caller keeps one faulty service from taking others down. Interview angle: name the key, the limit, where the limiter sits, and the 429 the client sees."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

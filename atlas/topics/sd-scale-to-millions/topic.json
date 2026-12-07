@@ -1,4 +1,418 @@
 {
+  "hook": {
+    "md": "A photo app peaks at 50,000 requests per second. 80% of them fetch images and other static files, and a CDN (a network of servers near users) answers 95% of those. The rest are API calls. How many requests per second reach your own servers?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-origin",
+      "form": "number",
+      "prompt_md": "How many requests per second reach your own servers?",
+      "spec": {
+        "min": 0,
+        "max": 50000,
+        "step": 500,
+        "unit": "requests/s",
+        "start": 25000,
+        "answer": 12000,
+        "tolerance": 500
+      },
+      "explain_md": "Static: 50,000 × 0.8 = 40,000, and 5% of those miss the CDN: 2,000. API calls: 50,000 × 0.2 = 10,000. Together 12,000."
+    }
+  },
+  "answer": "The **scaling path** is the order in which a web app adds parts as it grows: one server, then a separate database, load balancer, CDN, caching and ways to spread the database, each added when a measured bottleneck demands it.",
+  "flow": [
+    {
+      "id": "s-request-path-splits",
+      "kind": "example",
+      "title": "One page load splits into two paths",
+      "md": "A browser loads a photo page on the scaled app.\n\n1. It looks up the address of each hostname with DNS.\n2. It fetches images and scripts from the CDN.\n3. It sends API calls to a load balancer or API gateway, where rate limits apply.\n4. Stateless app servers answer them.\n5. The app servers read and write the database.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-request-path",
+        "kind": "architecture",
+        "title": "The scaled request path",
+        "alt": "A browser first asks DNS for addresses. It then fetches static assets from the CDN, and sends API calls to a load balancer or gateway, which passes them to app servers that use a database.",
+        "spec": {
+          "nodes": [
+            {
+              "id": "u",
+              "type": "client",
+              "label": "Browser"
+            },
+            {
+              "id": "dns",
+              "type": "dns",
+              "label": "DNS"
+            },
+            {
+              "id": "cdn",
+              "type": "cdn",
+              "label": "CDN"
+            },
+            {
+              "id": "lb",
+              "type": "lb",
+              "label": "Gateway or load balancer",
+              "sub": "rate limits, TLS"
+            },
+            {
+              "id": "app",
+              "type": "server",
+              "label": "App servers",
+              "sub": "stateless"
+            },
+            {
+              "id": "db",
+              "type": "db",
+              "label": "Database"
+            }
+          ],
+          "edges": [
+            {
+              "from": "u",
+              "to": "dns",
+              "label": "look up",
+              "step": 1
+            },
+            {
+              "from": "u",
+              "to": "cdn",
+              "label": "assets",
+              "step": 2
+            },
+            {
+              "from": "u",
+              "to": "lb",
+              "label": "API calls",
+              "step": 3
+            },
+            {
+              "from": "lb",
+              "to": "app",
+              "step": 4
+            },
+            {
+              "from": "app",
+              "to": "db",
+              "step": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-size-each-tier",
+      "kind": "worked",
+      "title": "Size each tier for its own traffic",
+      "md": "Take the hook's numbers. Origin servers are the ones behind the CDN. Each handles 2,000 requests per second, but you keep 30% headroom.",
+      "block": {
+        "type": "worked_example",
+        "title": "What reaches the origin",
+        "problem_md": "Peak is 50,000 requests/s, 80% static, 95% CDN hit ratio. How many origin servers?",
+        "steps": [
+          {
+            "md": "Static requests: 50,000 × 0.8 = 40,000. The CDN misses 5%: **2,000** reach the origin.",
+            "why_md": "Only misses pass the CDN, so multiply by the miss share, not the hit share."
+          },
+          {
+            "md": "API calls: 50,000 × 0.2 = **10,000**. The CDN does not serve these, so all of them reach the origin."
+          },
+          {
+            "md": "Origin load: 10,000 + 2,000 = **12,000 requests/s**. With 30% headroom, one server safely takes 2,000 × 0.7 = 1,400."
+          }
+        ],
+        "answer_md": "The origin sees 12,000 requests per second, and one server safely takes 1,400."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-origin-servers",
+        "form": "fill",
+        "prompt_md": "Finish it.",
+        "spec": {
+          "text": "12,000 ÷ 1,400 is about 8.6, so you need {{1}} origin servers.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "9",
+              "options": [
+                "6",
+                "8",
+                "9"
+              ]
+            }
+          ]
+        },
+        "explain_md": "12,000 ÷ 1,400 = 8.57, and you round up: 9. Without headroom it would be 6. Leaving out the 2,000 misses gives 8."
+      }
+    },
+    {
+      "id": "s-add-steps-when-measured",
+      "kind": "explain",
+      "title": "Add each step when a number demands it",
+      "md": "Start with one server. Move to the next step only when a measurement shows the current setup is the bottleneck. A design that shards at 500 QPS solves a problem it does not have yet.",
+      "block": {
+        "type": "compare",
+        "title": "The scaling path",
+        "columns": [
+          "Step",
+          "What it does",
+          "Add it when"
+        ],
+        "rows": [
+          [
+            "Separate database",
+            "Moves data to its own machine",
+            "App and database fight over one machine"
+          ],
+          [
+            "Load balancer, more servers",
+            "Spreads requests over stateless servers",
+            "One server cannot take peak QPS"
+          ],
+          [
+            "CDN",
+            "Serves static files near users",
+            "Static files dominate load or users are far"
+          ],
+          [
+            "Cache",
+            "Keeps recent answers in memory",
+            "Same reads repeat and the database is slow"
+          ],
+          [
+            "Read replicas",
+            "Extra database copies serve reads",
+            "Reads outgrow one database"
+          ],
+          [
+            "Sharding",
+            "Splits data across several databases",
+            "Writes or data size outgrow one database"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-pick-next-step",
+      "kind": "try",
+      "title": "Choose the next step",
+      "md": "Your one app server sits at 90% CPU at peak. The database, on its own machine, sits at 10%. Users are mostly nearby.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-next-step",
+        "form": "pick",
+        "prompt_md": "Which step do you take next?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Add a load balancer and more stateless app servers",
+              "why_md": "The measured bottleneck is the app tier, and stateless servers can be added behind a load balancer.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "Shard the database",
+              "why_md": "That would mean the database is the problem, but it is at 10%. Sharding adds complexity for no gain.",
+              "misconception": "mc-shard-first"
+            },
+            {
+              "id": "c",
+              "md": "Add read replicas",
+              "why_md": "That would relieve a busy database. This one is nearly idle, so the app server stays the bottleneck."
+            }
+          ]
+        },
+        "explain_md": "Add the step that relieves the measured bottleneck. The app server is at 90% and the database at 10%, so the app tier needs more servers."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A request arrives at your app. Which tier does it meet first, and what decides how many servers that tier needs?",
+    "points": [
+      "Assets come from the CDN. API calls pass a load balancer or gateway, with rate limits, to stateless servers.",
+      "Size each tier for the traffic that reaches it: origin QPS is API calls plus asset misses.",
+      "Add each scaling step only when a measured bottleneck demands it."
+    ],
+    "pitfall": "Sizing servers for all 50,000 requests per second. The CDN answers most of them, so the origin sees 12,000.",
+    "formula": "origin QPS = peak QPS × (API share + static share × (1 − hit ratio))"
+  },
+  "deeper": [
+    {
+      "title": "How to say this in an interview",
+      "md": "Start with the simplest design that meets today's numbers, and say so. Then ask which resource runs out first at the target load: CPU, memory, disk or network. Name the step that relieves that resource and the number that would trigger it. Interviewers listen for this chain: a measured limit, a step, a trade-off. Jumping to sharding or many services without a number looks like pattern matching. Trace one request end to end and say what each tier sees."
+    },
+    {
+      "title": "Why headroom and rounding up",
+      "md": "A server run at 100% of its tested capacity has no room for a traffic spike or a failed neighbour. Keeping 30% headroom is a rough rule of thumb, not a standard. You also round server counts up, because 8.57 servers cannot exist. A common extra step is to keep the count high enough that losing one server still leaves enough capacity."
+    }
+  ],
+  "visual_fit": {
+    "kind": "architecture",
+    "why": "The path is a set of parts and who talks to whom: a picture shows assets and API calls taking different routes."
+  },
+  "glossary": [
+    {
+      "term": "scaling path",
+      "md": "The usual order in which a web app adds parts as it grows, each added when a measured bottleneck demands it."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-all-traffic-hits-origin",
+      "statement": "Every request in the peak count reaches the origin servers.",
+      "tags": [
+        "kc-tier-load"
+      ]
+    },
+    {
+      "id": "mc-shard-first",
+      "statement": "A design that must scale should start by sharding the database.",
+      "tags": [
+        "kc-scaling-path"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-gateway-vs-lb",
+      "beat": "b-lesson",
+      "question": "Is an API gateway the same as a load balancer?",
+      "match": [
+        "gateway vs load balancer",
+        "same as a load balancer",
+        "api gateway",
+        "difference between gateway"
+      ],
+      "answer_md": "No. A load balancer spreads traffic over servers. An API gateway sits at the front of an API and applies rules such as rate limits. Some products do both jobs.",
+      "deeper_md": "In a diagram you may draw them as one box. Say which job each performs.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Two jobs at the front door",
+        "md": "Load balancer: picks a healthy server for each request. Gateway: checks rules, such as rate limits, then forwards the request.",
+        "verify": {
+          "id": "q-br-gateway-vs-lb",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-request-path-order"
+          ],
+          "prompt_md": "Which job is the API gateway's, not the load balancer's?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Applying rate limits to API calls",
+              "correct": true,
+              "why_md": "Right. Rate limits are a rule applied at the front of an API."
+            },
+            {
+              "id": "b",
+              "md": "Spreading requests over servers",
+              "correct": false,
+              "why_md": "That is the load balancer's core job."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-misses-reach-origin",
+      "beat": "b-lesson",
+      "question": "Why do CDN misses still count towards the origin?",
+      "match": [
+        "cdn miss",
+        "misses reach origin",
+        "asset misses",
+        "why count misses"
+      ],
+      "answer_md": "A miss means the CDN has no copy, so it asks the origin once. Those requests are small next to the total, but the origin still serves them.",
+      "deeper_md": "At a 95% hit ratio, 5% of 40,000 asset requests is 2,000 per second.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Counting misses",
+        "md": "10,000 asset requests per second at a 90% hit ratio: 10,000 × 0.10 = 1,000 reach the origin.",
+        "verify": {
+          "id": "q-br-misses-origin",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-tier-load"
+          ],
+          "prompt_md": "10,000 static requests per second hit a CDN with a 90% hit ratio. How many reach the origin?",
+          "options": [
+            {
+              "id": "a",
+              "md": "1,000",
+              "correct": true,
+              "why_md": "Right. 10% miss, and 10,000 × 0.10 = 1,000."
+            },
+            {
+              "id": "b",
+              "md": "9,000",
+              "correct": false,
+              "why_md": "That is the number the CDN answers, not the number it passes on."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-why-not-all-steps",
+      "beat": "b-lesson",
+      "question": "Why not build the full path from the start?",
+      "match": [
+        "build everything",
+        "full path from the start",
+        "over-engineer",
+        "why not all"
+      ],
+      "answer_md": "Each part adds cost and moving pieces to run. Without a measured need you pay for them and gain nothing. Add a step when a number shows the current one is limiting you.",
+      "deeper_md": "You can still design for the next step, such as keeping servers stateless, without building it.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Early or when needed",
+        "md": "At 500 QPS one server and one database handle the load. Sharding at that point adds work with no benefit.",
+        "verify": {
+          "id": "q-br-why-not-all",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-scaling-path"
+          ],
+          "prompt_md": "What should trigger adding the next step on the scaling path?",
+          "options": [
+            {
+              "id": "a",
+              "md": "A measured bottleneck in the current setup",
+              "correct": true,
+              "why_md": "Right. A number shows which resource runs out."
+            },
+            {
+              "id": "b",
+              "md": "The app having more than a few users",
+              "correct": false,
+              "why_md": "User count alone does not show a limit; a measurement does."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-origin-shield",
+      "kind": "adjacent",
+      "title": "Reducing CDN misses on the origin",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-capacity-failure",
+      "kind": "edge",
+      "title": "Sizing for the loss of one server",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-scale-to-millions",
   "version": 1,
@@ -67,5 +481,328 @@
       "entry": "how-to-approach-a-system-design-intervie/step-4-scale-the-design"
     }
   ],
-  "status": "stub"
+  "mode": "prediction",
+  "exit_ticket": [
+    "sd-scale-to-millions/exit-1",
+    "sd-scale-to-millions/exit-2",
+    "sd-scale-to-millions/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-scale-to-millions"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Assembling the request path for millions of users",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Assembling the request path for millions of users",
+          "kcs": [
+            "kc-scaling-path",
+            "kc-request-path-order",
+            "kc-tier-load"
+          ],
+          "est_minutes": 25,
+          "blocks": [
+            {
+              "id": "blk-sd-scale-to-millions-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A photo app peaks at 50,000 requests per second. 80% of them fetch images and other static files, and a CDN (a network of servers near users) answers 95% of those. The rest are API calls. How many requests per second reach your own servers?"
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-origin",
+                "form": "number",
+                "prompt_md": "How many requests per second reach your own servers?",
+                "spec": {
+                  "min": 0,
+                  "max": 50000,
+                  "step": 500,
+                  "unit": "requests/s",
+                  "start": 25000,
+                  "answer": 12000,
+                  "tolerance": 500
+                },
+                "explain_md": "Static: 50,000 × 0.8 = 40,000, and 5% of those miss the CDN: 2,000. API calls: 50,000 × 0.2 = 10,000. Together 12,000."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "The **scaling path** is the order in which a web app adds parts as it grows: one server, then a separate database, load balancer, CDN, caching and ways to spread the database, each added when a measured bottleneck demands it."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-request-path-splits-01",
+              "block": {
+                "type": "prose",
+                "title": "One page load splits into two paths",
+                "md": "A browser loads a photo page on the scaled app.\n\n1. It looks up the address of each hostname with DNS.\n2. It fetches images and scripts from the CDN.\n3. It sends API calls to a load balancer or API gateway, where rate limits apply.\n4. Stateless app servers answer them.\n5. The app servers read and write the database."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-request-path-splits-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-request-path",
+                "kind": "architecture",
+                "title": "The scaled request path",
+                "alt": "A browser first asks DNS for addresses. It then fetches static assets from the CDN, and sends API calls to a load balancer or gateway, which passes them to app servers that use a database.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "u",
+                      "type": "client",
+                      "label": "Browser"
+                    },
+                    {
+                      "id": "dns",
+                      "type": "dns",
+                      "label": "DNS"
+                    },
+                    {
+                      "id": "cdn",
+                      "type": "cdn",
+                      "label": "CDN"
+                    },
+                    {
+                      "id": "lb",
+                      "type": "lb",
+                      "label": "Gateway or load balancer",
+                      "sub": "rate limits, TLS"
+                    },
+                    {
+                      "id": "app",
+                      "type": "server",
+                      "label": "App servers",
+                      "sub": "stateless"
+                    },
+                    {
+                      "id": "db",
+                      "type": "db",
+                      "label": "Database"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "u",
+                      "to": "dns",
+                      "label": "look up",
+                      "step": 1
+                    },
+                    {
+                      "from": "u",
+                      "to": "cdn",
+                      "label": "assets",
+                      "step": 2
+                    },
+                    {
+                      "from": "u",
+                      "to": "lb",
+                      "label": "API calls",
+                      "step": 3
+                    },
+                    {
+                      "from": "lb",
+                      "to": "app",
+                      "step": 4
+                    },
+                    {
+                      "from": "app",
+                      "to": "db",
+                      "step": 5
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-size-each-tier-01",
+              "block": {
+                "type": "prose",
+                "title": "Size each tier for its own traffic",
+                "md": "Take the hook's numbers. Origin servers are the ones behind the CDN. Each handles 2,000 requests per second, but you keep 30% headroom."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-size-each-tier-02",
+              "block": {
+                "type": "worked_example",
+                "title": "What reaches the origin",
+                "problem_md": "Peak is 50,000 requests/s, 80% static, 95% CDN hit ratio. How many origin servers?",
+                "steps": [
+                  {
+                    "md": "Static requests: 50,000 × 0.8 = 40,000. The CDN misses 5%: **2,000** reach the origin.",
+                    "why_md": "Only misses pass the CDN, so multiply by the miss share, not the hit share."
+                  },
+                  {
+                    "md": "API calls: 50,000 × 0.2 = **10,000**. The CDN does not serve these, so all of them reach the origin."
+                  },
+                  {
+                    "md": "Origin load: 10,000 + 2,000 = **12,000 requests/s**. With 30% headroom, one server safely takes 2,000 × 0.7 = 1,400."
+                  }
+                ],
+                "answer_md": "The origin sees 12,000 requests per second, and one server safely takes 1,400."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-size-each-tier-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-origin-servers",
+                "form": "fill",
+                "prompt_md": "Finish it.",
+                "spec": {
+                  "text": "12,000 ÷ 1,400 is about 8.6, so you need {{1}} origin servers.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "9",
+                      "options": [
+                        "6",
+                        "8",
+                        "9"
+                      ]
+                    }
+                  ]
+                },
+                "explain_md": "12,000 ÷ 1,400 = 8.57, and you round up: 9. Without headroom it would be 6. Leaving out the 2,000 misses gives 8."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-add-steps-when-measured-01",
+              "block": {
+                "type": "prose",
+                "title": "Add each step when a number demands it",
+                "md": "Start with one server. Move to the next step only when a measurement shows the current setup is the bottleneck. A design that shards at 500 QPS solves a problem it does not have yet."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-add-steps-when-measured-02",
+              "block": {
+                "type": "compare",
+                "title": "The scaling path",
+                "columns": [
+                  "Step",
+                  "What it does",
+                  "Add it when"
+                ],
+                "rows": [
+                  [
+                    "Separate database",
+                    "Moves data to its own machine",
+                    "App and database fight over one machine"
+                  ],
+                  [
+                    "Load balancer, more servers",
+                    "Spreads requests over stateless servers",
+                    "One server cannot take peak QPS"
+                  ],
+                  [
+                    "CDN",
+                    "Serves static files near users",
+                    "Static files dominate load or users are far"
+                  ],
+                  [
+                    "Cache",
+                    "Keeps recent answers in memory",
+                    "Same reads repeat and the database is slow"
+                  ],
+                  [
+                    "Read replicas",
+                    "Extra database copies serve reads",
+                    "Reads outgrow one database"
+                  ],
+                  [
+                    "Sharding",
+                    "Splits data across several databases",
+                    "Writes or data size outgrow one database"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-pick-next-step-01",
+              "block": {
+                "type": "prose",
+                "title": "Choose the next step",
+                "md": "Your one app server sits at 90% CPU at peak. The database, on its own machine, sits at 10%. Users are mostly nearby."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-pick-next-step-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-next-step",
+                "form": "pick",
+                "prompt_md": "Which step do you take next?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Add a load balancer and more stateless app servers",
+                      "why_md": "The measured bottleneck is the app tier, and stateless servers can be added behind a load balancer.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Shard the database",
+                      "why_md": "That would mean the database is the problem, but it is at 10%. Sharding adds complexity for no gain.",
+                      "misconception": "mc-shard-first"
+                    },
+                    {
+                      "id": "c",
+                      "md": "Add read replicas",
+                      "why_md": "That would relieve a busy database. This one is nearly idle, so the app server stays the bottleneck."
+                    }
+                  ]
+                },
+                "explain_md": "Add the step that relieves the measured bottleneck. The app server is at 90% and the database at 10%, so the app tier needs more servers."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A request arrives at your app. Which tier does it meet first, and what decides how many servers that tier needs?",
+                "points": [
+                  "Assets come from the CDN. API calls pass a load balancer or gateway, with rate limits, to stateless servers.",
+                  "Size each tier for the traffic that reaches it: origin QPS is API calls plus asset misses.",
+                  "Add each scaling step only when a measured bottleneck demands it."
+                ],
+                "pitfall": "Sizing servers for all 50,000 requests per second. The CDN answers most of them, so the origin sees 12,000.",
+                "formula": "origin QPS = peak QPS × (API share + static share × (1 − hit ratio))"
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "How to say this in an interview",
+                "md": "Start with the simplest design that meets today's numbers, and say so. Then ask which resource runs out first at the target load: CPU, memory, disk or network. Name the step that relieves that resource and the number that would trigger it. Interviewers listen for this chain: a measured limit, a step, a trade-off. Jumping to sharding or many services without a number looks like pattern matching. Trace one request end to end and say what each tier sees."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Why headroom and rounding up",
+                "md": "A server run at 100% of its tested capacity has no room for a traffic spike or a failed neighbour. Keeping 30% headroom is a rough rule of thumb, not a standard. You also round server counts up, because 8.57 servers cannot exist. A common extra step is to keep the count high enough that losing one server still leaves enough capacity."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
