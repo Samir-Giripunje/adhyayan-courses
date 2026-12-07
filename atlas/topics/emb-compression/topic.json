@@ -1,8 +1,216 @@
 {
+  "hook": {
+    "md": "A float32 number takes 4 bytes, so 100 million vectors of 1,536 numbers fill 614 GB of RAM: 10⁸ × 1,536 × 4 bytes. One fix keeps only the sign of each number: 1 bit instead of 32.",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-binary",
+      "form": "number",
+      "prompt_md": "How much raw space do the 1-bit vectors need, to one decimal place?",
+      "spec": {
+        "min": 0,
+        "max": 100,
+        "step": 0.1,
+        "unit": "GB",
+        "start": 50,
+        "answer": 19.2,
+        "tolerance": 0.05
+      },
+      "explain_md": "32 bits become 1, so 32 times less: 614.4 GB ÷ 32 = 19.2 GB. (Exactly: 10⁸ × 1,536 bits ÷ 8 = 19.2 × 10⁹ bytes.)"
+    }
+  },
+  "answer": "**Quantization** stores a vector in fewer bits: fewer bits per number (2× to 32× smaller) or short codes for groups of numbers (64× here), at some cost in recall. Rescoring candidates with full vectors recovers the true neighbours they contain.",
+  "flow": [
+    {
+      "id": "s-fewer-bits-per-number-less-memory",
+      "kind": "example",
+      "title": "Fewer bits per number, less memory",
+      "md": "Scalar quantization shrinks each number. float16 halves it. int8 maps each dimension's range onto 256 levels, 1 byte, and stores the ranges. Binary keeps only the sign, and vectors are compared by Hamming distance, the count of bits that differ.\n\nProduct quantization works on groups instead: it splits a vector into 96 pieces of 16 numbers and stores each piece as a 1-byte code for the closest of 256 typical pieces.",
+      "block": {
+        "type": "compare",
+        "title": "100 million vectors of 1,536 numbers, raw",
+        "columns": [
+          "Format",
+          "Per vector",
+          "All vectors",
+          "Recall effect"
+        ],
+        "rows": [
+          [
+            "float32",
+            "6,144 B",
+            "614.4 GB",
+            "the baseline"
+          ],
+          [
+            "float16",
+            "3,072 B",
+            "307.2 GB",
+            "often near float32"
+          ],
+          [
+            "int8",
+            "1,536 B",
+            "153.6 GB",
+            "often a small loss"
+          ],
+          [
+            "binary",
+            "192 B",
+            "19.2 GB",
+            "larger loss, depends on the model"
+          ],
+          [
+            "product quantization",
+            "96 B",
+            "9.6 GB",
+            "a loss you must measure"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-memory-vectors-dimensions-bytes",
+      "kind": "explain",
+      "title": "Memory is vectors × dimensions × bytes",
+      "md": "Raw memory multiplies three numbers: how many vectors, how many dimensions, and bytes per number. Halve any one and you halve the bill; indexes, IDs and headroom come on top.\n\nSize one system below, then find a format that fits 100 million vectors into a 64 GB server.",
+      "block": {
+        "type": "visual",
+        "id": "v-memcalc",
+        "widget": "memory-calc",
+        "title": "The RAM bill",
+        "goal_md": "Pick how many vectors you have, their dimensions and their storage type. The calculator shows raw memory, and HNSW link overhead if you turn it on.",
+        "alt": "Controls for vector count (10K to 1B), dimensions (256 to 3,072) and storage type (float32, float16, int8, binary), plus an HNSW-links toggle. A bar shows total memory against a 64 GB server.",
+        "tasks": [
+          {
+            "id": "t1",
+            "prompt": "Size this: **10M** vectors × **1,536** dims in **float32**.",
+            "when": {
+              "all": [
+                {
+                  "var": "n",
+                  "op": "==",
+                  "value": 10000000
+                },
+                {
+                  "var": "dims",
+                  "op": "==",
+                  "value": 1536
+                },
+                {
+                  "var": "dtype",
+                  "op": "==",
+                  "value": "float32"
+                }
+              ]
+            },
+            "aha_md": "About 61 GB of raw vectors, before any index, IDs or headroom. One big server, and no room to grow."
+          },
+          {
+            "id": "t2",
+            "prompt": "Fit **100M** vectors with at least **1,024** dims under **64 GB**.",
+            "when": {
+              "all": [
+                {
+                  "var": "n",
+                  "op": ">=",
+                  "value": 100000000
+                },
+                {
+                  "var": "dims",
+                  "op": ">=",
+                  "value": 1024
+                },
+                {
+                  "var": "gb",
+                  "op": "<",
+                  "value": 64
+                }
+              ]
+            },
+            "aha_md": "Of this calculator's formats, only binary gets there: 100M × 1,024 bits = 12.8 GB of raw vectors (product quantization, not offered here, would too). Pair it with rescoring against full vectors on SSD."
+          }
+        ],
+        "params": {
+          "n": 1000000,
+          "dims": 1536,
+          "dtype": "float32"
+        }
+      }
+    },
+    {
+      "id": "s-oversample-then-rescore-full-vectors",
+      "kind": "worked",
+      "title": "Rescoring recovers only what the candidates hold",
+      "md": "Suppose binary vectors alone give recall@10 of 0.80 against exact search (an example figure: measure your own). Keep them in RAM, and the float32 vectors on disk.",
+      "block": {
+        "type": "worked_example",
+        "title": "Oversample and rescore",
+        "problem_md": "Return a good top 10 while searching only the binary vectors in RAM.",
+        "steps": [
+          {
+            "md": "Retrieve the top **100** by Hamming distance: a wide, rough candidate list."
+          },
+          {
+            "md": "Read those 100 float32 vectors from disk (100 × 6,144 B ≈ 614 KB) and compute their exact cosines with the query."
+          },
+          {
+            "md": "Return the best 10 of the 100.",
+            "why_md": "Rescoring only reorders the candidates: a true neighbour missing from the 100 stays missing."
+          }
+        ],
+        "answer_md": "After rescoring, recall@10 is at most the number of true top-10 neighbours among the 100 candidates, divided by 10."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-rescore-ceiling",
+        "form": "number",
+        "prompt_md": "The 100 candidates hold 9 of the exact top 10. What is the best recall@10 that rescoring can reach?",
+        "spec": {
+          "min": 0,
+          "max": 1,
+          "step": 0.1,
+          "start": 0.5,
+          "answer": 0.9,
+          "tolerance": 0.05
+        },
+        "explain_md": "Rescoring can lift all 9 into the top 10 but cannot invent the missing one: 9 ÷ 10 = 0.9. To do better, widen the candidate list, say to 200."
+      }
+    },
+    {
+      "id": "s-matryoshka-vectors-drop-their-last",
+      "kind": "explain",
+      "title": "Matryoshka vectors drop their last dimensions",
+      "md": "**Matryoshka embeddings** come from models trained so that the first numbers of a vector carry the most meaning. Keep only the first 256 of 1,536 dimensions, for the query and the stored vectors alike: 6 times smaller, still useful, at some loss of quality.\n\nQuantization shrinks the bits per number; this shrinks the number of dimensions. The two combine."
+    }
+  ],
+  "recap": {
+    "ask": "Why does keeping only each number's sign cut 614.4 GB to 19.2 GB?",
+    "points": [
+      "Raw memory = vectors × dimensions × bytes per number.",
+      "Smaller formats usually cost more recall: measure it against exact search.",
+      "Rescoring with full vectors recovers only true neighbours already among the candidates."
+    ],
+    "pitfall": "Rescoring cannot find a neighbour the candidate list missed: widen the list, and measure recall against exact search.",
+    "formula": "raw memory = N · d · bytes per value"
+  },
+  "deeper": [
+    {
+      "title": "How product quantization reaches 96 bytes",
+      "md": "Product quantization (Jégou, Douze & Schmid, 2011) splits a 1,536-number vector into 96 pieces of 16 numbers. For each piece position it learns a codebook of 256 typical pieces from the data. Each piece of a vector is replaced by the 1-byte ID of its closest codebook entry, so the vector becomes 96 bytes: 64 times smaller than float32.\n\nDistances are then estimated from the codebooks instead of the original numbers, which is where the recall loss comes from. The codebooks themselves add 96 × 256 × 16 float32 numbers, about 1.6 MB. Rescoring with full vectors helps here too, for true neighbours that made the candidate list."
+    },
+    {
+      "title": "Shorter vectors in practice",
+      "md": "Models trained Matryoshka-style are designed to keep useful prefixes, though shorter prefixes still lose some quality. Cutting another model's vector throws away meaning spread over all its numbers. After cutting, scale the shorter vector back to length 1 before comparing.\n\nOpenAI's documentation reports that `text-embedding-3-large`, cut to 256 dimensions, still beats `text-embedding-ada-002` at its full 1,536 on the MTEB benchmark. Measure on your own questions before you choose."
+    }
+  ],
+  "visual_fit": {
+    "kind": "widget",
+    "why": "Changing vector count, dimensions and storage type and watching the RAM bar cross a 64 GB server shows how the three numbers multiply."
+  },
   "glossary": [
     {
       "term": "quantization",
-      "md": "Storing each number of a vector in fewer bits than float32: float16 (2 bytes), int8 (1 byte) or binary (1 bit), or product quantization's short codes. Saves memory at some cost in recall."
+      "md": "Storing a vector in fewer bits than float32: per number (float16, int8, binary) or as short codes for groups of numbers (product quantization). Saves memory at some cost in recall."
     },
     {
       "term": "Matryoshka embeddings",
@@ -14,7 +222,7 @@
     },
     {
       "term": "oversample and rescore",
-      "md": "Retrieve more candidates than you need with compressed vectors (say 100), re-rank them with full-precision vectors, and return the best few (say 10)."
+      "md": "Retrieve more candidates than you need with compressed vectors (say 100), re-rank them with full-precision vectors, and return the best few (say 10). It recovers only true neighbours that are among the candidates."
     }
   ],
   "misconceptions": [],
@@ -114,224 +322,9 @@
     }
   ],
   "depth_threads": [],
-  "hook": {
-    "md": "A float32 number takes 4 bytes, so 100 million vectors of 1,536 numbers fill 614 GB of RAM: 10⁸ × 1,536 × 4 bytes. One fix keeps only the sign of each number: 1 bit instead of 32.",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-binary",
-      "form": "number",
-      "prompt_md": "How much RAM do the 1-bit vectors need?",
-      "spec": {
-        "min": 0,
-        "max": 100,
-        "step": 0.1,
-        "unit": "GB",
-        "start": 50,
-        "answer": 19.2,
-        "tolerance": 0.5
-      },
-      "explain_md": "32 bits become 1, so 32 times less: 614.4 GB ÷ 32 = 19.2 GB."
-    }
-  },
-  "answer": "**Quantization** stores each number of a vector in fewer bits, shrinking memory 2× to 32× for some loss in recall. Retrieving extra candidates and rescoring them with full vectors wins most of that recall back.",
-  "flow": [
-    {
-      "id": "s-fewer-bits-per-number-less-memory",
-      "kind": "example",
-      "title": "Fewer bits per number, less memory",
-      "md": "float16 halves each number. int8 maps each dimension's range onto 256 levels, 1 byte. Binary keeps only the sign and compares vectors by Hamming distance, the count of bits that differ.\n\nProduct quantization splits a vector into 96 pieces and stores each as a 1-byte code for the closest of 256 typical pieces.",
-      "block": {
-        "type": "compare",
-        "title": "100 million vectors of 1,536 numbers",
-        "columns": [
-          "Format",
-          "Per number",
-          "One vector",
-          "All vectors",
-          "Recall"
-        ],
-        "rows": [
-          [
-            "float32",
-            "4 bytes",
-            "6,144 B",
-            "614 GB",
-            "the baseline"
-          ],
-          [
-            "float16",
-            "2 bytes",
-            "3,072 B",
-            "307 GB",
-            "close to lossless"
-          ],
-          [
-            "int8",
-            "1 byte",
-            "1,536 B",
-            "154 GB",
-            "small loss"
-          ],
-          [
-            "binary",
-            "1 bit",
-            "192 B",
-            "19.2 GB",
-            "larger loss, varies by model"
-          ],
-          [
-            "product quantization",
-            "1 byte per 16 numbers",
-            "96 B",
-            "9.6 GB",
-            "some loss"
-          ]
-        ]
-      }
-    },
-    {
-      "id": "s-memory-vectors-dimensions-bytes",
-      "kind": "explain",
-      "title": "Memory is vectors × dimensions × bytes",
-      "md": "Memory multiplies three numbers: how many vectors, how many dimensions, and bytes per number. Halve any one and you halve the bill.\n\nSize two systems below, then find a format that fits 100 million vectors into one 64 GB server.",
-      "block": {
-        "type": "visual",
-        "id": "v-memcalc",
-        "widget": "memory-calc",
-        "title": "The RAM bill",
-        "goal_md": "Pick how many vectors you have, their dimensions and their storage type. The calculator shows raw memory, and HNSW link overhead if you turn it on.",
-        "alt": "Controls for vector count (10K to 1B), dimensions (256 to 3,072) and storage type (float32, float16, int8, binary), plus an HNSW-links toggle. A bar shows total memory against a 64 GB server.",
-        "tasks": [
-          {
-            "id": "t1",
-            "prompt": "Size this: **10M** vectors × **1,536** dims in **float32**.",
-            "when": {
-              "all": [
-                {
-                  "var": "n",
-                  "op": "==",
-                  "value": 10000000
-                },
-                {
-                  "var": "dims",
-                  "op": "==",
-                  "value": 1536
-                },
-                {
-                  "var": "dtype",
-                  "op": "==",
-                  "value": "float32"
-                }
-              ]
-            },
-            "aha_md": "About 61 GB of raw vectors, before any index. One big server, and no headroom for growth."
-          },
-          {
-            "id": "t2",
-            "prompt": "Fit **100M** vectors with at least **1,024** dims under **64 GB**.",
-            "when": {
-              "all": [
-                {
-                  "var": "n",
-                  "op": ">=",
-                  "value": 100000000
-                },
-                {
-                  "var": "dims",
-                  "op": ">=",
-                  "value": 1024
-                },
-                {
-                  "var": "gb",
-                  "op": "<",
-                  "value": 64
-                }
-              ]
-            },
-            "aha_md": "Only binary gets there (100M × 1,024 bits = 12.8 GB). In practice you'd pair it with rescoring against full vectors on SSD."
-          }
-        ],
-        "params": {
-          "n": 1000000,
-          "dims": 1536,
-          "dtype": "float32"
-        }
-      }
-    },
-    {
-      "id": "s-oversample-then-rescore-full-vectors",
-      "kind": "worked",
-      "title": "Oversample, then rescore with full vectors",
-      "md": "Binary vectors drop recall@10 from 0.95 to 0.80. Keep them in RAM and the float32 vectors on disk.",
-      "block": {
-        "type": "worked_example",
-        "title": "Oversample and rescore",
-        "problem_md": "Return a good top 10 while searching only the binary vectors in RAM.",
-        "steps": [
-          {
-            "md": "Retrieve the top **100** by Hamming distance. It is rough, but the true top 10 are usually among them."
-          },
-          {
-            "md": "Read those 100 float32 vectors from disk and compute their exact cosines with the query."
-          },
-          {
-            "md": "Return the best 10 of the 100.",
-            "why_md": "Most of the memory saving stays, and most of the recall comes back."
-          }
-        ],
-        "answer_md": "A wide, rough first pass in RAM, then an exact second pass on 100 vectors."
-      },
-      "turn": {
-        "type": "turn",
-        "id": "tn-rescore-read",
-        "form": "number",
-        "prompt_md": "Each float32 vector is 6,144 bytes. How much does one query read from disk?",
-        "spec": {
-          "min": 0,
-          "max": 1500,
-          "step": 2,
-          "unit": "KB",
-          "start": 100,
-          "answer": 614,
-          "tolerance": 10
-        },
-        "explain_md": "100 × 6,144 bytes = 614,400 bytes, about 614 KB: small enough to read on every query."
-      }
-    },
-    {
-      "id": "s-matryoshka-vectors-drop-their-last",
-      "kind": "explain",
-      "title": "Matryoshka vectors drop their last dimensions",
-      "md": "**Matryoshka embeddings** come from models trained so that the first numbers of a vector carry the most meaning. Keep only the first 256 of 1,536 dimensions: 6 times smaller, and still useful, at some loss of quality.\n\nQuantization shrinks the bits per number; this shrinks the number of dimensions. The two combine."
-    }
-  ],
-  "recap": {
-    "ask": "Why does keeping only each number's sign cut 614 GB to 19.2 GB?",
-    "points": [
-      "Memory = vectors × dimensions × bytes per number.",
-      "float16, int8, binary and product quantization trade more recall for more savings.",
-      "Oversample with compressed vectors and rescore with full ones; or keep fewer Matryoshka dimensions."
-    ],
-    "pitfall": "int8 and binary lose recall unless you oversample and rescore with full vectors.",
-    "formula": "memory = N · d · bytes per value"
-  },
-  "deeper": [
-    {
-      "title": "How product quantization reaches 96 bytes",
-      "md": "Product quantization (Jégou, Douze & Schmid, 2011) splits a 1,536-number vector into 96 pieces of 16 numbers. For each piece position it learns a codebook of 256 typical pieces from the data. Each piece of a vector is replaced by the 1-byte ID of its closest codebook entry, so the vector becomes 96 bytes: 64 times smaller than float32.\n\nDistances are then estimated from the codebooks instead of the original numbers, which is where the recall loss comes from. Rescoring with full vectors recovers it here too."
-    },
-    {
-      "title": "Shorter vectors in practice",
-      "md": "Only models trained Matryoshka-style keep their quality when cut short; cutting another model's vector throws away meaning spread over all its numbers. After cutting, scale the shorter vector back to length 1 before comparing.\n\nOpenAI's documentation reports that `text-embedding-3-large`, cut to 256 dimensions, still beats `text-embedding-ada-002` at its full 1,536 on the MTEB benchmark. Measure on your own questions before you choose."
-    }
-  ],
-  "visual_fit": {
-    "kind": "widget",
-    "why": "Changing vector count, dimensions and storage type and watching the RAM bar cross a 64 GB server shows how the three numbers multiply."
-  },
   "schema": "adhy.topic/2",
   "id": "emb-compression",
-  "version": 2,
+  "version": 3,
   "title": "Quantisation and shorter embeddings",
   "size": "standard",
   "est_min": 20,
@@ -416,7 +409,7 @@
                 "type": "turn",
                 "id": "tn-guess-binary",
                 "form": "number",
-                "prompt_md": "How much RAM do the 1-bit vectors need?",
+                "prompt_md": "How much raw space do the 1-bit vectors need, to one decimal place?",
                 "spec": {
                   "min": 0,
                   "max": 100,
@@ -424,16 +417,16 @@
                   "unit": "GB",
                   "start": 50,
                   "answer": 19.2,
-                  "tolerance": 0.5
+                  "tolerance": 0.05
                 },
-                "explain_md": "32 bits become 1, so 32 times less: 614.4 GB ÷ 32 = 19.2 GB."
+                "explain_md": "32 bits become 1, so 32 times less: 614.4 GB ÷ 32 = 19.2 GB. (Exactly: 10⁸ × 1,536 bits ÷ 8 = 19.2 × 10⁹ bytes.)"
               }
             },
             {
               "id": "blk-emb-compression-hook-03",
               "block": {
                 "type": "prose",
-                "md": "**Quantization** stores each number of a vector in fewer bits, shrinking memory 2× to 32× for some loss in recall. Retrieving extra candidates and rescoring them with full vectors wins most of that recall back."
+                "md": "**Quantization** stores a vector in fewer bits: fewer bits per number (2× to 32× smaller) or short codes for groups of numbers (64× here), at some cost in recall. Rescoring candidates with full vectors recovers the true neighbours they contain."
               }
             },
             {
@@ -441,56 +434,50 @@
               "block": {
                 "type": "prose",
                 "title": "Fewer bits per number, less memory",
-                "md": "float16 halves each number. int8 maps each dimension's range onto 256 levels, 1 byte. Binary keeps only the sign and compares vectors by Hamming distance, the count of bits that differ.\n\nProduct quantization splits a vector into 96 pieces and stores each as a 1-byte code for the closest of 256 typical pieces."
+                "md": "Scalar quantization shrinks each number. float16 halves it. int8 maps each dimension's range onto 256 levels, 1 byte, and stores the ranges. Binary keeps only the sign, and vectors are compared by Hamming distance, the count of bits that differ.\n\nProduct quantization works on groups instead: it splits a vector into 96 pieces of 16 numbers and stores each piece as a 1-byte code for the closest of 256 typical pieces."
               }
             },
             {
               "id": "blk-emb-compression-fewer-bits-per-number-less-memory-02",
               "block": {
                 "type": "compare",
-                "title": "100 million vectors of 1,536 numbers",
+                "title": "100 million vectors of 1,536 numbers, raw",
                 "columns": [
                   "Format",
-                  "Per number",
-                  "One vector",
+                  "Per vector",
                   "All vectors",
-                  "Recall"
+                  "Recall effect"
                 ],
                 "rows": [
                   [
                     "float32",
-                    "4 bytes",
                     "6,144 B",
-                    "614 GB",
+                    "614.4 GB",
                     "the baseline"
                   ],
                   [
                     "float16",
-                    "2 bytes",
                     "3,072 B",
-                    "307 GB",
-                    "close to lossless"
+                    "307.2 GB",
+                    "often near float32"
                   ],
                   [
                     "int8",
-                    "1 byte",
                     "1,536 B",
-                    "154 GB",
-                    "small loss"
+                    "153.6 GB",
+                    "often a small loss"
                   ],
                   [
                     "binary",
-                    "1 bit",
                     "192 B",
                     "19.2 GB",
-                    "larger loss, varies by model"
+                    "larger loss, depends on the model"
                   ],
                   [
                     "product quantization",
-                    "1 byte per 16 numbers",
                     "96 B",
                     "9.6 GB",
-                    "some loss"
+                    "a loss you must measure"
                   ]
                 ]
               }
@@ -500,7 +487,7 @@
               "block": {
                 "type": "prose",
                 "title": "Memory is vectors × dimensions × bytes",
-                "md": "Memory multiplies three numbers: how many vectors, how many dimensions, and bytes per number. Halve any one and you halve the bill.\n\nSize two systems below, then find a format that fits 100 million vectors into one 64 GB server."
+                "md": "Raw memory multiplies three numbers: how many vectors, how many dimensions, and bytes per number. Halve any one and you halve the bill; indexes, IDs and headroom come on top.\n\nSize one system below, then find a format that fits 100 million vectors into a 64 GB server."
               }
             },
             {
@@ -535,7 +522,7 @@
                         }
                       ]
                     },
-                    "aha_md": "About 61 GB of raw vectors, before any index. One big server, and no headroom for growth."
+                    "aha_md": "About 61 GB of raw vectors, before any index, IDs or headroom. One big server, and no room to grow."
                   },
                   {
                     "id": "t2",
@@ -559,7 +546,7 @@
                         }
                       ]
                     },
-                    "aha_md": "Only binary gets there (100M × 1,024 bits = 12.8 GB). In practice you'd pair it with rescoring against full vectors on SSD."
+                    "aha_md": "Of this calculator's formats, only binary gets there: 100M × 1,024 bits = 12.8 GB of raw vectors (product quantization, not offered here, would too). Pair it with rescoring against full vectors on SSD."
                   }
                 ],
                 "params": {
@@ -573,8 +560,8 @@
               "id": "blk-emb-compression-oversample-then-rescore-full-vectors-01",
               "block": {
                 "type": "prose",
-                "title": "Oversample, then rescore with full vectors",
-                "md": "Binary vectors drop recall@10 from 0.95 to 0.80. Keep them in RAM and the float32 vectors on disk."
+                "title": "Rescoring recovers only what the candidates hold",
+                "md": "Suppose binary vectors alone give recall@10 of 0.80 against exact search (an example figure: measure your own). Keep them in RAM, and the float32 vectors on disk."
               }
             },
             {
@@ -585,36 +572,35 @@
                 "problem_md": "Return a good top 10 while searching only the binary vectors in RAM.",
                 "steps": [
                   {
-                    "md": "Retrieve the top **100** by Hamming distance. It is rough, but the true top 10 are usually among them."
+                    "md": "Retrieve the top **100** by Hamming distance: a wide, rough candidate list."
                   },
                   {
-                    "md": "Read those 100 float32 vectors from disk and compute their exact cosines with the query."
+                    "md": "Read those 100 float32 vectors from disk (100 × 6,144 B ≈ 614 KB) and compute their exact cosines with the query."
                   },
                   {
                     "md": "Return the best 10 of the 100.",
-                    "why_md": "Most of the memory saving stays, and most of the recall comes back."
+                    "why_md": "Rescoring only reorders the candidates: a true neighbour missing from the 100 stays missing."
                   }
                 ],
-                "answer_md": "A wide, rough first pass in RAM, then an exact second pass on 100 vectors."
+                "answer_md": "After rescoring, recall@10 is at most the number of true top-10 neighbours among the 100 candidates, divided by 10."
               }
             },
             {
               "id": "blk-emb-compression-oversample-then-rescore-full-vectors-03",
               "block": {
                 "type": "turn",
-                "id": "tn-rescore-read",
+                "id": "tn-rescore-ceiling",
                 "form": "number",
-                "prompt_md": "Each float32 vector is 6,144 bytes. How much does one query read from disk?",
+                "prompt_md": "The 100 candidates hold 9 of the exact top 10. What is the best recall@10 that rescoring can reach?",
                 "spec": {
                   "min": 0,
-                  "max": 1500,
-                  "step": 2,
-                  "unit": "KB",
-                  "start": 100,
-                  "answer": 614,
-                  "tolerance": 10
+                  "max": 1,
+                  "step": 0.1,
+                  "start": 0.5,
+                  "answer": 0.9,
+                  "tolerance": 0.05
                 },
-                "explain_md": "100 × 6,144 bytes = 614,400 bytes, about 614 KB: small enough to read on every query."
+                "explain_md": "Rescoring can lift all 9 into the top 10 but cannot invent the missing one: 9 ÷ 10 = 0.9. To do better, widen the candidate list, say to 200."
               }
             },
             {
@@ -622,21 +608,21 @@
               "block": {
                 "type": "prose",
                 "title": "Matryoshka vectors drop their last dimensions",
-                "md": "**Matryoshka embeddings** come from models trained so that the first numbers of a vector carry the most meaning. Keep only the first 256 of 1,536 dimensions: 6 times smaller, and still useful, at some loss of quality.\n\nQuantization shrinks the bits per number; this shrinks the number of dimensions. The two combine."
+                "md": "**Matryoshka embeddings** come from models trained so that the first numbers of a vector carry the most meaning. Keep only the first 256 of 1,536 dimensions, for the query and the stored vectors alike: 6 times smaller, still useful, at some loss of quality.\n\nQuantization shrinks the bits per number; this shrinks the number of dimensions. The two combine."
               }
             },
             {
               "id": "blk-emb-compression-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "Why does keeping only each number's sign cut 614 GB to 19.2 GB?",
+                "ask": "Why does keeping only each number's sign cut 614.4 GB to 19.2 GB?",
                 "points": [
-                  "Memory = vectors × dimensions × bytes per number.",
-                  "float16, int8, binary and product quantization trade more recall for more savings.",
-                  "Oversample with compressed vectors and rescore with full ones; or keep fewer Matryoshka dimensions."
+                  "Raw memory = vectors × dimensions × bytes per number.",
+                  "Smaller formats usually cost more recall: measure it against exact search.",
+                  "Rescoring with full vectors recovers only true neighbours already among the candidates."
                 ],
-                "pitfall": "int8 and binary lose recall unless you oversample and rescore with full vectors.",
-                "formula": "memory = N · d · bytes per value"
+                "pitfall": "Rescoring cannot find a neighbour the candidate list missed: widen the list, and measure recall against exact search.",
+                "formula": "raw memory = N · d · bytes per value"
               }
             },
             {
@@ -645,7 +631,7 @@
                 "type": "callout",
                 "kind": "tip",
                 "title": "How product quantization reaches 96 bytes",
-                "md": "Product quantization (Jégou, Douze & Schmid, 2011) splits a 1,536-number vector into 96 pieces of 16 numbers. For each piece position it learns a codebook of 256 typical pieces from the data. Each piece of a vector is replaced by the 1-byte ID of its closest codebook entry, so the vector becomes 96 bytes: 64 times smaller than float32.\n\nDistances are then estimated from the codebooks instead of the original numbers, which is where the recall loss comes from. Rescoring with full vectors recovers it here too."
+                "md": "Product quantization (Jégou, Douze & Schmid, 2011) splits a 1,536-number vector into 96 pieces of 16 numbers. For each piece position it learns a codebook of 256 typical pieces from the data. Each piece of a vector is replaced by the 1-byte ID of its closest codebook entry, so the vector becomes 96 bytes: 64 times smaller than float32.\n\nDistances are then estimated from the codebooks instead of the original numbers, which is where the recall loss comes from. The codebooks themselves add 96 × 256 × 16 float32 numbers, about 1.6 MB. Rescoring with full vectors helps here too, for true neighbours that made the candidate list."
               }
             },
             {
@@ -654,7 +640,7 @@
                 "type": "callout",
                 "kind": "tip",
                 "title": "Shorter vectors in practice",
-                "md": "Only models trained Matryoshka-style keep their quality when cut short; cutting another model's vector throws away meaning spread over all its numbers. After cutting, scale the shorter vector back to length 1 before comparing.\n\nOpenAI's documentation reports that `text-embedding-3-large`, cut to 256 dimensions, still beats `text-embedding-ada-002` at its full 1,536 on the MTEB benchmark. Measure on your own questions before you choose."
+                "md": "Models trained Matryoshka-style are designed to keep useful prefixes, though shorter prefixes still lose some quality. Cutting another model's vector throws away meaning spread over all its numbers. After cutting, scale the shorter vector back to length 1 before comparing.\n\nOpenAI's documentation reports that `text-embedding-3-large`, cut to 256 dimensions, still beats `text-embedding-ada-002` at its full 1,536 on the MTEB benchmark. Measure on your own questions before you choose."
               }
             }
           ]
