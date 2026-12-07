@@ -1,4 +1,362 @@
 {
+  "hook": {
+    "md": "A feed shows 20 posts, each with its author's name. The `posts` table stores only an `author_id`, so every read joins `posts` with `users`. Reads outnumber writes 100 to 1, and the feed is slow. How can a read avoid the join?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-avoid-join",
+      "form": "pick",
+      "prompt_md": "Which change lets a feed read skip the join?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Store the author's name on each post row",
+            "why_md": "Right: the name is already in the row being read, so there is nothing to join.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "Add an index on `author_id`",
+            "why_md": "That would make the join faster, but the read still joins two tables."
+          },
+          {
+            "id": "c",
+            "md": "Split `posts` into several smaller tables",
+            "why_md": "That would mean more tables to combine, not fewer. The join would remain."
+          }
+        ]
+      },
+      "explain_md": "A join exists because the name lives in another table. Copy the name into the post row and the read finds everything in one place."
+    }
+  },
+  "answer": "**Denormalization** copies data into the rows that read it, such as `author_name` on each post, so a read needs no join. A **materialized view** stores a query's saved result, refreshed later, so reads skip the work.",
+  "flow": [
+    {
+      "id": "s-copy-the-name-into-each-post",
+      "kind": "example",
+      "title": "Copy the name into each post",
+      "md": "Store `author_name` on every post row. A feed read now touches `posts` alone, with no join. A rename pays the price instead: the name sits on 50,000 posts, so 50,000 rows change, not 1.",
+      "block": {
+        "type": "compare",
+        "title": "Same feed, two designs",
+        "columns": [
+          "Design",
+          "Per feed read",
+          "Per rename"
+        ],
+        "rows": [
+          [
+            "Normalized",
+            "Join posts and users",
+            "Update 1 row"
+          ],
+          [
+            "Denormalized",
+            "Read posts only",
+            "Update 50,000 post rows"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-every-write-must-update-copies",
+      "kind": "explain",
+      "title": "Every write must update every copy",
+      "md": "The source of truth is still `users`. Each copy in `posts` must change whenever the source does. At a hypothetical 5,000 row updates per second, 50,000 updates take 50,000 ÷ 5,000 = 10 seconds. If the job crashes halfway, 25,000 posts keep the old name: the copies have drifted out of sync.",
+      "block": {
+        "type": "code",
+        "lang": "sql",
+        "code": "UPDATE users SET name = 'Asha' WHERE id = 7;\nUPDATE posts SET author_name = 'Asha' WHERE author_id = 7;",
+        "caption_md": "One rename: one update for the source, one for all its copies."
+      }
+    },
+    {
+      "id": "s-sort-the-workloads",
+      "kind": "try",
+      "title": "Sort the workloads",
+      "md": "Decide where copying pays off. Think about how often the data is read and how often it changes.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-workloads",
+        "form": "sort",
+        "prompt_md": "Should each workload copy the value or stay normalized?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "den",
+              "label": "Denormalize"
+            },
+            {
+              "id": "keep",
+              "label": "Keep normalized"
+            }
+          ],
+          "items": [
+            {
+              "id": "i1",
+              "md": "A product page shows its category name on every read. Category names change twice a year.",
+              "bucket": "den",
+              "why_md": "Reads dominate and the copied name rarely changes, so keeping copies right is cheap."
+            },
+            {
+              "id": "i2",
+              "md": "Each comment shows its author's username. A username is read 10,000 times for each change.",
+              "bucket": "den",
+              "why_md": "The copy is read far more often than it is updated, so the saved joins outweigh the update cost."
+            },
+            {
+              "id": "i3",
+              "md": "An account balance is copied onto every transaction row and must always be exact.",
+              "bucket": "keep",
+              "why_md": "Each payment would have to update every copy at once. One stale copy shows a wrong balance."
+            },
+            {
+              "id": "i4",
+              "md": "A stock count is copied onto every cart row. It changes thousands of times a second, and few carts are read.",
+              "bucket": "keep",
+              "why_md": "Writes dominate: each purchase updates every copy, for almost no read benefit."
+            },
+            {
+              "id": "i5",
+              "md": "A report is read once a month.",
+              "bucket": "keep",
+              "why_md": "A join once a month costs little. Copies would add the risk of drifting for no gain."
+            }
+          ]
+        },
+        "explain_md": "Copy a value when it is read very often and changes rarely. Keep it in one place when it changes often, must always be exact, or is rarely read."
+      }
+    },
+    {
+      "id": "s-a-view-stores-a-query-result",
+      "kind": "explain",
+      "title": "A materialized view stores a query's result",
+      "md": "A **materialized view** saves the result of a query, so a read fetches stored rows instead of running the query. The database refreshes it on a schedule or when the data changes. A dashboard query takes 4 seconds. Refreshed every 5 minutes, the view answers quickly but may be 5 minutes old: freshness traded for read speed.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-materialized-view",
+        "kind": "flow",
+        "title": "A view refreshed every 5 minutes",
+        "alt": "Order tables feed a query for the top 10 products per category every 5 minutes. The query's result is stored as a materialized view, and the dashboard reads the stored result.",
+        "spec": {
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "t",
+              "label": "Order tables"
+            },
+            {
+              "id": "q",
+              "label": "Top 10 query",
+              "sub": "takes 4 s"
+            },
+            {
+              "id": "v",
+              "label": "Stored result",
+              "sub": "materialized view"
+            },
+            {
+              "id": "d",
+              "label": "Dashboard",
+              "shape": "pill"
+            }
+          ],
+          "edges": [
+            {
+              "from": "t",
+              "to": "q",
+              "label": "every 5 minutes"
+            },
+            {
+              "from": "q",
+              "to": "v",
+              "label": "saves result"
+            },
+            {
+              "from": "v",
+              "to": "d",
+              "label": "fast read"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-how-old-can-the-view-be",
+      "kind": "try",
+      "title": "How old can the view be?",
+      "md": "The view above refreshes every 5 minutes. Ignore how long a refresh takes.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-view-age",
+        "form": "number",
+        "prompt_md": "An order arrives just after a refresh. At most, how many minutes old can the view be when someone reads it?",
+        "spec": {
+          "min": 0,
+          "max": 10,
+          "step": 1,
+          "unit": "minutes",
+          "start": 2,
+          "answer": 5,
+          "tolerance": 0
+        },
+        "explain_md": "The new order is missing until the next refresh, 5 minutes later. A read just before that refresh sees data up to 5 minutes old."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A page is read 100 times for every change to its data. What do you copy, and what must you watch?",
+    "points": [
+      "Denormalization copies a value into the rows that read it, so a read needs no join.",
+      "Every write to the source must update all copies, or they drift out of sync.",
+      "A materialized view saves a query's result and refreshes it, trading freshness for read speed."
+    ],
+    "pitfall": "Copying a value that changes often, or must always be exact, turns cheap reads into costly and risky writes."
+  },
+  "deeper": [
+    {
+      "title": "Keeping copies in sync",
+      "md": "Two common ways. Update the copies in the same transaction as the source: they never disagree, but the write is slower and holds locks. Or update them from a background job: the write stays fast, but copies lag, and a failed job leaves some stale. A periodic check that compares copies with the source can repair drift."
+    },
+    {
+      "title": "Materialized view or cache",
+      "md": "A materialized view lives in the database and is queried with SQL. A cache holds results in memory by key, and your application code fills it. Both trade freshness for speed. Some databases, such as PostgreSQL, have materialized views built in and refresh them on command. Elsewhere you build the same thing as a summary table filled by a job."
+    },
+    {
+      "title": "The interview angle",
+      "md": "Start normalized and denormalize only a read you have measured. Say the numbers: the read-to-write ratio, how many rows one change touches, and how stale the copy may be. Then name how copies stay in sync and what happens when that job fails. An interviewer listens for the cost, not just the speed-up."
+    }
+  ],
+  "visual_fit": {
+    "kind": "flow",
+    "why": "The materialized view step shows where a stored result sits between the tables and the reader, and when it is refreshed."
+  },
+  "glossary": [
+    {
+      "term": "denormalization",
+      "md": "Copying data into the rows that read it, such as `author_name` on each post, so a read needs no join. Writes then update the copies too."
+    },
+    {
+      "term": "materialized view",
+      "md": "A stored copy of a query's result, refreshed on a schedule or when data changes. Reads are fast; the data can be a little old."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-denorm-always-faster",
+      "statement": "Denormalizing always makes a system faster.",
+      "tags": [
+        "kc-denormalization-cost"
+      ]
+    },
+    {
+      "id": "mc-view-always-fresh",
+      "statement": "A materialized view always shows the latest data.",
+      "tags": [
+        "kc-materialized-view"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-denorm-why-not-always",
+      "beat": "b-lesson",
+      "question": "If copying removes joins, why not denormalize everything?",
+      "match": [
+        "denormalize everything",
+        "why not always",
+        "always denormalize",
+        "downside of denormalization"
+      ],
+      "answer_md": "Every copy must be updated whenever its source changes. A value that changes often means many writes, and a missed update leaves copies that disagree. Copy only what is read far more often than it changes.",
+      "deeper_md": "Reads get cheaper and writes get costlier. The trade pays off at high read-to-write ratios.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "One rename, two designs",
+        "md": "Normalized: a rename updates 1 row. Denormalized: it updates 1 row plus 50,000 copies, and a crash midway leaves some copies old.",
+        "verify": {
+          "id": "q-br-denorm-cost",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-denormalization-cost"
+          ],
+          "prompt_md": "A name is copied onto 20,000 rows. The user renames themselves. How many rows must change to keep every copy right?",
+          "options": [
+            {
+              "id": "a",
+              "md": "20,001: the source row and every copy",
+              "correct": true,
+              "why_md": "Right. The source and each of the 20,000 copies must change."
+            },
+            {
+              "id": "b",
+              "md": "1: only the source row",
+              "correct": false,
+              "why_md": "That would leave 20,000 copies showing the old name."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-view-vs-table",
+      "beat": "b-lesson",
+      "question": "How is a materialized view different from an ordinary view?",
+      "match": [
+        "materialized vs view",
+        "ordinary view",
+        "normal view",
+        "difference between view"
+      ],
+      "answer_md": "An ordinary view saves only the query and runs it on every read. A materialized view saves the query's result rows, so a read is fast but the rows can be out of date until the next refresh.",
+      "deeper_md": "The stored result takes up space, and refreshing it costs work.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Run it each time or store it",
+        "md": "Ordinary view: each read runs the 4-second query. Materialized view: each read fetches stored rows, and the 4 seconds are spent once per refresh.",
+        "verify": {
+          "id": "q-br-view-stale",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-materialized-view"
+          ],
+          "prompt_md": "A materialized view refreshes every 10 minutes. What is true of a read?",
+          "options": [
+            {
+              "id": "a",
+              "md": "It is fast but can be up to 10 minutes old",
+              "correct": true,
+              "why_md": "Right. Stored rows are quick to read but only as fresh as the last refresh."
+            },
+            {
+              "id": "b",
+              "md": "It is always up to date, but it reruns the query",
+              "correct": false,
+              "why_md": "That describes an ordinary view. A materialized view stores the result."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-denorm-sync-strategies",
+      "kind": "implementation",
+      "title": "Synchronous and asynchronous copy updates",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-mv-incremental-refresh",
+      "kind": "mechanism",
+      "title": "Refreshing a view without recomputing it all",
+      "level": 3,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-denormalization",
   "version": 1,
@@ -63,5 +421,316 @@
       "entry": "materialized-views/materialized-views"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-denormalization/exit-1",
+    "sd-denormalization/exit-2",
+    "sd-denormalization/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-denormalization"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Denormalization and materialized views",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Denormalization and materialized views",
+          "kcs": [
+            "kc-denormalization-def",
+            "kc-denormalization-cost",
+            "kc-materialized-view"
+          ],
+          "est_minutes": 25,
+          "blocks": [
+            {
+              "id": "blk-sd-denormalization-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A feed shows 20 posts, each with its author's name. The `posts` table stores only an `author_id`, so every read joins `posts` with `users`. Reads outnumber writes 100 to 1, and the feed is slow. How can a read avoid the join?"
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-avoid-join",
+                "form": "pick",
+                "prompt_md": "Which change lets a feed read skip the join?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Store the author's name on each post row",
+                      "why_md": "Right: the name is already in the row being read, so there is nothing to join.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Add an index on `author_id`",
+                      "why_md": "That would make the join faster, but the read still joins two tables."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Split `posts` into several smaller tables",
+                      "why_md": "That would mean more tables to combine, not fewer. The join would remain."
+                    }
+                  ]
+                },
+                "explain_md": "A join exists because the name lives in another table. Copy the name into the post row and the read finds everything in one place."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "**Denormalization** copies data into the rows that read it, such as `author_name` on each post, so a read needs no join. A **materialized view** stores a query's saved result, refreshed later, so reads skip the work."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-copy-the-name-into-each-post-01",
+              "block": {
+                "type": "prose",
+                "title": "Copy the name into each post",
+                "md": "Store `author_name` on every post row. A feed read now touches `posts` alone, with no join. A rename pays the price instead: the name sits on 50,000 posts, so 50,000 rows change, not 1."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-copy-the-name-into-each-post-02",
+              "block": {
+                "type": "compare",
+                "title": "Same feed, two designs",
+                "columns": [
+                  "Design",
+                  "Per feed read",
+                  "Per rename"
+                ],
+                "rows": [
+                  [
+                    "Normalized",
+                    "Join posts and users",
+                    "Update 1 row"
+                  ],
+                  [
+                    "Denormalized",
+                    "Read posts only",
+                    "Update 50,000 post rows"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-every-write-must-update-copies-01",
+              "block": {
+                "type": "prose",
+                "title": "Every write must update every copy",
+                "md": "The source of truth is still `users`. Each copy in `posts` must change whenever the source does. At a hypothetical 5,000 row updates per second, 50,000 updates take 50,000 ÷ 5,000 = 10 seconds. If the job crashes halfway, 25,000 posts keep the old name: the copies have drifted out of sync."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-every-write-must-update-copies-02",
+              "block": {
+                "type": "code",
+                "lang": "sql",
+                "code": "UPDATE users SET name = 'Asha' WHERE id = 7;\nUPDATE posts SET author_name = 'Asha' WHERE author_id = 7;",
+                "caption_md": "One rename: one update for the source, one for all its copies."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-sort-the-workloads-01",
+              "block": {
+                "type": "prose",
+                "title": "Sort the workloads",
+                "md": "Decide where copying pays off. Think about how often the data is read and how often it changes."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-sort-the-workloads-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-workloads",
+                "form": "sort",
+                "prompt_md": "Should each workload copy the value or stay normalized?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "den",
+                      "label": "Denormalize"
+                    },
+                    {
+                      "id": "keep",
+                      "label": "Keep normalized"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "i1",
+                      "md": "A product page shows its category name on every read. Category names change twice a year.",
+                      "bucket": "den",
+                      "why_md": "Reads dominate and the copied name rarely changes, so keeping copies right is cheap."
+                    },
+                    {
+                      "id": "i2",
+                      "md": "Each comment shows its author's username. A username is read 10,000 times for each change.",
+                      "bucket": "den",
+                      "why_md": "The copy is read far more often than it is updated, so the saved joins outweigh the update cost."
+                    },
+                    {
+                      "id": "i3",
+                      "md": "An account balance is copied onto every transaction row and must always be exact.",
+                      "bucket": "keep",
+                      "why_md": "Each payment would have to update every copy at once. One stale copy shows a wrong balance."
+                    },
+                    {
+                      "id": "i4",
+                      "md": "A stock count is copied onto every cart row. It changes thousands of times a second, and few carts are read.",
+                      "bucket": "keep",
+                      "why_md": "Writes dominate: each purchase updates every copy, for almost no read benefit."
+                    },
+                    {
+                      "id": "i5",
+                      "md": "A report is read once a month.",
+                      "bucket": "keep",
+                      "why_md": "A join once a month costs little. Copies would add the risk of drifting for no gain."
+                    }
+                  ]
+                },
+                "explain_md": "Copy a value when it is read very often and changes rarely. Keep it in one place when it changes often, must always be exact, or is rarely read."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-a-view-stores-a-query-result-01",
+              "block": {
+                "type": "prose",
+                "title": "A materialized view stores a query's result",
+                "md": "A **materialized view** saves the result of a query, so a read fetches stored rows instead of running the query. The database refreshes it on a schedule or when the data changes. A dashboard query takes 4 seconds. Refreshed every 5 minutes, the view answers quickly but may be 5 minutes old: freshness traded for read speed."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-a-view-stores-a-query-result-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-materialized-view",
+                "kind": "flow",
+                "title": "A view refreshed every 5 minutes",
+                "alt": "Order tables feed a query for the top 10 products per category every 5 minutes. The query's result is stored as a materialized view, and the dashboard reads the stored result.",
+                "spec": {
+                  "direction": "LR",
+                  "nodes": [
+                    {
+                      "id": "t",
+                      "label": "Order tables"
+                    },
+                    {
+                      "id": "q",
+                      "label": "Top 10 query",
+                      "sub": "takes 4 s"
+                    },
+                    {
+                      "id": "v",
+                      "label": "Stored result",
+                      "sub": "materialized view"
+                    },
+                    {
+                      "id": "d",
+                      "label": "Dashboard",
+                      "shape": "pill"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "t",
+                      "to": "q",
+                      "label": "every 5 minutes"
+                    },
+                    {
+                      "from": "q",
+                      "to": "v",
+                      "label": "saves result"
+                    },
+                    {
+                      "from": "v",
+                      "to": "d",
+                      "label": "fast read"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-how-old-can-the-view-be-01",
+              "block": {
+                "type": "prose",
+                "title": "How old can the view be?",
+                "md": "The view above refreshes every 5 minutes. Ignore how long a refresh takes."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-how-old-can-the-view-be-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-view-age",
+                "form": "number",
+                "prompt_md": "An order arrives just after a refresh. At most, how many minutes old can the view be when someone reads it?",
+                "spec": {
+                  "min": 0,
+                  "max": 10,
+                  "step": 1,
+                  "unit": "minutes",
+                  "start": 2,
+                  "answer": 5,
+                  "tolerance": 0
+                },
+                "explain_md": "The new order is missing until the next refresh, 5 minutes later. A read just before that refresh sees data up to 5 minutes old."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A page is read 100 times for every change to its data. What do you copy, and what must you watch?",
+                "points": [
+                  "Denormalization copies a value into the rows that read it, so a read needs no join.",
+                  "Every write to the source must update all copies, or they drift out of sync.",
+                  "A materialized view saves a query's result and refreshes it, trading freshness for read speed."
+                ],
+                "pitfall": "Copying a value that changes often, or must always be exact, turns cheap reads into costly and risky writes."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Keeping copies in sync",
+                "md": "Two common ways. Update the copies in the same transaction as the source: they never disagree, but the write is slower and holds locks. Or update them from a background job: the write stays fast, but copies lag, and a failed job leaves some stale. A periodic check that compares copies with the source can repair drift."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Materialized view or cache",
+                "md": "A materialized view lives in the database and is queried with SQL. A cache holds results in memory by key, and your application code fills it. Both trade freshness for speed. Some databases, such as PostgreSQL, have materialized views built in and refresh them on command. Elsewhere you build the same thing as a summary table filled by a job."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The interview angle",
+                "md": "Start normalized and denormalize only a read you have measured. Say the numbers: the read-to-write ratio, how many rows one change touches, and how stale the copy may be. Then name how copies stay in sync and what happens when that job fails. An interviewer listens for the cost, not just the speed-up."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

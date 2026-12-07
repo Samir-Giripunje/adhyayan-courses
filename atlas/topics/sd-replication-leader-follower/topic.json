@@ -1,4 +1,380 @@
 {
+  "hook": {
+    "md": "A shop's database runs on one node, a machine that answers up to 1,000 reads per second. Shoppers now send 2,000 reads and 100 writes per second, and one failed disk would lose every order. The team adds two more nodes, each holding a copy of the data. How should writes reach them?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-write-path",
+      "form": "pick",
+      "prompt_md": "Which node should take each write so all three copies stay the same?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Whichever node is least busy",
+            "why_md": "That would mean each node holds only some writes, so the copies would drift apart."
+          },
+          {
+            "id": "b",
+            "md": "One chosen node, which sends every change on to the others",
+            "why_md": "That keeps one place that orders the writes, and the other nodes apply the same changes.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "None: the nodes copy each other's disks every night",
+            "why_md": "That would mean the copies are up to a day old, and a failure could lose a day of writes."
+          }
+        ]
+      },
+      "explain_md": "If one node takes every write and passes each change on, all copies apply the same changes in the same order."
+    }
+  },
+  "answer": "**Replication** keeps copies of the same data on several nodes. In **leader-follower replication**, one node, the leader, takes every write and streams its changes to followers, called **read replicas** when they serve reads.",
+  "flow": [
+    {
+      "id": "s-writes-go-one-way-reads-another",
+      "kind": "example",
+      "title": "Writes go to the leader, reads to followers",
+      "md": "The shop now has one leader and two followers.\n\n1. Every write goes to the leader.\n2. The leader streams each change to both followers, which apply it.\n3. Reads go to the followers, so the leader keeps its time for writes.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-leader-followers",
+        "kind": "architecture",
+        "title": "One leader, two followers",
+        "alt": "App servers send all writes to the leader. The leader streams its changes to follower A and follower B. The app servers send reads to the two followers.",
+        "spec": {
+          "nodes": [
+            {
+              "id": "app",
+              "type": "server",
+              "label": "App servers"
+            },
+            {
+              "id": "l",
+              "type": "db",
+              "label": "Leader"
+            },
+            {
+              "id": "fa",
+              "type": "db",
+              "label": "Follower A"
+            },
+            {
+              "id": "fb",
+              "type": "db",
+              "label": "Follower B"
+            }
+          ],
+          "edges": [
+            {
+              "from": "app",
+              "to": "l",
+              "label": "all writes",
+              "step": 1
+            },
+            {
+              "from": "l",
+              "to": "fa",
+              "label": "changes",
+              "step": 2
+            },
+            {
+              "from": "l",
+              "to": "fb",
+              "label": "changes",
+              "step": 2
+            },
+            {
+              "from": "app",
+              "to": "fa",
+              "label": "reads",
+              "step": 3
+            },
+            {
+              "from": "app",
+              "to": "fb",
+              "label": "reads",
+              "step": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-followers-add-reads-not-writes",
+      "kind": "explain",
+      "title": "Followers add reads, not writes",
+      "md": "Say each follower serves up to 1,000 reads per second and one node commits up to 1,000 writes per second. Each follower you add adds 1,000 reads per second. Every write still goes through the one leader and is replayed on every follower, so write capacity stays at one node's.",
+      "block": {
+        "type": "compare",
+        "title": "Capacity as followers are added",
+        "columns": [
+          "Setup",
+          "Reads per second",
+          "Writes per second"
+        ],
+        "rows": [
+          [
+            "One node",
+            "1,000",
+            "1,000"
+          ],
+          [
+            "Leader and 1 follower",
+            "1,000",
+            "1,000"
+          ],
+          [
+            "Leader and 2 followers",
+            "2,000",
+            "1,000"
+          ],
+          [
+            "Leader and 3 followers",
+            "3,000",
+            "1,000"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-add-followers-when-writes-grow",
+      "kind": "try",
+      "title": "Add followers when writes grow",
+      "md": "Writes grow from 100 to 3,000 per second. One node commits up to 1,000 writes per second.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-more-followers",
+        "form": "pick",
+        "prompt_md": "You add four more followers. What happens to the writes?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "The writes spread over the followers, so 3,000 per second fits",
+              "why_md": "Followers do not take writes. That would mean any node accepts a write, which is not this setup.",
+              "misconception": "mc-repl-writes-scale"
+            },
+            {
+              "id": "b",
+              "md": "Nothing changes: every write still goes through the one leader, which handles 1,000 per second",
+              "why_md": "The leader still applies all 3,000 writes per second, and no follower can take any of them.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "The leader's write limit rises to 5,000 per second",
+              "why_md": "Followers add read capacity. They do not change how many writes the leader can commit.",
+              "misconception": "mc-repl-writes-scale"
+            }
+          ]
+        },
+        "explain_md": "All 3,000 writes per second still hit one leader that handles 1,000. Adding followers adds reads only, so the writes are the limit."
+      }
+    },
+    {
+      "id": "s-leader-loss-stops-writes",
+      "kind": "explain",
+      "title": "If the leader dies, writes stop",
+      "md": "Followers keep serving reads when the leader dies, but no node accepts a write. Writes resume only after two moves: a follower is **promoted** to be the new leader, then clients are redirected to it. Until both are done, writes fail."
+    },
+    {
+      "id": "s-order-the-recovery",
+      "kind": "try",
+      "title": "Order the recovery",
+      "turn": {
+        "type": "turn",
+        "id": "tn-order-recovery",
+        "form": "order",
+        "prompt_md": "The leader's disk fails. Put what happens in order.",
+        "spec": {
+          "items": [
+            {
+              "id": "stop",
+              "md": "The old leader stops answering and writes begin to fail"
+            },
+            {
+              "id": "promote",
+              "md": "A follower is promoted to be the new leader"
+            },
+            {
+              "id": "redirect",
+              "md": "Clients are redirected to the new leader"
+            },
+            {
+              "id": "ok",
+              "md": "Writes succeed again"
+            }
+          ]
+        },
+        "explain_md": "Writes fail from the moment the leader stops. They succeed again only after a follower is promoted and clients are redirected to it."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "Reads rise to 4,000 per second and writes to 2,000 per second, with 1,000 per node. Which one do more followers fix?",
+    "points": [
+      "Replication keeps copies on several nodes, so data survives a node loss and reads spread across copies.",
+      "One leader takes every write and streams changes to followers, which serve reads.",
+      "More followers add read capacity only. If the leader dies, writes stop until a follower is promoted."
+    ],
+    "pitfall": "Followers do not raise write capacity. If writes are the limit, more followers will not help."
+  },
+  "deeper": [
+    {
+      "title": "Why there is only one leader",
+      "md": "With one leader, a single node decides the order of writes. Every follower applies the same changes in the same order, so all copies end up the same. Letting several nodes take writes is possible, but two of them may change the same record in different ways, and a rule must settle which change wins. A later lesson covers that. Leader-follower is the simpler setup, and it is the one to reach for first."
+    },
+    {
+      "title": "Replication is not a backup",
+      "md": "A follower copies every change the leader makes, including a mistaken delete or a bad update. If someone drops a table by accident, the followers drop it too. Replication protects against losing a node, not against human error or bad code. Keep separate backups, taken at set times, for that. In an interview, say both: replicas for availability and read capacity, backups for recovery."
+    },
+    {
+      "title": "How many copies to keep",
+      "md": "The number of copies is the replication factor. A leader with two followers is three copies, so one node can fail while two copies remain. More copies cost more storage and more work for the leader, which streams every change to each follower. Many systems start at three copies. Pick the number from how many node losses you must survive, and spread the copies across machines that do not share a failure."
+    }
+  ],
+  "visual_fit": {
+    "kind": "architecture",
+    "why": "The first step shows which node takes writes, which serve reads and how changes flow."
+  },
+  "glossary": [
+    {
+      "term": "replication",
+      "md": "Keeping copies of the same data on several nodes, so data survives a node loss and reads can spread over the copies."
+    },
+    {
+      "term": "leader-follower replication",
+      "md": "A setup where one leader node takes every write and streams its changes to follower nodes, which serve reads."
+    },
+    {
+      "term": "read replica",
+      "md": "A follower node that holds a copy of the data and serves read requests."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-repl-writes-scale",
+      "statement": "Adding followers raises how many writes the system can handle.",
+      "tags": [
+        "kc-leader-follower"
+      ]
+    },
+    {
+      "id": "mc-repl-is-backup",
+      "statement": "Replication is a backup, so a mistaken delete can be undone from a follower.",
+      "tags": [
+        "kc-replication-purpose"
+      ]
+    },
+    {
+      "id": "mc-repl-leader-loss-all",
+      "statement": "When the leader dies, the whole database is down and its data is lost.",
+      "tags": [
+        "kc-leader-loss"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-repl-all-write",
+      "beat": "b-lesson",
+      "question": "Why not let every node accept writes?",
+      "match": [
+        "every node",
+        "all nodes",
+        "any node",
+        "write anywhere"
+      ],
+      "answer_md": "Two nodes could change the same record in different ways at the same time, and the copies would disagree. One leader gives one order of writes that all copies follow.",
+      "deeper_md": "Some systems do allow several writers, and they need a rule to settle conflicts. That comes in a later lesson.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "One writer or many",
+        "md": "One leader: every write is ordered, and followers copy that order. Many writers: two nodes may each change record 7 differently, and a rule must pick a winner.",
+        "verify": {
+          "id": "q-br-repl-one-writer",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-leader-follower"
+          ],
+          "prompt_md": "In leader-follower replication, which node accepts a write?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Only the leader",
+              "correct": true,
+              "why_md": "Right. Followers receive changes from the leader."
+            },
+            {
+              "id": "b",
+              "md": "Any follower",
+              "correct": false,
+              "why_md": "Followers serve reads and copy the leader's changes; they do not take writes."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-repl-vs-backup",
+      "beat": "b-lesson",
+      "question": "Is replication the same as a backup?",
+      "match": [
+        "backup",
+        "same as backup",
+        "undo delete",
+        "restore"
+      ],
+      "answer_md": "No. A follower copies every change, including a mistaken delete. Replication guards against losing a node. A backup guards against bad changes.",
+      "deeper_md": "Backups are taken at set times, so you can go back to a good earlier state.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "A delete reaches every copy",
+        "md": "At noon someone deletes order 7 by mistake. The leader applies it and streams it. Seconds later both followers have deleted it too. Only a backup from before noon still has it.",
+        "verify": {
+          "id": "q-br-repl-delete",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-replication-purpose"
+          ],
+          "prompt_md": "A table is dropped by mistake on the leader. What happens on the followers?",
+          "options": [
+            {
+              "id": "a",
+              "md": "They also drop it, because they copy every change",
+              "correct": true,
+              "why_md": "Right. A follower applies what the leader streams."
+            },
+            {
+              "id": "b",
+              "md": "They keep it, so it can be restored from them",
+              "correct": false,
+              "why_md": "Followers copy the drop, so they lose the table too."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-repl-failover",
+      "kind": "mechanism",
+      "title": "How a new leader is chosen",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-repl-factor",
+      "kind": "edge",
+      "title": "Choosing the number of copies",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-replication-leader-follower",
   "version": 1,
@@ -66,5 +442,310 @@
       "entry": "database-fundamentals/database-replication"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-replication-leader-follower"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Replication and leader-follower setups",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Replication and leader-follower setups",
+          "kcs": [
+            "kc-replication-purpose",
+            "kc-leader-follower",
+            "kc-leader-loss"
+          ],
+          "est_minutes": 25,
+          "blocks": [
+            {
+              "id": "blk-sd-replication-leader-follower-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A shop's database runs on one node, a machine that answers up to 1,000 reads per second. Shoppers now send 2,000 reads and 100 writes per second, and one failed disk would lose every order. The team adds two more nodes, each holding a copy of the data. How should writes reach them?"
+              }
+            },
+            {
+              "id": "blk-sd-replication-leader-follower-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-write-path",
+                "form": "pick",
+                "prompt_md": "Which node should take each write so all three copies stay the same?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Whichever node is least busy",
+                      "why_md": "That would mean each node holds only some writes, so the copies would drift apart."
+                    },
+                    {
+                      "id": "b",
+                      "md": "One chosen node, which sends every change on to the others",
+                      "why_md": "That keeps one place that orders the writes, and the other nodes apply the same changes.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "None: the nodes copy each other's disks every night",
+                      "why_md": "That would mean the copies are up to a day old, and a failure could lose a day of writes."
+                    }
+                  ]
+                },
+                "explain_md": "If one node takes every write and passes each change on, all copies apply the same changes in the same order."
+              }
+            },
+            {
+              "id": "blk-sd-replication-leader-follower-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "**Replication** keeps copies of the same data on several nodes. In **leader-follower replication**, one node, the leader, takes every write and streams its changes to followers, called **read replicas** when they serve reads."
+              }
+            },
+            {
+              "id": "blk-sd-replication-leader-follower-writes-go-one-way-reads-another-01",
+              "block": {
+                "type": "prose",
+                "title": "Writes go to the leader, reads to followers",
+                "md": "The shop now has one leader and two followers.\n\n1. Every write goes to the leader.\n2. The leader streams each change to both followers, which apply it.\n3. Reads go to the followers, so the leader keeps its time for writes."
+              }
+            },
+            {
+              "id": "blk-sd-replication-leader-follower-writes-go-one-way-reads-another-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-leader-followers",
+                "kind": "architecture",
+                "title": "One leader, two followers",
+                "alt": "App servers send all writes to the leader. The leader streams its changes to follower A and follower B. The app servers send reads to the two followers.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "app",
+                      "type": "server",
+                      "label": "App servers"
+                    },
+                    {
+                      "id": "l",
+                      "type": "db",
+                      "label": "Leader"
+                    },
+                    {
+                      "id": "fa",
+                      "type": "db",
+                      "label": "Follower A"
+                    },
+                    {
+                      "id": "fb",
+                      "type": "db",
+                      "label": "Follower B"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "app",
+                      "to": "l",
+                      "label": "all writes",
+                      "step": 1
+                    },
+                    {
+                      "from": "l",
+                      "to": "fa",
+                      "label": "changes",
+                      "step": 2
+                    },
+                    {
+                      "from": "l",
+                      "to": "fb",
+                      "label": "changes",
+                      "step": 2
+                    },
+                    {
+                      "from": "app",
+                      "to": "fa",
+                      "label": "reads",
+                      "step": 3
+                    },
+                    {
+                      "from": "app",
+                      "to": "fb",
+                      "label": "reads",
+                      "step": 3
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-replication-leader-follower-followers-add-reads-not-writes-01",
+              "block": {
+                "type": "prose",
+                "title": "Followers add reads, not writes",
+                "md": "Say each follower serves up to 1,000 reads per second and one node commits up to 1,000 writes per second. Each follower you add adds 1,000 reads per second. Every write still goes through the one leader and is replayed on every follower, so write capacity stays at one node's."
+              }
+            },
+            {
+              "id": "blk-sd-replication-leader-follower-followers-add-reads-not-writes-02",
+              "block": {
+                "type": "compare",
+                "title": "Capacity as followers are added",
+                "columns": [
+                  "Setup",
+                  "Reads per second",
+                  "Writes per second"
+                ],
+                "rows": [
+                  [
+                    "One node",
+                    "1,000",
+                    "1,000"
+                  ],
+                  [
+                    "Leader and 1 follower",
+                    "1,000",
+                    "1,000"
+                  ],
+                  [
+                    "Leader and 2 followers",
+                    "2,000",
+                    "1,000"
+                  ],
+                  [
+                    "Leader and 3 followers",
+                    "3,000",
+                    "1,000"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-replication-leader-follower-add-followers-when-writes-grow-01",
+              "block": {
+                "type": "prose",
+                "title": "Add followers when writes grow",
+                "md": "Writes grow from 100 to 3,000 per second. One node commits up to 1,000 writes per second."
+              }
+            },
+            {
+              "id": "blk-sd-replication-leader-follower-add-followers-when-writes-grow-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-more-followers",
+                "form": "pick",
+                "prompt_md": "You add four more followers. What happens to the writes?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The writes spread over the followers, so 3,000 per second fits",
+                      "why_md": "Followers do not take writes. That would mean any node accepts a write, which is not this setup.",
+                      "misconception": "mc-repl-writes-scale"
+                    },
+                    {
+                      "id": "b",
+                      "md": "Nothing changes: every write still goes through the one leader, which handles 1,000 per second",
+                      "why_md": "The leader still applies all 3,000 writes per second, and no follower can take any of them.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "The leader's write limit rises to 5,000 per second",
+                      "why_md": "Followers add read capacity. They do not change how many writes the leader can commit.",
+                      "misconception": "mc-repl-writes-scale"
+                    }
+                  ]
+                },
+                "explain_md": "All 3,000 writes per second still hit one leader that handles 1,000. Adding followers adds reads only, so the writes are the limit."
+              }
+            },
+            {
+              "id": "blk-sd-replication-leader-follower-leader-loss-stops-writes-01",
+              "block": {
+                "type": "prose",
+                "title": "If the leader dies, writes stop",
+                "md": "Followers keep serving reads when the leader dies, but no node accepts a write. Writes resume only after two moves: a follower is **promoted** to be the new leader, then clients are redirected to it. Until both are done, writes fail."
+              }
+            },
+            {
+              "id": "blk-sd-replication-leader-follower-order-the-recovery-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-order-recovery",
+                "form": "order",
+                "prompt_md": "The leader's disk fails. Put what happens in order.",
+                "spec": {
+                  "items": [
+                    {
+                      "id": "stop",
+                      "md": "The old leader stops answering and writes begin to fail"
+                    },
+                    {
+                      "id": "promote",
+                      "md": "A follower is promoted to be the new leader"
+                    },
+                    {
+                      "id": "redirect",
+                      "md": "Clients are redirected to the new leader"
+                    },
+                    {
+                      "id": "ok",
+                      "md": "Writes succeed again"
+                    }
+                  ]
+                },
+                "explain_md": "Writes fail from the moment the leader stops. They succeed again only after a follower is promoted and clients are redirected to it.",
+                "step_title": "Order the recovery"
+              }
+            },
+            {
+              "id": "blk-sd-replication-leader-follower-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Reads rise to 4,000 per second and writes to 2,000 per second, with 1,000 per node. Which one do more followers fix?",
+                "points": [
+                  "Replication keeps copies on several nodes, so data survives a node loss and reads spread across copies.",
+                  "One leader takes every write and streams changes to followers, which serve reads.",
+                  "More followers add read capacity only. If the leader dies, writes stop until a follower is promoted."
+                ],
+                "pitfall": "Followers do not raise write capacity. If writes are the limit, more followers will not help."
+              }
+            },
+            {
+              "id": "blk-sd-replication-leader-follower-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Why there is only one leader",
+                "md": "With one leader, a single node decides the order of writes. Every follower applies the same changes in the same order, so all copies end up the same. Letting several nodes take writes is possible, but two of them may change the same record in different ways, and a rule must settle which change wins. A later lesson covers that. Leader-follower is the simpler setup, and it is the one to reach for first."
+              }
+            },
+            {
+              "id": "blk-sd-replication-leader-follower-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Replication is not a backup",
+                "md": "A follower copies every change the leader makes, including a mistaken delete or a bad update. If someone drops a table by accident, the followers drop it too. Replication protects against losing a node, not against human error or bad code. Keep separate backups, taken at set times, for that. In an interview, say both: replicas for availability and read capacity, backups for recovery."
+              }
+            },
+            {
+              "id": "blk-sd-replication-leader-follower-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "How many copies to keep",
+                "md": "The number of copies is the replication factor. A leader with two followers is three copies, so one node can fail while two copies remain. More copies cost more storage and more work for the leader, which streams every change to each follower. Many systems start at three copies. Pick the number from how many node losses you must survive, and spread the copies across machines that do not share a failure."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

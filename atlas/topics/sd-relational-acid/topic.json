@@ -1,4 +1,409 @@
 {
+  "hook": {
+    "md": "A banking app moves 100 from account A to account B. It runs two writes: subtract 100 from A, then add 100 to B. The server crashes between them. A has lost 100 and B has gained nothing. What should the database do with the half-finished transfer?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-crash",
+      "form": "pick",
+      "prompt_md": "The crash hit after the first write. What should the database do?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Keep the debit and add the credit later",
+            "why_md": "That would mean A stays 100 short until the credit is retried, with money in neither account."
+          },
+          {
+            "id": "b",
+            "md": "Undo the debit, as if the transfer never began",
+            "correct": true,
+            "why_md": "Right: both writes happen or neither does, so no money is lost."
+          },
+          {
+            "id": "c",
+            "md": "Keep both accounts as they are now",
+            "why_md": "That would mean A stays 100 down and B gets nothing, so the money has vanished."
+          }
+        ]
+      },
+      "explain_md": "A transfer is useful only when both writes happen. Keeping half of it loses money, so the safe result is to undo the first write."
+    }
+  },
+  "answer": "A **relational database** stores data in tables of rows, and a **transaction** groups several writes so they all take effect or none do. **ACID** names the four guarantees such transactions give.",
+  "flow": [
+    {
+      "id": "s-foreign-key-links-tables",
+      "kind": "example",
+      "title": "A foreign key links two tables",
+      "md": "Every row in a table has the same columns. Here `transfers` has a `from_account` column that must match an `id` in `accounts`. That is a **foreign key**: a column pointing at a row in another table. A SQL join follows the link when you query: it pairs each transfer with its account row.",
+      "block": {
+        "type": "code",
+        "lang": "sql",
+        "code": "SELECT a.owner, t.amount\nFROM transfers t\nJOIN accounts a ON a.id = t.from_account;",
+        "caption_md": "With one transfer of 100 from account 1, owned by A, this returns one row: A and 100."
+      }
+    },
+    {
+      "id": "s-transaction-all-or-nothing",
+      "kind": "explain",
+      "title": "A transaction makes the transfer all or nothing",
+      "md": "A transaction wraps both writes between a begin and a commit. If the crash comes before the commit, the database undoes the debit when it recovers. This all-or-nothing rule is **atomicity**.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-transfer-crash",
+        "kind": "sequence",
+        "title": "A transfer that crashes midway",
+        "alt": "The app tells the database to begin, then subtracts 100 from account A. The app crashes before the commit. The database then undoes the debit, so account A keeps its money.",
+        "spec": {
+          "participants": [
+            {
+              "id": "app",
+              "label": "App"
+            },
+            {
+              "id": "db",
+              "label": "Database"
+            }
+          ],
+          "messages": [
+            {
+              "from": "app",
+              "to": "db",
+              "label": "begin"
+            },
+            {
+              "from": "app",
+              "to": "db",
+              "label": "subtract 100 from A"
+            },
+            {
+              "from": "app",
+              "kind": "note",
+              "label": "Crash before commit"
+            },
+            {
+              "from": "db",
+              "kind": "note",
+              "label": "No commit, so the debit is undone"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-acid-four-promises",
+      "kind": "explain",
+      "title": "ACID is four promises, one bug each",
+      "md": "Consistency means the database's own rules hold after every commit, such as a balance never below zero. It does not mean copies on other servers agree.",
+      "block": {
+        "type": "compare",
+        "title": "The four ACID promises",
+        "columns": [
+          "Letter",
+          "Promise",
+          "Bug it prevents"
+        ],
+        "rows": [
+          [
+            "Atomicity",
+            "A transaction's writes all commit or none do",
+            "A half-written transfer"
+          ],
+          [
+            "Consistency",
+            "Constraints hold after every commit",
+            "Stock below zero, order for a missing user"
+          ],
+          [
+            "Isolation",
+            "Concurrent transactions do not see partial work",
+            "Reading another user's unfinished update"
+          ],
+          [
+            "Durability",
+            "Committed data survives a crash",
+            "A paid order lost after a power cut"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-sort-the-bugs",
+      "kind": "try",
+      "title": "Sort the bugs by promise",
+      "md": "Each bug breaks one promise. Pick the one that would have prevented it.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-bugs",
+        "form": "sort",
+        "prompt_md": "Which promise prevents each bug?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "atomic",
+              "label": "Atomicity"
+            },
+            {
+              "id": "isolation",
+              "label": "Isolation"
+            },
+            {
+              "id": "durable",
+              "label": "Durability"
+            }
+          ],
+          "items": [
+            {
+              "id": "i1",
+              "md": "Order row saved, its item rows missing",
+              "bucket": "atomic",
+              "why_md": "Writes that belong together were only partly applied. That is what atomicity forbids."
+            },
+            {
+              "id": "i2",
+              "md": "A report reads a balance mid-transfer",
+              "bucket": "isolation",
+              "why_md": "Another transaction saw unfinished work. Isolation hides it until the commit."
+            },
+            {
+              "id": "i3",
+              "md": "Payment acknowledged, gone after a restart",
+              "bucket": "durable",
+              "why_md": "Committed data was lost in a crash. Durability says it must survive."
+            },
+            {
+              "id": "i4",
+              "md": "Debit saved, credit never written",
+              "bucket": "atomic",
+              "why_md": "Only some of the transaction's writes took effect, so atomicity failed."
+            },
+            {
+              "id": "i5",
+              "md": "Committed row missing after a power cut",
+              "bucket": "durable",
+              "why_md": "The commit was acknowledged, yet the data did not survive. That breaks durability."
+            },
+            {
+              "id": "i6",
+              "md": "Two transactions see each other's half-done changes",
+              "bucket": "isolation",
+              "why_md": "Concurrent transactions must not see each other's partial work."
+            }
+          ]
+        },
+        "explain_md": "Partly applied writes break atomicity, seeing unfinished work breaks isolation, and losing committed data breaks durability."
+      }
+    },
+    {
+      "id": "s-which-need-transaction",
+      "kind": "try",
+      "title": "Pick the changes that need one",
+      "md": "A transaction fits changes to several rows that must succeed together.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-which-transaction",
+        "form": "pick",
+        "prompt_md": "Which changes belong in one transaction?",
+        "spec": {
+          "multi": true,
+          "options": [
+            {
+              "id": "a",
+              "md": "Move 20 credits from one user to another",
+              "correct": true,
+              "why_md": "Two rows change, and a crash between them would create or destroy credits."
+            },
+            {
+              "id": "b",
+              "md": "Place an order: one orders row plus its item rows",
+              "correct": true,
+              "why_md": "An order without its items, or items without an order, is a broken record."
+            },
+            {
+              "id": "c",
+              "md": "Change one user's photo URL",
+              "why_md": "A single-row update is already all-or-nothing, so no extra grouping is needed."
+            },
+            {
+              "id": "d",
+              "md": "Add one row to an unrelated log table",
+              "why_md": "Nothing else must change with it, so a crash cannot leave a half-done state."
+            }
+          ]
+        },
+        "explain_md": "Group writes only when a half-done result would be wrong. One-row changes are already atomic by themselves."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A transfer crashes after the debit but before the credit. Which promise stops the money from vanishing?",
+    "points": [
+      "A transaction commits all of its writes together, or none of them.",
+      "Consistency means constraints hold after a commit, not that replicas agree.",
+      "Isolation hides unfinished work from others; durability keeps committed work after a crash."
+    ],
+    "pitfall": "ACID consistency is about constraints such as a balance of at least zero. It is not about copies on several servers matching."
+  },
+  "deeper": [
+    {
+      "title": "Isolation is a dial, not a switch",
+      "md": "Full isolation costs speed, so databases let you choose a level. Stricter levels stop more odd reads but let fewer transactions run side by side. PostgreSQL's default, read committed, means each query sees only data committed before it began. So two users racing for the last seat is not solved by saying the word isolation: you also need a stricter level, a lock, or a unique constraint. In an interview, name which one you would use."
+    },
+    {
+      "title": "How durability survives a crash",
+      "md": "A database usually writes each change to a log on disk before it tells you the commit worked. After a crash it reads that log: committed changes are replayed, and changes from unfinished transactions are undone. That one log serves both durability and atomicity. The cost is a disk write at every commit, which is why commit speed is limited by the disk."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "The crash happens at a particular moment between two messages, and a sequence shows what was and was not committed."
+  },
+  "glossary": [
+    {
+      "term": "relational database",
+      "md": "A database that stores data as rows in tables with a fixed set of columns, and links tables through foreign keys."
+    },
+    {
+      "term": "acid",
+      "md": "Four guarantees of a transaction: atomicity, consistency, isolation and durability."
+    },
+    {
+      "term": "transaction",
+      "md": "A group of reads and writes that the database treats as one unit: all of its writes commit, or none do."
+    },
+    {
+      "term": "foreign key",
+      "md": "A column whose value must match a row's id in another table, linking the two tables."
+    },
+    {
+      "term": "sql join",
+      "md": "A query step that follows foreign keys to pair rows from two tables into one result row."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-acid-consistency-replicas",
+      "statement": "Consistency in ACID means that all copies of the data on different servers agree.",
+      "tags": [
+        "kc-acid-properties"
+      ]
+    },
+    {
+      "id": "mc-keep-partial-transfer",
+      "statement": "After a crash midway, the database keeps the writes that already happened and finishes the rest later.",
+      "tags": [
+        "kc-acid-properties",
+        "kc-transaction-use"
+      ]
+    },
+    {
+      "id": "mc-join-copies-data",
+      "statement": "A join copies data from one table into the other, so the tables hold duplicates.",
+      "tags": [
+        "kc-relational-model"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-consistency-replicas",
+      "beat": "b-lesson",
+      "question": "Is consistency in ACID the same as replicas agreeing?",
+      "match": [
+        "consistency",
+        "replicas agree",
+        "same as cap",
+        "consistent copies"
+      ],
+      "answer_md": "No. In ACID, consistency means the database's rules, such as constraints and foreign keys, hold after each commit. Whether copies on several servers match is a different topic.",
+      "deeper_md": "The same word is used for both ideas, which is why interviewers ask about it. Say which one you mean.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Two meanings of one word",
+        "md": "ACID consistency: a commit that would make a balance negative is rejected. Replica consistency: two servers return the same balance. The first is checked inside one database; the second is about copies.",
+        "verify": {
+          "id": "q-br-acid-consistency",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-acid-properties"
+          ],
+          "prompt_md": "A commit would leave an account balance below zero, and the table forbids that. Which promise rejects it?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Consistency",
+              "correct": true,
+              "why_md": "Right. Constraints must hold after every commit."
+            },
+            {
+              "id": "b",
+              "md": "Durability",
+              "correct": false,
+              "why_md": "Durability is about keeping committed data after a crash, not about rejecting a bad commit."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-undo-after-crash",
+      "beat": "b-lesson",
+      "question": "How does the database undo a debit after a crash?",
+      "match": [
+        "undo",
+        "roll back",
+        "rollback",
+        "after a crash"
+      ],
+      "answer_md": "When it restarts, it finds transactions that began but never committed and undoes their writes. Only committed work stays.",
+      "deeper_md": "It keeps a log on disk that records each change, which is what it reads on restart.",
+      "bridge": {
+        "kind": "rewind",
+        "title": "Begin without commit",
+        "md": "Begin, debit A, crash. On restart the database sees a begin with no commit, so it undoes the debit. A ends with the same balance as before.",
+        "verify": {
+          "id": "q-br-undo-uncommitted",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-acid-properties"
+          ],
+          "prompt_md": "A transaction debited A, then the server crashed before the commit. What is A's balance after recovery?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The balance before the debit",
+              "correct": true,
+              "why_md": "Right. The transaction never committed, so its debit is undone."
+            },
+            {
+              "id": "b",
+              "md": "The balance after the debit",
+              "correct": false,
+              "why_md": "That would keep half a transaction, which atomicity forbids."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-isolation-levels",
+      "kind": "mechanism",
+      "title": "What each isolation level lets through",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-write-ahead-log",
+      "kind": "implementation",
+      "title": "The write-ahead log behind commit",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-relational-acid",
   "version": 1,
@@ -63,5 +468,338 @@
       "entry": "database-fundamentals/acid-transactions"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-relational-acid/exit-1",
+    "sd-relational-acid/exit-2",
+    "sd-relational-acid/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-relational-acid"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Relational databases, ACID and transactions",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Relational databases, ACID and transactions",
+          "kcs": [
+            "kc-relational-model",
+            "kc-acid-properties",
+            "kc-transaction-use"
+          ],
+          "est_minutes": 25,
+          "blocks": [
+            {
+              "id": "blk-sd-relational-acid-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A banking app moves 100 from account A to account B. It runs two writes: subtract 100 from A, then add 100 to B. The server crashes between them. A has lost 100 and B has gained nothing. What should the database do with the half-finished transfer?"
+              }
+            },
+            {
+              "id": "blk-sd-relational-acid-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-crash",
+                "form": "pick",
+                "prompt_md": "The crash hit after the first write. What should the database do?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Keep the debit and add the credit later",
+                      "why_md": "That would mean A stays 100 short until the credit is retried, with money in neither account."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Undo the debit, as if the transfer never began",
+                      "correct": true,
+                      "why_md": "Right: both writes happen or neither does, so no money is lost."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Keep both accounts as they are now",
+                      "why_md": "That would mean A stays 100 down and B gets nothing, so the money has vanished."
+                    }
+                  ]
+                },
+                "explain_md": "A transfer is useful only when both writes happen. Keeping half of it loses money, so the safe result is to undo the first write."
+              }
+            },
+            {
+              "id": "blk-sd-relational-acid-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "A **relational database** stores data in tables of rows, and a **transaction** groups several writes so they all take effect or none do. **ACID** names the four guarantees such transactions give."
+              }
+            },
+            {
+              "id": "blk-sd-relational-acid-foreign-key-links-tables-01",
+              "block": {
+                "type": "prose",
+                "title": "A foreign key links two tables",
+                "md": "Every row in a table has the same columns. Here `transfers` has a `from_account` column that must match an `id` in `accounts`. That is a **foreign key**: a column pointing at a row in another table. A SQL join follows the link when you query: it pairs each transfer with its account row."
+              }
+            },
+            {
+              "id": "blk-sd-relational-acid-foreign-key-links-tables-02",
+              "block": {
+                "type": "code",
+                "lang": "sql",
+                "code": "SELECT a.owner, t.amount\nFROM transfers t\nJOIN accounts a ON a.id = t.from_account;",
+                "caption_md": "With one transfer of 100 from account 1, owned by A, this returns one row: A and 100."
+              }
+            },
+            {
+              "id": "blk-sd-relational-acid-transaction-all-or-nothing-01",
+              "block": {
+                "type": "prose",
+                "title": "A transaction makes the transfer all or nothing",
+                "md": "A transaction wraps both writes between a begin and a commit. If the crash comes before the commit, the database undoes the debit when it recovers. This all-or-nothing rule is **atomicity**."
+              }
+            },
+            {
+              "id": "blk-sd-relational-acid-transaction-all-or-nothing-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-transfer-crash",
+                "kind": "sequence",
+                "title": "A transfer that crashes midway",
+                "alt": "The app tells the database to begin, then subtracts 100 from account A. The app crashes before the commit. The database then undoes the debit, so account A keeps its money.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "app",
+                      "label": "App"
+                    },
+                    {
+                      "id": "db",
+                      "label": "Database"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "app",
+                      "to": "db",
+                      "label": "begin"
+                    },
+                    {
+                      "from": "app",
+                      "to": "db",
+                      "label": "subtract 100 from A"
+                    },
+                    {
+                      "from": "app",
+                      "kind": "note",
+                      "label": "Crash before commit"
+                    },
+                    {
+                      "from": "db",
+                      "kind": "note",
+                      "label": "No commit, so the debit is undone"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-relational-acid-acid-four-promises-01",
+              "block": {
+                "type": "prose",
+                "title": "ACID is four promises, one bug each",
+                "md": "Consistency means the database's own rules hold after every commit, such as a balance never below zero. It does not mean copies on other servers agree."
+              }
+            },
+            {
+              "id": "blk-sd-relational-acid-acid-four-promises-02",
+              "block": {
+                "type": "compare",
+                "title": "The four ACID promises",
+                "columns": [
+                  "Letter",
+                  "Promise",
+                  "Bug it prevents"
+                ],
+                "rows": [
+                  [
+                    "Atomicity",
+                    "A transaction's writes all commit or none do",
+                    "A half-written transfer"
+                  ],
+                  [
+                    "Consistency",
+                    "Constraints hold after every commit",
+                    "Stock below zero, order for a missing user"
+                  ],
+                  [
+                    "Isolation",
+                    "Concurrent transactions do not see partial work",
+                    "Reading another user's unfinished update"
+                  ],
+                  [
+                    "Durability",
+                    "Committed data survives a crash",
+                    "A paid order lost after a power cut"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-relational-acid-sort-the-bugs-01",
+              "block": {
+                "type": "prose",
+                "title": "Sort the bugs by promise",
+                "md": "Each bug breaks one promise. Pick the one that would have prevented it."
+              }
+            },
+            {
+              "id": "blk-sd-relational-acid-sort-the-bugs-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-bugs",
+                "form": "sort",
+                "prompt_md": "Which promise prevents each bug?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "atomic",
+                      "label": "Atomicity"
+                    },
+                    {
+                      "id": "isolation",
+                      "label": "Isolation"
+                    },
+                    {
+                      "id": "durable",
+                      "label": "Durability"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "i1",
+                      "md": "Order row saved, its item rows missing",
+                      "bucket": "atomic",
+                      "why_md": "Writes that belong together were only partly applied. That is what atomicity forbids."
+                    },
+                    {
+                      "id": "i2",
+                      "md": "A report reads a balance mid-transfer",
+                      "bucket": "isolation",
+                      "why_md": "Another transaction saw unfinished work. Isolation hides it until the commit."
+                    },
+                    {
+                      "id": "i3",
+                      "md": "Payment acknowledged, gone after a restart",
+                      "bucket": "durable",
+                      "why_md": "Committed data was lost in a crash. Durability says it must survive."
+                    },
+                    {
+                      "id": "i4",
+                      "md": "Debit saved, credit never written",
+                      "bucket": "atomic",
+                      "why_md": "Only some of the transaction's writes took effect, so atomicity failed."
+                    },
+                    {
+                      "id": "i5",
+                      "md": "Committed row missing after a power cut",
+                      "bucket": "durable",
+                      "why_md": "The commit was acknowledged, yet the data did not survive. That breaks durability."
+                    },
+                    {
+                      "id": "i6",
+                      "md": "Two transactions see each other's half-done changes",
+                      "bucket": "isolation",
+                      "why_md": "Concurrent transactions must not see each other's partial work."
+                    }
+                  ]
+                },
+                "explain_md": "Partly applied writes break atomicity, seeing unfinished work breaks isolation, and losing committed data breaks durability."
+              }
+            },
+            {
+              "id": "blk-sd-relational-acid-which-need-transaction-01",
+              "block": {
+                "type": "prose",
+                "title": "Pick the changes that need one",
+                "md": "A transaction fits changes to several rows that must succeed together."
+              }
+            },
+            {
+              "id": "blk-sd-relational-acid-which-need-transaction-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-which-transaction",
+                "form": "pick",
+                "prompt_md": "Which changes belong in one transaction?",
+                "spec": {
+                  "multi": true,
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Move 20 credits from one user to another",
+                      "correct": true,
+                      "why_md": "Two rows change, and a crash between them would create or destroy credits."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Place an order: one orders row plus its item rows",
+                      "correct": true,
+                      "why_md": "An order without its items, or items without an order, is a broken record."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Change one user's photo URL",
+                      "why_md": "A single-row update is already all-or-nothing, so no extra grouping is needed."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Add one row to an unrelated log table",
+                      "why_md": "Nothing else must change with it, so a crash cannot leave a half-done state."
+                    }
+                  ]
+                },
+                "explain_md": "Group writes only when a half-done result would be wrong. One-row changes are already atomic by themselves."
+              }
+            },
+            {
+              "id": "blk-sd-relational-acid-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A transfer crashes after the debit but before the credit. Which promise stops the money from vanishing?",
+                "points": [
+                  "A transaction commits all of its writes together, or none of them.",
+                  "Consistency means constraints hold after a commit, not that replicas agree.",
+                  "Isolation hides unfinished work from others; durability keeps committed work after a crash."
+                ],
+                "pitfall": "ACID consistency is about constraints such as a balance of at least zero. It is not about copies on several servers matching."
+              }
+            },
+            {
+              "id": "blk-sd-relational-acid-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Isolation is a dial, not a switch",
+                "md": "Full isolation costs speed, so databases let you choose a level. Stricter levels stop more odd reads but let fewer transactions run side by side. PostgreSQL's default, read committed, means each query sees only data committed before it began. So two users racing for the last seat is not solved by saying the word isolation: you also need a stricter level, a lock, or a unique constraint. In an interview, name which one you would use."
+              }
+            },
+            {
+              "id": "blk-sd-relational-acid-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "How durability survives a crash",
+                "md": "A database usually writes each change to a log on disk before it tells you the commit worked. After a crash it reads that log: committed changes are replayed, and changes from unfinished transactions are undone. That one log serves both durability and atomicity. The cost is a disk write at every commit, which is why commit speed is limited by the disk."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

@@ -1,4 +1,431 @@
 {
+  "hook": {
+    "md": "A chat app writes about 1 million messages per second across many servers. The screen needs the last 50 messages of one conversation, in order, within a few milliseconds.",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-chat-layout",
+      "form": "pick",
+      "prompt_md": "Where should one conversation's messages live?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Spread across all servers, one message at a time",
+            "why_md": "Reading 50 messages would mean asking many servers, then sorting what comes back."
+          },
+          {
+            "id": "b",
+            "md": "Together in one place, kept sorted by time",
+            "why_md": "Right. One place, already in order, makes the last 50 a single short read.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "Grouped by second, so each second's messages share a server",
+            "why_md": "A conversation's last 50 messages would then sit in many different groups."
+          }
+        ]
+      },
+      "explain_md": "Keeping a conversation's messages together, in time order, turns \"last 50\" into one read at the end of one sorted list. That is the idea behind a wide-column store."
+    }
+  },
+  "answer": "A **wide-column store** such as Cassandra groups rows into partitions by a **partition key**, then sorts each partition's rows by a **clustering key**. Reading a range inside one partition is therefore fast.",
+  "flow": [
+    {
+      "id": "s-one-chat-one-partition",
+      "kind": "example",
+      "title": "One chat becomes one partition",
+      "md": "The messages table is keyed by `conversation_id` and `sent_at`. The **partition key**, `conversation_id`, decides where a row lives: rows with the same value form one partition and are stored together. The second part, `sent_at`, orders the rows inside it.",
+      "block": {
+        "type": "code",
+        "lang": "sql",
+        "caption_md": "Cassandra's query language, CQL, looks like SQL. The key decides where rows live and how they are sorted.",
+        "code": "CREATE TABLE messages (\n  conversation_id text,\n  sent_at timestamp,\n  sender text,\n  body text,\n  PRIMARY KEY ((conversation_id), sent_at)\n) WITH CLUSTERING ORDER BY (sent_at DESC);\n\nSELECT * FROM messages\nWHERE conversation_id = 'c42' LIMIT 50;"
+      }
+    },
+    {
+      "id": "s-clustering-key-sorts-partition",
+      "kind": "explain",
+      "title": "A clustering key keeps the partition sorted",
+      "md": "The **clustering key** sorts rows inside one partition. So the last 50 messages are the first 50 rows of one sorted list.\n\n1. The app sends the query with `conversation_id`.\n2. The partition key picks the servers holding that partition.\n3. A server reads 50 rows from the sorted partition.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-last-50-read",
+        "kind": "flow",
+        "title": "Reading the last 50 messages",
+        "alt": "A query for chat c42 goes to the partition key, which picks the servers holding that chat. One server reads 50 rows from its sorted partition and returns them, newest first.",
+        "spec": {
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "q",
+              "label": "Query chat c42",
+              "shape": "pill",
+              "step": 1
+            },
+            {
+              "id": "k",
+              "label": "Partition key picks server",
+              "step": 2
+            },
+            {
+              "id": "r",
+              "label": "Read sorted rows",
+              "step": 3
+            },
+            {
+              "id": "o",
+              "label": "Return 50 rows",
+              "shape": "pill",
+              "step": 3
+            }
+          ],
+          "edges": [
+            {
+              "from": "q",
+              "to": "k",
+              "step": 1
+            },
+            {
+              "from": "k",
+              "to": "r",
+              "step": 2
+            },
+            {
+              "from": "r",
+              "to": "o",
+              "step": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-pick-the-feed-keys",
+      "kind": "try",
+      "title": "Pick the keys for a feed",
+      "md": "Apply the same idea to a new query.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-pick-feed-keys",
+        "form": "pick",
+        "prompt_md": "A feed must show one user's 20 newest events. Which keys fit?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Partition key user_id, clustering key event time, newest first",
+              "why_md": "Right. One user's events share a partition, sorted, so the newest 20 sit together.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "Partition key event time, clustering key user_id",
+              "why_md": "Each moment would become its own partition, so one user's events would scatter.",
+              "misconception": "mc-partition-key-sorts"
+            },
+            {
+              "id": "c",
+              "md": "Partition key event type, clustering key user_id",
+              "why_md": "One event type would hold millions of users' rows, and one user's events would still be spread out."
+            }
+          ]
+        },
+        "explain_md": "The partition key must be the thing you ask by (the user). The clustering key is the thing you want in order (time)."
+      }
+    },
+    {
+      "id": "s-one-table-per-query",
+      "kind": "explain",
+      "title": "Each query shape gets its own table",
+      "md": "Only the key is cheap to query by. \"All messages by user u7, across chats\" is a different question: that user's messages sit in many partitions. So keep a second table keyed by user and write each message to both.\n\nWide-column stores suit very high write volumes with known query shapes, so writing twice is affordable.",
+      "block": {
+        "type": "compare",
+        "title": "One table per query shape",
+        "columns": [
+          "Table",
+          "Partition key",
+          "Clustering key",
+          "Answers"
+        ],
+        "rows": [
+          [
+            "messages_by_chat",
+            "conversation_id",
+            "sent_at",
+            "last 50 in one chat"
+          ],
+          [
+            "messages_by_user",
+            "user_id",
+            "sent_at",
+            "a user's latest, across chats"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-sort-the-workloads",
+      "kind": "try",
+      "title": "Sort the workloads",
+      "md": "Decide which workloads match the model.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-fit",
+        "form": "sort",
+        "prompt_md": "Sort each workload by fit for a wide-column store.",
+        "spec": {
+          "buckets": [
+            {
+              "id": "good",
+              "label": "Good fit"
+            },
+            {
+              "id": "poor",
+              "label": "Poor fit"
+            }
+          ],
+          "items": [
+            {
+              "id": "a",
+              "md": "Last 50 messages in a chat",
+              "bucket": "good",
+              "why_md": "The query shape is known and matches the key: chat, then time."
+            },
+            {
+              "id": "b",
+              "md": "A device's readings for the last hour",
+              "bucket": "good",
+              "why_md": "Partition by device, sort by time, and the hour is one range read."
+            },
+            {
+              "id": "c",
+              "md": "A user's activity feed, newest first",
+              "bucket": "good",
+              "why_md": "One partition per user, sorted by time, with heavy writes."
+            },
+            {
+              "id": "d",
+              "md": "Find messages containing a word, in any chat",
+              "bucket": "poor",
+              "why_md": "The word is not in the key, so the search would touch every partition."
+            },
+            {
+              "id": "e",
+              "md": "Join each order to its customer profile",
+              "bucket": "poor",
+              "why_md": "These stores do not join; you would copy the data into one table."
+            },
+            {
+              "id": "f",
+              "md": "Move money between two accounts atomically",
+              "bucket": "poor",
+              "why_md": "This needs a multi-record transaction, which these stores do not generally give."
+            }
+          ]
+        },
+        "explain_md": "Good fits have a known query shape that matches the key and heavy writes. Ad hoc search, joins and multi-record transactions are what the model gives up."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "Which key puts a chat's messages together, and which key puts them in time order?",
+    "points": [
+      "The partition key decides which servers hold a row; rows sharing it stay together.",
+      "The clustering key sorts rows inside a partition, so a range read there is fast.",
+      "Give each query shape its own table; copy the data when a new question needs a new key."
+    ],
+    "pitfall": "Do not plan queries on columns outside the key. They are slow or refused, so each query shape needs its own table."
+  },
+  "deeper": [
+    {
+      "title": "When one partition grows without end",
+      "md": "A group chat keeps 1,000 messages a day for 5 years, about 200 bytes each. That is 1,000 × 365 × 5 = 1,825,000 messages, and 1,825,000 × 200 bytes is about 365 MB in one partition. That is a rough figure, but it is large for one partition. A common fix is to add a time bucket to the partition key, such as the month, so each partition stays bounded. The query then reads one bucket, or a few in turn, instead of one huge partition."
+    },
+    {
+      "title": "The interview angle",
+      "md": "For 1 million writes per second, one SQL leader takes every write, so it becomes the limit. A wide-column store spreads writes across servers by partition key. Say what you give up: joins, ad hoc queries on non-key columns and multi-record transactions. Then state the query shapes first and design the keys from them. Bigtable and HBase sort rows by a single row key; the idea of keeping related rows together and sorted is the same."
+    }
+  ],
+  "visual_fit": {
+    "kind": "flow",
+    "why": "A read follows a path: the partition key picks the server, then the sorted partition gives the rows."
+  },
+  "glossary": [
+    {
+      "term": "wide-column store",
+      "md": "A NoSQL store, such as Cassandra, that groups rows by a partition key and keeps each partition sorted by a clustering key."
+    },
+    {
+      "term": "partition key",
+      "md": "The part of a row's key that decides which servers hold it. Rows with the same partition key are stored together."
+    },
+    {
+      "term": "clustering key",
+      "md": "The part of a row's key that sorts rows inside one partition, so range reads there are fast."
+    },
+    {
+      "term": "partition",
+      "md": "All the rows that share one partition key value, stored together."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-partition-key-sorts",
+      "statement": "The partition key sorts the rows, so any column can serve as it and give ordered reads.",
+      "tags": [
+        "kc-wide-column-model"
+      ]
+    },
+    {
+      "id": "mc-wide-column-any-query",
+      "statement": "A wide-column store can answer a query on any column cheaply, like a SQL table with an index.",
+      "tags": [
+        "kc-wide-column-model",
+        "kc-wide-column-fit"
+      ]
+    },
+    {
+      "id": "mc-wide-column-one-table",
+      "statement": "One wide-column table can serve every query the product needs.",
+      "tags": [
+        "kc-wide-column-fit"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-partition-vs-clustering",
+      "beat": "b-lesson",
+      "question": "What is the difference between a partition key and a clustering key?",
+      "match": [
+        "partition key vs clustering",
+        "difference between partition",
+        "clustering key"
+      ],
+      "answer_md": "The partition key picks where a row lives: same value, same partition. The clustering key sorts rows inside that partition. Ask by partition key; read a range by clustering key.",
+      "deeper_md": "Together they form the primary key. A row is found by its partition key and placed in order by its clustering key.",
+      "bridge": {
+        "kind": "analogy",
+        "title": "Filing cabinet",
+        "md": "The partition key is the drawer label: it tells you which drawer. The clustering key is the order of the folders inside the drawer. You open one drawer and read a stretch of folders.",
+        "verify": {
+          "id": "q-br-partition-vs-clustering",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-wide-column-model"
+          ],
+          "prompt_md": "Which key sorts the rows inside one partition?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The clustering key",
+              "correct": true,
+              "why_md": "Right. It orders rows within the partition."
+            },
+            {
+              "id": "b",
+              "md": "The partition key",
+              "correct": false,
+              "why_md": "The partition key decides which partition a row is in; it does not order rows inside it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-why-duplicate-data",
+      "beat": "b-lesson",
+      "question": "Why write the same message to two tables?",
+      "match": [
+        "two tables",
+        "duplicate data",
+        "copy the data",
+        "why write twice"
+      ],
+      "answer_md": "Each table answers one query shape cheaply. A query by user needs rows grouped by user, and that is a second layout of the same data. Writes are cheap in these stores, so the copy is affordable.",
+      "deeper_md": "This is denormalization. The app, or a batch, must keep both copies updated.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Join or copy",
+        "md": "A relational database joins at read time. A wide-column store has no joins, so you copy at write time and each read becomes a simple lookup by key.",
+        "verify": {
+          "id": "q-br-why-duplicate",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-wide-column-fit"
+          ],
+          "prompt_md": "Why might a wide-column design write each message to two tables?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Each table is keyed for one query shape",
+              "correct": true,
+              "why_md": "Right. Reads by different keys need different layouts."
+            },
+            {
+              "id": "b",
+              "md": "The store requires two copies of every row",
+              "correct": false,
+              "why_md": "The store does not require it; the second table exists to serve another query."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-nosql-no-transactions-here",
+      "beat": "b-lesson",
+      "question": "Can I query any column in Cassandra?",
+      "match": [
+        "any column",
+        "filter by column",
+        "secondary index",
+        "where clause"
+      ],
+      "answer_md": "You can ask for it, but unless the column is in the key, the query is slow or refused because the store must look in many partitions. Plan queries first, then choose keys.",
+      "deeper_md": "Secondary indexes exist, but they have costs and suit few cases. Prefer a table keyed for the query.",
+      "bridge": {
+        "kind": "zoom-in",
+        "title": "What a non-key query costs",
+        "md": "Asking for messages containing a word means checking every partition on every server. Asking by conversation_id goes straight to one partition.",
+        "verify": {
+          "id": "q-br-non-key-query",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-wide-column-model"
+          ],
+          "prompt_md": "Which query is cheap in the messages table keyed by conversation_id and sent_at?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The newest 50 messages of one conversation",
+              "correct": true,
+              "why_md": "Right. It reads one partition in order."
+            },
+            {
+              "id": "b",
+              "md": "All messages containing the word \"refund\"",
+              "correct": false,
+              "why_md": "That column is not in the key, so every partition would be searched."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-wide-column-partition-size",
+      "kind": "math",
+      "title": "Sizing a partition",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-wide-column-store",
   "version": 1,
@@ -59,5 +486,330 @@
       "entry": "examples-7/wide-column"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-wide-column-store/exit-1",
+    "sd-wide-column-store/exit-2",
+    "sd-wide-column-store/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-wide-column-store"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Wide-column stores",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Wide-column stores",
+          "kcs": [
+            "kc-wide-column-model",
+            "kc-wide-column-fit"
+          ],
+          "est_minutes": 17,
+          "blocks": [
+            {
+              "id": "blk-sd-wide-column-store-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A chat app writes about 1 million messages per second across many servers. The screen needs the last 50 messages of one conversation, in order, within a few milliseconds."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-chat-layout",
+                "form": "pick",
+                "prompt_md": "Where should one conversation's messages live?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Spread across all servers, one message at a time",
+                      "why_md": "Reading 50 messages would mean asking many servers, then sorting what comes back."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Together in one place, kept sorted by time",
+                      "why_md": "Right. One place, already in order, makes the last 50 a single short read.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Grouped by second, so each second's messages share a server",
+                      "why_md": "A conversation's last 50 messages would then sit in many different groups."
+                    }
+                  ]
+                },
+                "explain_md": "Keeping a conversation's messages together, in time order, turns \"last 50\" into one read at the end of one sorted list. That is the idea behind a wide-column store."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "A **wide-column store** such as Cassandra groups rows into partitions by a **partition key**, then sorts each partition's rows by a **clustering key**. Reading a range inside one partition is therefore fast."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-one-chat-one-partition-01",
+              "block": {
+                "type": "prose",
+                "title": "One chat becomes one partition",
+                "md": "The messages table is keyed by `conversation_id` and `sent_at`. The **partition key**, `conversation_id`, decides where a row lives: rows with the same value form one partition and are stored together. The second part, `sent_at`, orders the rows inside it."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-one-chat-one-partition-02",
+              "block": {
+                "type": "code",
+                "lang": "sql",
+                "caption_md": "Cassandra's query language, CQL, looks like SQL. The key decides where rows live and how they are sorted.",
+                "code": "CREATE TABLE messages (\n  conversation_id text,\n  sent_at timestamp,\n  sender text,\n  body text,\n  PRIMARY KEY ((conversation_id), sent_at)\n) WITH CLUSTERING ORDER BY (sent_at DESC);\n\nSELECT * FROM messages\nWHERE conversation_id = 'c42' LIMIT 50;"
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-clustering-key-sorts-partition-01",
+              "block": {
+                "type": "prose",
+                "title": "A clustering key keeps the partition sorted",
+                "md": "The **clustering key** sorts rows inside one partition. So the last 50 messages are the first 50 rows of one sorted list.\n\n1. The app sends the query with `conversation_id`.\n2. The partition key picks the servers holding that partition.\n3. A server reads 50 rows from the sorted partition."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-clustering-key-sorts-partition-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-last-50-read",
+                "kind": "flow",
+                "title": "Reading the last 50 messages",
+                "alt": "A query for chat c42 goes to the partition key, which picks the servers holding that chat. One server reads 50 rows from its sorted partition and returns them, newest first.",
+                "spec": {
+                  "direction": "LR",
+                  "nodes": [
+                    {
+                      "id": "q",
+                      "label": "Query chat c42",
+                      "shape": "pill",
+                      "step": 1
+                    },
+                    {
+                      "id": "k",
+                      "label": "Partition key picks server",
+                      "step": 2
+                    },
+                    {
+                      "id": "r",
+                      "label": "Read sorted rows",
+                      "step": 3
+                    },
+                    {
+                      "id": "o",
+                      "label": "Return 50 rows",
+                      "shape": "pill",
+                      "step": 3
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "q",
+                      "to": "k",
+                      "step": 1
+                    },
+                    {
+                      "from": "k",
+                      "to": "r",
+                      "step": 2
+                    },
+                    {
+                      "from": "r",
+                      "to": "o",
+                      "step": 3
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-pick-the-feed-keys-01",
+              "block": {
+                "type": "prose",
+                "title": "Pick the keys for a feed",
+                "md": "Apply the same idea to a new query."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-pick-the-feed-keys-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-pick-feed-keys",
+                "form": "pick",
+                "prompt_md": "A feed must show one user's 20 newest events. Which keys fit?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Partition key user_id, clustering key event time, newest first",
+                      "why_md": "Right. One user's events share a partition, sorted, so the newest 20 sit together.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Partition key event time, clustering key user_id",
+                      "why_md": "Each moment would become its own partition, so one user's events would scatter.",
+                      "misconception": "mc-partition-key-sorts"
+                    },
+                    {
+                      "id": "c",
+                      "md": "Partition key event type, clustering key user_id",
+                      "why_md": "One event type would hold millions of users' rows, and one user's events would still be spread out."
+                    }
+                  ]
+                },
+                "explain_md": "The partition key must be the thing you ask by (the user). The clustering key is the thing you want in order (time)."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-one-table-per-query-01",
+              "block": {
+                "type": "prose",
+                "title": "Each query shape gets its own table",
+                "md": "Only the key is cheap to query by. \"All messages by user u7, across chats\" is a different question: that user's messages sit in many partitions. So keep a second table keyed by user and write each message to both.\n\nWide-column stores suit very high write volumes with known query shapes, so writing twice is affordable."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-one-table-per-query-02",
+              "block": {
+                "type": "compare",
+                "title": "One table per query shape",
+                "columns": [
+                  "Table",
+                  "Partition key",
+                  "Clustering key",
+                  "Answers"
+                ],
+                "rows": [
+                  [
+                    "messages_by_chat",
+                    "conversation_id",
+                    "sent_at",
+                    "last 50 in one chat"
+                  ],
+                  [
+                    "messages_by_user",
+                    "user_id",
+                    "sent_at",
+                    "a user's latest, across chats"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-sort-the-workloads-01",
+              "block": {
+                "type": "prose",
+                "title": "Sort the workloads",
+                "md": "Decide which workloads match the model."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-sort-the-workloads-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-fit",
+                "form": "sort",
+                "prompt_md": "Sort each workload by fit for a wide-column store.",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "good",
+                      "label": "Good fit"
+                    },
+                    {
+                      "id": "poor",
+                      "label": "Poor fit"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "Last 50 messages in a chat",
+                      "bucket": "good",
+                      "why_md": "The query shape is known and matches the key: chat, then time."
+                    },
+                    {
+                      "id": "b",
+                      "md": "A device's readings for the last hour",
+                      "bucket": "good",
+                      "why_md": "Partition by device, sort by time, and the hour is one range read."
+                    },
+                    {
+                      "id": "c",
+                      "md": "A user's activity feed, newest first",
+                      "bucket": "good",
+                      "why_md": "One partition per user, sorted by time, with heavy writes."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Find messages containing a word, in any chat",
+                      "bucket": "poor",
+                      "why_md": "The word is not in the key, so the search would touch every partition."
+                    },
+                    {
+                      "id": "e",
+                      "md": "Join each order to its customer profile",
+                      "bucket": "poor",
+                      "why_md": "These stores do not join; you would copy the data into one table."
+                    },
+                    {
+                      "id": "f",
+                      "md": "Move money between two accounts atomically",
+                      "bucket": "poor",
+                      "why_md": "This needs a multi-record transaction, which these stores do not generally give."
+                    }
+                  ]
+                },
+                "explain_md": "Good fits have a known query shape that matches the key and heavy writes. Ad hoc search, joins and multi-record transactions are what the model gives up."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Which key puts a chat's messages together, and which key puts them in time order?",
+                "points": [
+                  "The partition key decides which servers hold a row; rows sharing it stay together.",
+                  "The clustering key sorts rows inside a partition, so a range read there is fast.",
+                  "Give each query shape its own table; copy the data when a new question needs a new key."
+                ],
+                "pitfall": "Do not plan queries on columns outside the key. They are slow or refused, so each query shape needs its own table."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "When one partition grows without end",
+                "md": "A group chat keeps 1,000 messages a day for 5 years, about 200 bytes each. That is 1,000 × 365 × 5 = 1,825,000 messages, and 1,825,000 × 200 bytes is about 365 MB in one partition. That is a rough figure, but it is large for one partition. A common fix is to add a time bucket to the partition key, such as the month, so each partition stays bounded. The query then reads one bucket, or a few in turn, instead of one huge partition."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The interview angle",
+                "md": "For 1 million writes per second, one SQL leader takes every write, so it becomes the limit. A wide-column store spreads writes across servers by partition key. Say what you give up: joins, ad hoc queries on non-key columns and multi-record transactions. Then state the query shapes first and design the keys from them. Bigtable and HBase sort rows by a single row key; the idea of keeping related rows together and sorted is the same."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
