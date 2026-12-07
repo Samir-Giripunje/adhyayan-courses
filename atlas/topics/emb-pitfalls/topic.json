@@ -1,11 +1,11 @@
 {
   "hook": {
-    "md": "A multi-tenant app asks its pgvector HNSW index for the 10 nearest documents, then keeps only tenant 42's, about 10% of all rows. With the default `ef_search = 40`, the index looks at about 40 candidates per query.",
+    "md": "A multi-tenant app runs `WHERE tenant_id = 42 ORDER BY embedding <=> $1 LIMIT 10` on a pgvector HNSW index, without iterative scans. The index keeps a candidate list `ef_search = 40` wide; the WHERE clause checks only those candidates. Say about 10% of them belong to tenant 42.",
     "guess": {
       "type": "turn",
       "id": "tn-guess-survivors",
       "form": "number",
-      "prompt_md": "About how many results reach tenant 42?",
+      "prompt_md": "On average, about how many rows come back?",
       "spec": {
         "min": 0,
         "max": 10,
@@ -13,45 +13,45 @@
         "start": 10,
         "answer": 4
       },
-      "explain_md": "The filter runs on the 40 candidates the index found, not on the whole table: 40 × 10% = 4 survive, against the 10 asked for."
+      "explain_md": "The WHERE clause checks only the 40 candidates in the index's list, not the whole table: 40 × 10% ≈ 4 on average, against the 10 asked for. Some queries get more, some fewer."
     }
   },
-  "answer": "Five failures appear only in production: **filter starvation**, where filtering after an ANN search leaves too few results; model upgrades that demand re-embedding everything; thresholds borrowed from another model; stale vectors after edits; and hub documents matching everything.",
+  "answer": "**Filter starvation** is one of five search failures that raise no error: a filter applied to an approximate search's candidates leaves too few results. The others are mixed models, borrowed thresholds, **stale vectors** and hub documents.",
   "flow": [
     {
       "id": "s-filter-after-search-starves",
       "kind": "example",
       "title": "A filter after the search starves it",
-      "md": "The index never saw most of tenant 42's documents: it stopped at 40 candidates near the query, and the filter came after. Small tenants get 0–4 results even when they hold relevant documents.\n\nFixes: filter-aware or iterative scans that keep searching until k survive (pgvector 0.8+ has iterative scans), a partition per tenant, or over-fetching.",
+      "md": "The index kept its 40 best candidates; the WHERE clause came after. Expect around four rows on average, though tenant 42 holds relevant documents the scan never reached.\n\nFixes: iterative index scans (pgvector 0.8.0+), which keep scanning until enough rows pass or a limit such as `hnsw.max_scan_tuples` is hit; a partition per tenant; or exact search for small tenants.",
       "block": {
         "type": "diagram",
         "id": "dg-filter-starvation",
         "kind": "flow",
-        "title": "Filtering after ANN search starves the results",
-        "alt": "A query asks for 10 results. The ANN search with ef_search 40 returns 40 candidates. A filter for tenant 42 keeps the 10% that match, so about 4 results come back instead of 10.",
-        "caption_md": "The numbers are pgvector's example: default `ef_search = 40`, a filter matching 10% of rows.",
+        "title": "The WHERE clause sees only the candidate list",
+        "alt": "A SQL query asks for 10 rows of tenant 42. The HNSW scan keeps a candidate list of 40. The WHERE clause passes about 10% of them, so about 4 rows come back on average instead of 10.",
+        "caption_md": "pgvector's own example: the default `ef_search = 40` and a condition matching 10% of rows give about 4 rows on average.",
         "spec": {
           "nodes": [
             {
               "id": "q",
-              "label": "Query",
-              "sub": "wants k = 10",
+              "label": "SQL query",
+              "sub": "tenant 42, LIMIT 10",
               "shape": "pill"
             },
             {
               "id": "ann",
-              "label": "ANN search",
-              "sub": "ef_search = 40"
+              "label": "HNSW scan",
+              "sub": "candidate list: 40"
             },
             {
               "id": "f",
-              "label": "Filter: tenant 42",
-              "sub": "keeps 10%"
+              "label": "WHERE tenant_id = 42",
+              "sub": "~10% of candidates pass"
             },
             {
               "id": "r",
-              "label": "About 4 results",
-              "sub": "not 10",
+              "label": "About 4 rows",
+              "sub": "on average, not 10",
               "shape": "pill"
             }
           ],
@@ -59,19 +59,19 @@
             {
               "from": "q",
               "to": "ann",
-              "label": "search"
+              "label": "scan"
             },
             {
               "from": "ann",
               "to": "f",
               "label": "40 candidates",
-              "detail": "The index only looks this far."
+              "detail": "The list is ef_search wide; the scan stops there."
             },
             {
               "from": "f",
               "to": "r",
               "label": "~4 survive",
-              "detail": "40 × 10% = 4: the filter ran after the search."
+              "detail": "40 × 10% ≈ 4: the filter ran on the candidates, not the table."
             }
           ]
         }
@@ -81,13 +81,13 @@
       "id": "s-cosine-threshold-belongs-one-model",
       "kind": "example",
       "title": "A cosine threshold belongs to one model",
-      "md": "Duplicate detection used \"cosine > 0.85 = duplicate\" with model A. After a switch to model B, it flags almost every pair. Model B is fine: its scores sit in a higher, narrower band, so 0.85 no longer separates duplicates from unrelated text. Recalibrate on labelled pairs."
+      "md": "Duplicate detection used \"cosine > 0.85 = duplicate\" with model A. After a switch to model B, it flags almost every pair: B's scores sit in a higher, narrower band. That shift alone says nothing about which model is better. A threshold belongs to one model, one kind of data and one goal: recalibrate it on labelled pairs."
     },
     {
       "id": "s-vectors-go-stale-when-text-model",
       "kind": "explain",
       "title": "Vectors go stale when text or model changes",
-      "md": "A stored vector depends on the text and the model. Switch models and every document needs **re-embedding**: running it through the new model, ideally into a new index built alongside, evaluated, then swapped in. Edit a document and re-embed that one; delete one and remove its vector.\n\nThe table sets all five pitfalls side by side.",
+      "md": "A stored vector depends on the text and the model. Switch models and every chunk needs **re-embedding**, ideally into a new index built alongside, evaluated, then swapped in. Edit a document and re-embed its changed chunks; delete one and remove its chunks. Store the model's name and version with each vector.",
       "block": {
         "type": "compare",
         "title": "Five pitfalls by their symptoms",
@@ -99,37 +99,43 @@
         "rows": [
           [
             "Filter after ANN",
-            "Small tenants get 0–4 results",
-            "Filter-aware scans, partitions"
+            "Small tenants get far fewer than 10 rows",
+            "Iterative scans, partitions, exact search"
           ],
           [
             "Model upgrade",
-            "Scores turn meaningless",
+            "Queries return unrelated pages",
             "Re-embed all, then switch"
           ],
           [
             "Borrowed threshold",
             "Everything matches, or nothing",
-            "Calibrate per model"
+            "Recalibrate on labelled pairs"
           ],
           [
             "Stale vectors",
-            "Old text or deleted documents come back",
-            "Re-embed changed text, handle deletes"
+            "Old wording or deleted pages come back",
+            "Re-embed changed chunks, remove deleted ones"
           ],
           [
             "Hubness",
-            "One document shows up everywhere",
-            "Inspect that document"
+            "One document tops many unrelated queries",
+            "Check with exact search, then inspect it"
           ]
         ]
       }
     },
     {
+      "id": "s-some-documents-match-everything",
+      "kind": "example",
+      "title": "One document turns up everywhere",
+      "md": "In high dimensions, a few points land among the nearest neighbours of many unrelated queries: **hubness** (Radovanović et al., 2010). A near-empty or boilerplate page can become such a hub, topping queries with nothing in common. Confirm it with exact search, then inspect it: strip the boilerplate, or drop or down-weight the page."
+    },
+    {
       "id": "s-name-pitfall-symptom",
       "kind": "try",
       "title": "Name the pitfall from its symptom",
-      "md": "Each report came from a live search system.",
+      "md": "Each report comes with one piece of evidence.",
       "turn": {
         "type": "turn",
         "id": "tn-sort-pitfalls",
@@ -153,63 +159,54 @@
           "items": [
             {
               "id": "a",
-              "md": "A small customer gets 1 result; a big one gets 10",
+              "md": "Small customer gets 1 result; exact search with the filter finds 10",
               "bucket": "filter",
-              "why_md": "The filter ran after the search."
+              "why_md": "The rows exist, so the index's candidate list ran out before the filter found enough."
             },
             {
               "id": "b",
-              "md": "After an upgrade, new queries return unrelated pages",
+              "md": "After an upgrade, unrelated pages; stored vectors tagged with the old model",
               "bucket": "model",
-              "why_md": "Old vectors, new query model."
+              "why_md": "Old document vectors, new query model: two spaces compared as if they were one."
             },
             {
               "id": "c",
-              "md": "\"Related articles\" lists every article",
+              "md": "\"Related articles\" lists everything; all scores exceed the old model's cut-off",
               "bucket": "threshold",
-              "why_md": "The cut-off sits below the new model's usual scores."
+              "why_md": "The new model scores everything higher, so the old cut-off no longer separates related from unrelated."
             },
             {
               "id": "d",
-              "md": "A rewritten policy page still matches its old wording",
+              "md": "Rewritten page matches its old wording; its vector predates the edit",
               "bucket": "model",
-              "why_md": "Its text changed; its vector did not."
+              "why_md": "Its text changed but its vector did not: re-embed the changed chunks."
             },
             {
               "id": "e",
-              "md": "Filtering by language leaves French users 2 results",
+              "md": "French users get 2 results; exact search with the filter finds 10",
               "bucket": "filter",
-              "why_md": "A selective filter ran after the search."
+              "why_md": "A selective filter ran on a short candidate list: the documents exist, the scan never reached them."
             },
             {
               "id": "f",
-              "md": "\"Match if cosine > 0.8\" never fires with the new model",
+              "md": "\"Match if cosine > 0.8\" never fires; known duplicates now score 0.7",
               "bucket": "threshold",
-              "why_md": "The old cut-off sits above the new model's scores."
+              "why_md": "The new model scores pairs lower, so the old cut-off sits above even true duplicates."
             }
           ]
         },
-        "explain_md": "Few results for a subset: the filter. Wrong or outdated matches: the vectors. All-or-nothing matching: the threshold."
+        "explain_md": "Exact search finds the rows but the index does not: the filter. Vectors from another model or older text: stale. Scores shifted past a fixed cut-off: the threshold."
       }
     }
   ],
-  "recap": {
-    "ask": "Small tenants get almost no results, while big tenants are fine. Which pitfall, and what fixes it?",
-    "points": [
-      "Filtering after an ANN search keeps only the matching candidates: about ef_search × filter share.",
-      "A model change means re-embedding everything; an edited document means re-embedding that document.",
-      "Similarity thresholds belong to one model: recalibrate them on labelled pairs after any switch."
-    ],
-    "pitfall": "Copying a cosine threshold such as 0.8 from another model or a blog post: in your model it may match everything or nothing."
-  },
   "deeper": [
     {
       "title": "Why scores crowd into a narrow band",
-      "md": "With many embedding models, even unrelated texts score well above 0, and the meaningful range is a narrow band. Part of the reason is that embeddings occupy a narrow cone of the space rather than spreading in all directions. Ethayarajh (2019) measured this **anisotropy** in contextual models. So calibrate a threshold per model, on pairs you have labelled as matching or not."
+      "md": "With many embedding models, even unrelated texts score well above 0, and the meaningful range is a narrow band. One proposed reason is that embeddings occupy a narrow cone of the space rather than spreading in all directions: Ethayarajh (2019) measured this **anisotropy** in contextual token representations. So calibrate a threshold per model, on pairs you have labelled as matching or not."
     },
     {
-      "title": "Hubness, and handling deletes",
-      "md": "In high dimensions some points become nearest neighbours of a disproportionate number of queries (Radovanović et al., 2010). If one document shows up everywhere, inspect it before blaming users.\n\nStale vectors also include deleted documents. Some indexes cannot remove a vector in place: they mark it as deleted (a tombstone) and need periodic rebuilds to reclaim the space."
+      "title": "Handling deletes",
+      "md": "Stale vectors also include deleted documents. Indexes differ here: some remove a vector in place, some mark it deleted (a tombstone) and reclaim space at compaction or rebuild, and a few cannot delete at all. Check your index's documentation before relying on deletes."
     }
   ],
   "visual_fit": {
@@ -219,7 +216,7 @@
   "glossary": [
     {
       "term": "filter starvation",
-      "md": "Too few results after a filter applied to an ANN search's candidates: about ef_search × the filter's share of rows survive, not k."
+      "md": "Too few results when a filter runs on an approximate search's candidate list: about ef_search × the share of candidates that pass survive, not k."
     },
     {
       "term": "re-embedding",
@@ -228,6 +225,10 @@
     {
       "term": "hubness",
       "md": "In high dimensions, a few points become nearest neighbours of a disproportionate number of queries."
+    },
+    {
+      "term": "stale vectors",
+      "md": "Stored vectors that no longer match their text or the current model, after an edit, a delete or a model switch."
     }
   ],
   "misconceptions": [
@@ -350,9 +351,18 @@
       "status": "stub"
     }
   ],
+  "recap": {
+    "ask": "Small tenants get almost no results, while big tenants are fine. Which pitfall, and what fixes it?",
+    "points": [
+      "A filter after an approximate search checks only the candidate list: about ef_search × the passing share survive.",
+      "A model change means re-embedding everything; an edit means re-embedding that document's changed chunks.",
+      "Similarity thresholds belong to one model: recalibrate them on labelled pairs after any switch."
+    ],
+    "pitfall": "Copying a cosine threshold such as 0.8 from another model or a blog post: in your model it may match everything or nothing."
+  },
   "schema": "adhy.topic/2",
   "id": "emb-pitfalls",
-  "version": 2,
+  "version": 3,
   "title": "Production pitfalls",
   "size": "standard",
   "est_min": 28,
@@ -435,7 +445,7 @@
               "id": "blk-emb-pitfalls-hook-01",
               "block": {
                 "type": "prose",
-                "md": "A multi-tenant app asks its pgvector HNSW index for the 10 nearest documents, then keeps only tenant 42's, about 10% of all rows. With the default `ef_search = 40`, the index looks at about 40 candidates per query."
+                "md": "A multi-tenant app runs `WHERE tenant_id = 42 ORDER BY embedding <=> $1 LIMIT 10` on a pgvector HNSW index, without iterative scans. The index keeps a candidate list `ef_search = 40` wide; the WHERE clause checks only those candidates. Say about 10% of them belong to tenant 42."
               }
             },
             {
@@ -444,7 +454,7 @@
                 "type": "turn",
                 "id": "tn-guess-survivors",
                 "form": "number",
-                "prompt_md": "About how many results reach tenant 42?",
+                "prompt_md": "On average, about how many rows come back?",
                 "spec": {
                   "min": 0,
                   "max": 10,
@@ -452,14 +462,14 @@
                   "start": 10,
                   "answer": 4
                 },
-                "explain_md": "The filter runs on the 40 candidates the index found, not on the whole table: 40 × 10% = 4 survive, against the 10 asked for."
+                "explain_md": "The WHERE clause checks only the 40 candidates in the index's list, not the whole table: 40 × 10% ≈ 4 on average, against the 10 asked for. Some queries get more, some fewer."
               }
             },
             {
               "id": "blk-emb-pitfalls-hook-03",
               "block": {
                 "type": "prose",
-                "md": "Five failures appear only in production: **filter starvation**, where filtering after an ANN search leaves too few results; model upgrades that demand re-embedding everything; thresholds borrowed from another model; stale vectors after edits; and hub documents matching everything."
+                "md": "**Filter starvation** is one of five search failures that raise no error: a filter applied to an approximate search's candidates leaves too few results. The others are mixed models, borrowed thresholds, **stale vectors** and hub documents."
               }
             },
             {
@@ -467,7 +477,7 @@
               "block": {
                 "type": "prose",
                 "title": "A filter after the search starves it",
-                "md": "The index never saw most of tenant 42's documents: it stopped at 40 candidates near the query, and the filter came after. Small tenants get 0–4 results even when they hold relevant documents.\n\nFixes: filter-aware or iterative scans that keep searching until k survive (pgvector 0.8+ has iterative scans), a partition per tenant, or over-fetching."
+                "md": "The index kept its 40 best candidates; the WHERE clause came after. Expect around four rows on average, though tenant 42 holds relevant documents the scan never reached.\n\nFixes: iterative index scans (pgvector 0.8.0+), which keep scanning until enough rows pass or a limit such as `hnsw.max_scan_tuples` is hit; a partition per tenant; or exact search for small tenants."
               }
             },
             {
@@ -476,31 +486,31 @@
                 "type": "diagram",
                 "id": "dg-filter-starvation",
                 "kind": "flow",
-                "title": "Filtering after ANN search starves the results",
-                "alt": "A query asks for 10 results. The ANN search with ef_search 40 returns 40 candidates. A filter for tenant 42 keeps the 10% that match, so about 4 results come back instead of 10.",
-                "caption_md": "The numbers are pgvector's example: default `ef_search = 40`, a filter matching 10% of rows.",
+                "title": "The WHERE clause sees only the candidate list",
+                "alt": "A SQL query asks for 10 rows of tenant 42. The HNSW scan keeps a candidate list of 40. The WHERE clause passes about 10% of them, so about 4 rows come back on average instead of 10.",
+                "caption_md": "pgvector's own example: the default `ef_search = 40` and a condition matching 10% of rows give about 4 rows on average.",
                 "spec": {
                   "nodes": [
                     {
                       "id": "q",
-                      "label": "Query",
-                      "sub": "wants k = 10",
+                      "label": "SQL query",
+                      "sub": "tenant 42, LIMIT 10",
                       "shape": "pill"
                     },
                     {
                       "id": "ann",
-                      "label": "ANN search",
-                      "sub": "ef_search = 40"
+                      "label": "HNSW scan",
+                      "sub": "candidate list: 40"
                     },
                     {
                       "id": "f",
-                      "label": "Filter: tenant 42",
-                      "sub": "keeps 10%"
+                      "label": "WHERE tenant_id = 42",
+                      "sub": "~10% of candidates pass"
                     },
                     {
                       "id": "r",
-                      "label": "About 4 results",
-                      "sub": "not 10",
+                      "label": "About 4 rows",
+                      "sub": "on average, not 10",
                       "shape": "pill"
                     }
                   ],
@@ -508,19 +518,19 @@
                     {
                       "from": "q",
                       "to": "ann",
-                      "label": "search"
+                      "label": "scan"
                     },
                     {
                       "from": "ann",
                       "to": "f",
                       "label": "40 candidates",
-                      "detail": "The index only looks this far."
+                      "detail": "The list is ef_search wide; the scan stops there."
                     },
                     {
                       "from": "f",
                       "to": "r",
                       "label": "~4 survive",
-                      "detail": "40 × 10% = 4: the filter ran after the search."
+                      "detail": "40 × 10% ≈ 4: the filter ran on the candidates, not the table."
                     }
                   ]
                 }
@@ -531,7 +541,7 @@
               "block": {
                 "type": "prose",
                 "title": "A cosine threshold belongs to one model",
-                "md": "Duplicate detection used \"cosine > 0.85 = duplicate\" with model A. After a switch to model B, it flags almost every pair. Model B is fine: its scores sit in a higher, narrower band, so 0.85 no longer separates duplicates from unrelated text. Recalibrate on labelled pairs."
+                "md": "Duplicate detection used \"cosine > 0.85 = duplicate\" with model A. After a switch to model B, it flags almost every pair: B's scores sit in a higher, narrower band. That shift alone says nothing about which model is better. A threshold belongs to one model, one kind of data and one goal: recalibrate it on labelled pairs."
               }
             },
             {
@@ -539,7 +549,7 @@
               "block": {
                 "type": "prose",
                 "title": "Vectors go stale when text or model changes",
-                "md": "A stored vector depends on the text and the model. Switch models and every document needs **re-embedding**: running it through the new model, ideally into a new index built alongside, evaluated, then swapped in. Edit a document and re-embed that one; delete one and remove its vector.\n\nThe table sets all five pitfalls side by side."
+                "md": "A stored vector depends on the text and the model. Switch models and every chunk needs **re-embedding**, ideally into a new index built alongside, evaluated, then swapped in. Edit a document and re-embed its changed chunks; delete one and remove its chunks. Store the model's name and version with each vector."
               }
             },
             {
@@ -555,30 +565,38 @@
                 "rows": [
                   [
                     "Filter after ANN",
-                    "Small tenants get 0–4 results",
-                    "Filter-aware scans, partitions"
+                    "Small tenants get far fewer than 10 rows",
+                    "Iterative scans, partitions, exact search"
                   ],
                   [
                     "Model upgrade",
-                    "Scores turn meaningless",
+                    "Queries return unrelated pages",
                     "Re-embed all, then switch"
                   ],
                   [
                     "Borrowed threshold",
                     "Everything matches, or nothing",
-                    "Calibrate per model"
+                    "Recalibrate on labelled pairs"
                   ],
                   [
                     "Stale vectors",
-                    "Old text or deleted documents come back",
-                    "Re-embed changed text, handle deletes"
+                    "Old wording or deleted pages come back",
+                    "Re-embed changed chunks, remove deleted ones"
                   ],
                   [
                     "Hubness",
-                    "One document shows up everywhere",
-                    "Inspect that document"
+                    "One document tops many unrelated queries",
+                    "Check with exact search, then inspect it"
                   ]
                 ]
+              }
+            },
+            {
+              "id": "blk-emb-pitfalls-some-documents-match-everything-01",
+              "block": {
+                "type": "prose",
+                "title": "One document turns up everywhere",
+                "md": "In high dimensions, a few points land among the nearest neighbours of many unrelated queries: **hubness** (Radovanović et al., 2010). A near-empty or boilerplate page can become such a hub, topping queries with nothing in common. Confirm it with exact search, then inspect it: strip the boilerplate, or drop or down-weight the page."
               }
             },
             {
@@ -586,7 +604,7 @@
               "block": {
                 "type": "prose",
                 "title": "Name the pitfall from its symptom",
-                "md": "Each report came from a live search system."
+                "md": "Each report comes with one piece of evidence."
               }
             },
             {
@@ -614,43 +632,43 @@
                   "items": [
                     {
                       "id": "a",
-                      "md": "A small customer gets 1 result; a big one gets 10",
+                      "md": "Small customer gets 1 result; exact search with the filter finds 10",
                       "bucket": "filter",
-                      "why_md": "The filter ran after the search."
+                      "why_md": "The rows exist, so the index's candidate list ran out before the filter found enough."
                     },
                     {
                       "id": "b",
-                      "md": "After an upgrade, new queries return unrelated pages",
+                      "md": "After an upgrade, unrelated pages; stored vectors tagged with the old model",
                       "bucket": "model",
-                      "why_md": "Old vectors, new query model."
+                      "why_md": "Old document vectors, new query model: two spaces compared as if they were one."
                     },
                     {
                       "id": "c",
-                      "md": "\"Related articles\" lists every article",
+                      "md": "\"Related articles\" lists everything; all scores exceed the old model's cut-off",
                       "bucket": "threshold",
-                      "why_md": "The cut-off sits below the new model's usual scores."
+                      "why_md": "The new model scores everything higher, so the old cut-off no longer separates related from unrelated."
                     },
                     {
                       "id": "d",
-                      "md": "A rewritten policy page still matches its old wording",
+                      "md": "Rewritten page matches its old wording; its vector predates the edit",
                       "bucket": "model",
-                      "why_md": "Its text changed; its vector did not."
+                      "why_md": "Its text changed but its vector did not: re-embed the changed chunks."
                     },
                     {
                       "id": "e",
-                      "md": "Filtering by language leaves French users 2 results",
+                      "md": "French users get 2 results; exact search with the filter finds 10",
                       "bucket": "filter",
-                      "why_md": "A selective filter ran after the search."
+                      "why_md": "A selective filter ran on a short candidate list: the documents exist, the scan never reached them."
                     },
                     {
                       "id": "f",
-                      "md": "\"Match if cosine > 0.8\" never fires with the new model",
+                      "md": "\"Match if cosine > 0.8\" never fires; known duplicates now score 0.7",
                       "bucket": "threshold",
-                      "why_md": "The old cut-off sits above the new model's scores."
+                      "why_md": "The new model scores pairs lower, so the old cut-off sits above even true duplicates."
                     }
                   ]
                 },
-                "explain_md": "Few results for a subset: the filter. Wrong or outdated matches: the vectors. All-or-nothing matching: the threshold."
+                "explain_md": "Exact search finds the rows but the index does not: the filter. Vectors from another model or older text: stale. Scores shifted past a fixed cut-off: the threshold."
               }
             },
             {
@@ -659,8 +677,8 @@
                 "type": "remember",
                 "ask": "Small tenants get almost no results, while big tenants are fine. Which pitfall, and what fixes it?",
                 "points": [
-                  "Filtering after an ANN search keeps only the matching candidates: about ef_search × filter share.",
-                  "A model change means re-embedding everything; an edited document means re-embedding that document.",
+                  "A filter after an approximate search checks only the candidate list: about ef_search × the passing share survive.",
+                  "A model change means re-embedding everything; an edit means re-embedding that document's changed chunks.",
                   "Similarity thresholds belong to one model: recalibrate them on labelled pairs after any switch."
                 ],
                 "pitfall": "Copying a cosine threshold such as 0.8 from another model or a blog post: in your model it may match everything or nothing."
@@ -672,7 +690,7 @@
                 "type": "callout",
                 "kind": "tip",
                 "title": "Why scores crowd into a narrow band",
-                "md": "With many embedding models, even unrelated texts score well above 0, and the meaningful range is a narrow band. Part of the reason is that embeddings occupy a narrow cone of the space rather than spreading in all directions. Ethayarajh (2019) measured this **anisotropy** in contextual models. So calibrate a threshold per model, on pairs you have labelled as matching or not."
+                "md": "With many embedding models, even unrelated texts score well above 0, and the meaningful range is a narrow band. One proposed reason is that embeddings occupy a narrow cone of the space rather than spreading in all directions: Ethayarajh (2019) measured this **anisotropy** in contextual token representations. So calibrate a threshold per model, on pairs you have labelled as matching or not."
               }
             },
             {
@@ -680,8 +698,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Hubness, and handling deletes",
-                "md": "In high dimensions some points become nearest neighbours of a disproportionate number of queries (Radovanović et al., 2010). If one document shows up everywhere, inspect it before blaming users.\n\nStale vectors also include deleted documents. Some indexes cannot remove a vector in place: they mark it as deleted (a tombstone) and need periodic rebuilds to reclaim the space."
+                "title": "Handling deletes",
+                "md": "Stale vectors also include deleted documents. Indexes differ here: some remove a vector in place, some mark it deleted (a tombstone) and reclaim space at compaction or rebuild, and a few cannot delete at all. Check your index's documentation before relying on deletes."
               }
             }
           ]
