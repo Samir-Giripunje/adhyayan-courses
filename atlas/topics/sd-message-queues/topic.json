@@ -1,4 +1,404 @@
 {
+  "hook": {
+    "md": "A shop's checkout gets 300 orders per second during a one-minute sale. Its 5 workers pack and email orders at 40 per second each, 200 in total. Outside a sale, orders arrive at 50 per second. Where should the extra 100 orders per second wait?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-wait",
+      "form": "pick",
+      "prompt_md": "Where do the extra orders wait?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "In a store between checkout and the workers",
+            "why_md": "Right idea: a store in the middle holds each order until a worker is ready.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "Nowhere: checkout drops them",
+            "why_md": "That would lose paid orders. The shop wants every order kept."
+          },
+          {
+            "id": "c",
+            "md": "The workers speed up to 300 per second",
+            "why_md": "That would mean workers go beyond their limit of 40 each. They cannot."
+          }
+        ]
+      },
+      "explain_md": "Workers handle 200 per second and 300 arrive, so 100 per second are extra. A store in the middle holds them until the workers catch up."
+    }
+  },
+  "answer": "A **message queue** is a store that keeps each message from a **producer** until a **consumer** takes it and acknowledges it. Producer and consumer do not have to be running at the same time.",
+  "flow": [
+    {
+      "id": "s-queue-between-producer-consumer",
+      "kind": "example",
+      "title": "A queue holds each message until acknowledged",
+      "md": "Checkout puts one message per order on a queue and replies to the shopper at once.\n\n1. The producer sends the message. The queue stores it.\n2. The queue delivers it to a consumer.\n3. The consumer finishes the work and acknowledges. Only then does the queue delete the message.\n\nIf every worker is down, messages wait.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-queue-between",
+        "kind": "architecture",
+        "title": "A queue between checkout and workers",
+        "alt": "Checkout, the producer, sends a message to a queue. The queue delivers it to a worker, the consumer. The worker sends back an acknowledgement and the queue then removes the message.",
+        "spec": {
+          "nodes": [
+            {
+              "id": "p",
+              "type": "service",
+              "label": "Checkout",
+              "sub": "producer"
+            },
+            {
+              "id": "q",
+              "type": "queue",
+              "label": "Queue"
+            },
+            {
+              "id": "c",
+              "type": "service",
+              "label": "Worker",
+              "sub": "consumer"
+            }
+          ],
+          "edges": [
+            {
+              "from": "p",
+              "to": "q",
+              "label": "send",
+              "async": true,
+              "step": 1
+            },
+            {
+              "from": "q",
+              "to": "c",
+              "label": "deliver",
+              "step": 2
+            },
+            {
+              "from": "c",
+              "to": "q",
+              "label": "acknowledge",
+              "step": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-workers-share-the-queue",
+      "kind": "explain",
+      "title": "Competing consumers split the messages",
+      "md": "Put several workers on one queue and they become **competing consumers**. Each message goes to one of them, so they split the work instead of each getting a copy. Five workers at 40 per second drain 200 per second.",
+      "block": {
+        "type": "callout",
+        "kind": "warning",
+        "title": "A crash means redelivery",
+        "md": "A worker takes a message and crashes before acknowledging. The queue never saw an acknowledgement, so it hands the message to another worker. Processing must tolerate seeing a message twice."
+      }
+    },
+    {
+      "id": "s-count-the-copies",
+      "kind": "try",
+      "title": "Count the copies",
+      "md": "Three workers share one queue holding six messages. Nobody crashes.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-copies",
+        "form": "pick",
+        "prompt_md": "How many times is each message processed?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Once, by one worker",
+              "why_md": "Each message goes to one consumer, and no crash means no redelivery.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "Three times, once per worker",
+              "why_md": "That would mean every worker gets a copy. Competing consumers split the messages.",
+              "misconception": "mc-queue-every-consumer-copy"
+            },
+            {
+              "id": "c",
+              "md": "Not at all until all three workers are free",
+              "why_md": "That would mean workers must wait for each other. Each takes the next message when it is ready."
+            }
+          ]
+        },
+        "explain_md": "The queue gives each message to one worker. Six messages across three workers is six messages processed, each once."
+      }
+    },
+    {
+      "id": "s-backlog-grows-by-the-gap",
+      "kind": "explain",
+      "title": "The backlog grows by the rate gap",
+      "md": "When producers enqueue faster than consumers drain, the backlog grows by the difference each second: 300 − 200 = 100 messages per second. After the burst it shrinks again. This is **queue-based load leveling**: 5 workers stay at a steady 200 per second, not 8 (300 ÷ 40 = 7.5) for a one-minute peak.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-backlog-over-time",
+        "kind": "chart",
+        "title": "The backlog during and after a burst",
+        "alt": "Backlog in messages against time in seconds. It rises in a straight line to 6,000 messages at 60 seconds, then falls back to zero at 100 seconds.",
+        "spec": {
+          "type": "line",
+          "x": {
+            "label": "Time",
+            "unit": "s",
+            "min": 0,
+            "max": 100
+          },
+          "y": {
+            "label": "Backlog",
+            "unit": "messages",
+            "min": 0,
+            "max": 6500
+          },
+          "series": [
+            {
+              "label": "Backlog",
+              "points": [
+                [
+                  0,
+                  0
+                ],
+                [
+                  60,
+                  6000
+                ],
+                [
+                  100,
+                  0
+                ]
+              ]
+            }
+          ],
+          "annotations": [
+            {
+              "x": 60,
+              "y": 6000,
+              "label": "6,000 waiting"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-clear-a-second-burst",
+      "kind": "worked",
+      "title": "Clear the backlog of a second burst",
+      "md": "The same 5 workers drain 200 per second. Another sale sends 300 per second for 30 seconds, then 80 per second.",
+      "block": {
+        "type": "worked_example",
+        "title": "Backlog and drain time",
+        "problem_md": "How long after the sale ends is the backlog gone?",
+        "steps": [
+          {
+            "md": "The backlog grows by 300 − 200 = **100 per second**.",
+            "why_md": "Only the surplus over the drain rate is added."
+          },
+          {
+            "md": "After 30 seconds: 100 × 30 = **3,000 messages** waiting."
+          },
+          {
+            "md": "After the sale the net drain is 200 − 80 = **120 per second**, because 80 still arrive."
+          }
+        ],
+        "answer_md": "The backlog peaks at 3,000 messages. The drain time is left to you."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-drain-time",
+        "form": "fill",
+        "prompt_md": "Finish it.",
+        "spec": {
+          "text": "The backlog is gone {{1}} seconds after the sale ends.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "25",
+              "numeric": true,
+              "tolerance": 0
+            }
+          ]
+        },
+        "explain_md": "3,000 messages ÷ 120 per second = 25 seconds."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "Why can five workers cope with a burst of 300 orders per second when they drain only 200?",
+    "points": [
+      "A queue keeps each message until a consumer acknowledges it.",
+      "Competing consumers split messages. An unacknowledged message may be redelivered, possibly to another worker.",
+      "The backlog grows by arrivals minus drain each second, then shrinks after the burst."
+    ],
+    "pitfall": "A queue does not make work faster. It moves the waiting from the shopper to the backlog.",
+    "formula": "backlog growth per second = arrival rate − drain rate"
+  },
+  "deeper": [
+    {
+      "title": "How many workers keep the backlog flat",
+      "md": "To avoid any backlog at the peak, drain at least as fast as messages arrive. With 300 per second and 40 per second per worker, that is 300 ÷ 40 = 7.5, so 8 workers. A queue lets you pay for fewer workers when peaks are short. The price is waiting: the last order of the burst waits about 6,000 ÷ 200 = 30 seconds."
+    },
+    {
+      "title": "The interview angle",
+      "md": "When writes spike, say what you gain and what you give up. You gain protection for the workers and for the database behind them, and the producer stays fast. You give up an instant result, add one more component to run and watch, and accept that a message can be processed twice."
+    }
+  ],
+  "visual_fit": {
+    "kind": "architecture",
+    "why": "The queue's value is where it sits between producer and consumer, which a diagram shows at a glance."
+  },
+  "glossary": [
+    {
+      "term": "message queue",
+      "md": "A store that keeps messages from producers until consumers take and acknowledge them."
+    },
+    {
+      "term": "producer",
+      "md": "The part of a system that creates messages and puts them on a queue."
+    },
+    {
+      "term": "consumer",
+      "md": "The part of a system that takes messages from a queue, does the work and acknowledges."
+    },
+    {
+      "term": "queue-based load leveling",
+      "md": "Using a queue to absorb a burst, so consumers work at a steady rate and the backlog is cleared afterwards."
+    },
+    {
+      "term": "competing consumers",
+      "md": "Several consumers on one queue that split its messages, each message going to one of them."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-queue-every-consumer-copy",
+      "statement": "Every consumer on a queue gets a copy of each message.",
+      "tags": [
+        "kc-competing-consumers"
+      ]
+    },
+    {
+      "id": "mc-queue-deleted-on-delivery",
+      "statement": "A queue deletes a message as soon as it hands it to a consumer.",
+      "tags": [
+        "kc-queue-holds-until-ack",
+        "kc-competing-consumers"
+      ]
+    },
+    {
+      "id": "mc-queue-faster",
+      "statement": "Adding a queue makes the work itself finish faster.",
+      "tags": [
+        "kc-load-leveling-backlog"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-queue-ack-why",
+      "beat": "b-lesson",
+      "question": "Why does the queue wait for an acknowledgement before deleting?",
+      "match": [
+        "acknowledge",
+        "acknowledgement",
+        "when is a message deleted",
+        "delete the message"
+      ],
+      "answer_md": "The queue cannot tell whether the work was finished. If it deleted the message on delivery and the worker crashed, the order would be lost.",
+      "deeper_md": "So the queue keeps the message until the consumer says it is done. The price is that a crashed worker's message comes back and may be seen twice.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Delete on delivery or on acknowledgement",
+        "md": "On delivery: a crash loses the message. On acknowledgement: a crash means the queue sends it again to a worker.",
+        "verify": {
+          "id": "q-br-queue-ack",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-queue-holds-until-ack"
+          ],
+          "prompt_md": "A worker takes a message and crashes before acknowledging. What does the queue do?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Hands the message to a worker again",
+              "correct": true,
+              "why_md": "Right. No acknowledgement arrived, so the message is still stored."
+            },
+            {
+              "id": "b",
+              "md": "Deletes it, because it was delivered",
+              "correct": false,
+              "why_md": "Delivery is not enough. Only an acknowledgement lets the queue delete."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-queue-faster",
+      "beat": "b-lesson",
+      "question": "Does a queue make my workers process orders faster?",
+      "match": [
+        "faster",
+        "speed up",
+        "process more",
+        "throughput"
+      ],
+      "answer_md": "No. Workers still drain 200 per second. The queue lets the shopper's request return at once and holds the surplus while the workers catch up.",
+      "deeper_md": "Faster draining needs more workers or quicker work. A queue changes where the waiting happens.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Where the time goes",
+        "md": "Workers drain 200 per second either way. With a queue, 6,000 messages wait, and the shopper does not.",
+        "verify": {
+          "id": "q-br-queue-faster",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-load-leveling-backlog"
+          ],
+          "prompt_md": "Workers drain 200 per second. Does adding a queue change that rate?",
+          "options": [
+            {
+              "id": "a",
+              "md": "No, it only holds messages while workers catch up",
+              "correct": true,
+              "why_md": "Right. The drain rate is set by the workers."
+            },
+            {
+              "id": "b",
+              "md": "Yes, the queue doubles it",
+              "correct": false,
+              "why_md": "A queue has no workers of its own, so it cannot raise the rate."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-queue-delivery-guarantees",
+      "kind": "mechanism",
+      "title": "What happens when a message is delivered twice",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-queue-sizing",
+      "kind": "math",
+      "title": "Sizing workers for a burst",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-message-queues",
   "version": 1,
@@ -75,5 +475,336 @@
       "entry": "features-2/features"
     }
   ],
-  "status": "stub"
+  "mode": "prediction",
+  "exit_ticket": [
+    "sd-message-queues/exit-1",
+    "sd-message-queues/exit-2",
+    "sd-message-queues/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-message-queues"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Message queues and load leveling",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Message queues and load leveling",
+          "kcs": [
+            "kc-queue-holds-until-ack",
+            "kc-competing-consumers",
+            "kc-load-leveling-backlog"
+          ],
+          "est_minutes": 25,
+          "blocks": [
+            {
+              "id": "blk-sd-message-queues-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A shop's checkout gets 300 orders per second during a one-minute sale. Its 5 workers pack and email orders at 40 per second each, 200 in total. Outside a sale, orders arrive at 50 per second. Where should the extra 100 orders per second wait?"
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-wait",
+                "form": "pick",
+                "prompt_md": "Where do the extra orders wait?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "In a store between checkout and the workers",
+                      "why_md": "Right idea: a store in the middle holds each order until a worker is ready.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Nowhere: checkout drops them",
+                      "why_md": "That would lose paid orders. The shop wants every order kept."
+                    },
+                    {
+                      "id": "c",
+                      "md": "The workers speed up to 300 per second",
+                      "why_md": "That would mean workers go beyond their limit of 40 each. They cannot."
+                    }
+                  ]
+                },
+                "explain_md": "Workers handle 200 per second and 300 arrive, so 100 per second are extra. A store in the middle holds them until the workers catch up."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "A **message queue** is a store that keeps each message from a **producer** until a **consumer** takes it and acknowledges it. Producer and consumer do not have to be running at the same time."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-queue-between-producer-consumer-01",
+              "block": {
+                "type": "prose",
+                "title": "A queue holds each message until acknowledged",
+                "md": "Checkout puts one message per order on a queue and replies to the shopper at once.\n\n1. The producer sends the message. The queue stores it.\n2. The queue delivers it to a consumer.\n3. The consumer finishes the work and acknowledges. Only then does the queue delete the message.\n\nIf every worker is down, messages wait."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-queue-between-producer-consumer-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-queue-between",
+                "kind": "architecture",
+                "title": "A queue between checkout and workers",
+                "alt": "Checkout, the producer, sends a message to a queue. The queue delivers it to a worker, the consumer. The worker sends back an acknowledgement and the queue then removes the message.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "p",
+                      "type": "service",
+                      "label": "Checkout",
+                      "sub": "producer"
+                    },
+                    {
+                      "id": "q",
+                      "type": "queue",
+                      "label": "Queue"
+                    },
+                    {
+                      "id": "c",
+                      "type": "service",
+                      "label": "Worker",
+                      "sub": "consumer"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "p",
+                      "to": "q",
+                      "label": "send",
+                      "async": true,
+                      "step": 1
+                    },
+                    {
+                      "from": "q",
+                      "to": "c",
+                      "label": "deliver",
+                      "step": 2
+                    },
+                    {
+                      "from": "c",
+                      "to": "q",
+                      "label": "acknowledge",
+                      "step": 3
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-workers-share-the-queue-01",
+              "block": {
+                "type": "prose",
+                "title": "Competing consumers split the messages",
+                "md": "Put several workers on one queue and they become **competing consumers**. Each message goes to one of them, so they split the work instead of each getting a copy. Five workers at 40 per second drain 200 per second."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-workers-share-the-queue-02",
+              "block": {
+                "type": "callout",
+                "kind": "warning",
+                "title": "A crash means redelivery",
+                "md": "A worker takes a message and crashes before acknowledging. The queue never saw an acknowledgement, so it hands the message to another worker. Processing must tolerate seeing a message twice."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-count-the-copies-01",
+              "block": {
+                "type": "prose",
+                "title": "Count the copies",
+                "md": "Three workers share one queue holding six messages. Nobody crashes."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-count-the-copies-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-copies",
+                "form": "pick",
+                "prompt_md": "How many times is each message processed?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Once, by one worker",
+                      "why_md": "Each message goes to one consumer, and no crash means no redelivery.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Three times, once per worker",
+                      "why_md": "That would mean every worker gets a copy. Competing consumers split the messages.",
+                      "misconception": "mc-queue-every-consumer-copy"
+                    },
+                    {
+                      "id": "c",
+                      "md": "Not at all until all three workers are free",
+                      "why_md": "That would mean workers must wait for each other. Each takes the next message when it is ready."
+                    }
+                  ]
+                },
+                "explain_md": "The queue gives each message to one worker. Six messages across three workers is six messages processed, each once."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-backlog-grows-by-the-gap-01",
+              "block": {
+                "type": "prose",
+                "title": "The backlog grows by the rate gap",
+                "md": "When producers enqueue faster than consumers drain, the backlog grows by the difference each second: 300 − 200 = 100 messages per second. After the burst it shrinks again. This is **queue-based load leveling**: 5 workers stay at a steady 200 per second, not 8 (300 ÷ 40 = 7.5) for a one-minute peak."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-backlog-grows-by-the-gap-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-backlog-over-time",
+                "kind": "chart",
+                "title": "The backlog during and after a burst",
+                "alt": "Backlog in messages against time in seconds. It rises in a straight line to 6,000 messages at 60 seconds, then falls back to zero at 100 seconds.",
+                "spec": {
+                  "type": "line",
+                  "x": {
+                    "label": "Time",
+                    "unit": "s",
+                    "min": 0,
+                    "max": 100
+                  },
+                  "y": {
+                    "label": "Backlog",
+                    "unit": "messages",
+                    "min": 0,
+                    "max": 6500
+                  },
+                  "series": [
+                    {
+                      "label": "Backlog",
+                      "points": [
+                        [
+                          0,
+                          0
+                        ],
+                        [
+                          60,
+                          6000
+                        ],
+                        [
+                          100,
+                          0
+                        ]
+                      ]
+                    }
+                  ],
+                  "annotations": [
+                    {
+                      "x": 60,
+                      "y": 6000,
+                      "label": "6,000 waiting"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-clear-a-second-burst-01",
+              "block": {
+                "type": "prose",
+                "title": "Clear the backlog of a second burst",
+                "md": "The same 5 workers drain 200 per second. Another sale sends 300 per second for 30 seconds, then 80 per second."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-clear-a-second-burst-02",
+              "block": {
+                "type": "worked_example",
+                "title": "Backlog and drain time",
+                "problem_md": "How long after the sale ends is the backlog gone?",
+                "steps": [
+                  {
+                    "md": "The backlog grows by 300 − 200 = **100 per second**.",
+                    "why_md": "Only the surplus over the drain rate is added."
+                  },
+                  {
+                    "md": "After 30 seconds: 100 × 30 = **3,000 messages** waiting."
+                  },
+                  {
+                    "md": "After the sale the net drain is 200 − 80 = **120 per second**, because 80 still arrive."
+                  }
+                ],
+                "answer_md": "The backlog peaks at 3,000 messages. The drain time is left to you."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-clear-a-second-burst-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-drain-time",
+                "form": "fill",
+                "prompt_md": "Finish it.",
+                "spec": {
+                  "text": "The backlog is gone {{1}} seconds after the sale ends.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "25",
+                      "numeric": true,
+                      "tolerance": 0
+                    }
+                  ]
+                },
+                "explain_md": "3,000 messages ÷ 120 per second = 25 seconds."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Why can five workers cope with a burst of 300 orders per second when they drain only 200?",
+                "points": [
+                  "A queue keeps each message until a consumer acknowledges it.",
+                  "Competing consumers split messages. An unacknowledged message may be redelivered, possibly to another worker.",
+                  "The backlog grows by arrivals minus drain each second, then shrinks after the burst."
+                ],
+                "pitfall": "A queue does not make work faster. It moves the waiting from the shopper to the backlog.",
+                "formula": "backlog growth per second = arrival rate − drain rate"
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "How many workers keep the backlog flat",
+                "md": "To avoid any backlog at the peak, drain at least as fast as messages arrive. With 300 per second and 40 per second per worker, that is 300 ÷ 40 = 7.5, so 8 workers. A queue lets you pay for fewer workers when peaks are short. The price is waiting: the last order of the burst waits about 6,000 ÷ 200 = 30 seconds."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The interview angle",
+                "md": "When writes spike, say what you gain and what you give up. You gain protection for the workers and for the database behind them, and the producer stays fast. You give up an instant result, add one more component to run and watch, and accept that a message can be processed twice."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

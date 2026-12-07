@@ -1,4 +1,428 @@
 {
+  "hook": {
+    "md": "A social app hashes user_id across 16 shards. One celebrity's page draws 40% of all read requests, and every read of it goes to the shard that holds that user_id.",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-celebrity-share",
+      "form": "pick",
+      "prompt_md": "About what share of all reads hits that shard?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "About 6%, one in 16",
+            "why_md": "That would mean hashing also splits one user's reads across shards. It spreads different users, but one user_id always maps to one shard.",
+            "misconception": "mc-hashing-evens-load"
+          },
+          {
+            "id": "b",
+            "md": "At least 40%",
+            "correct": true,
+            "why_md": "All of the celebrity's reads go to one shard, so it takes 40% plus its fair share of the rest."
+          },
+          {
+            "id": "c",
+            "md": "About 2.5%, 40% ÷ 16",
+            "why_md": "That would mean the celebrity's reads are divided among all 16 shards. They are not: the key decides one shard.",
+            "misconception": "mc-hashing-evens-load"
+          }
+        ]
+      },
+      "explain_md": "Hashing places each user_id on one shard, so the celebrity's 40% lands together. Add that shard's usual share of the other 60% and it takes about 44% of all reads."
+    }
+  },
+  "answer": "A **hot shard** is one shard that receives most of the traffic because the shard key is skewed. A shard key with many values, even load and a fit to the main query avoids it.",
+  "flow": [
+    {
+      "id": "s-one-key-overloads-one-shard",
+      "kind": "example",
+      "title": "One popular key overloads one shard",
+      "md": "Total reads are 100,000 per second. The celebrity's 40,000 all go to one shard. The other 60,000 spread evenly: 3,750 per shard. So the celebrity's shard takes 40,000 + 3,750 = 43,750 reads per second, about 12 times the others.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-hot-shard-load",
+        "kind": "chart",
+        "title": "Reads per second on each shard",
+        "alt": "Bar chart of reads per second. The celebrity's shard takes 43,750 reads per second. Each of the other 15 shards takes 3,750 reads per second.",
+        "spec": {
+          "type": "bar",
+          "x": {
+            "label": "Shard",
+            "categories": [
+              "Celebrity shard",
+              "Each other shard"
+            ]
+          },
+          "y": {
+            "label": "Reads",
+            "unit": "reads/s",
+            "min": 0,
+            "max": 50000
+          },
+          "series": [
+            {
+              "label": "Reads per second",
+              "values": [
+                43750,
+                3750
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-three-tests-for-a-key",
+      "kind": "explain",
+      "title": "A good shard key passes three tests",
+      "md": "**High cardinality** means many distinct values, so a two-value status can never use more than two shards. Even load: no value draws far more traffic than the rest. Fits the main query: it filters on the key, so one shard answers.",
+      "block": {
+        "type": "compare",
+        "title": "Three tests for a shard key",
+        "columns": [
+          "Test",
+          "Ask",
+          "Fails when"
+        ],
+        "rows": [
+          [
+            "Many values",
+            "How many distinct values?",
+            "The key is a status or a flag"
+          ],
+          [
+            "Even load",
+            "Does any value draw most traffic?",
+            "One user or one date is popular"
+          ],
+          [
+            "Fits the query",
+            "Does the main query filter on it?",
+            "Queries must look elsewhere"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-salt-the-hot-key",
+      "kind": "worked",
+      "title": "Salting spreads a hot key",
+      "md": "**Key salting** adds a suffix to the hot key, so one key becomes several: `user_42` becomes `user_42#0` to `user_42#7`.",
+      "block": {
+        "type": "worked_example",
+        "title": "Salting the celebrity key",
+        "problem_md": "The 8 salted keys land on 8 different shards. Where do the celebrity's 40,000 reads per second go?",
+        "steps": [
+          {
+            "md": "Each salted key gets 40,000 ÷ 8 = **5,000 reads per second**."
+          },
+          {
+            "md": "Each of those shards also keeps its usual 3,750 reads per second from other users."
+          }
+        ],
+        "answer_md": "Each of the 8 shards takes 5,000 from the celebrity plus its usual 3,750."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-salted-load",
+        "form": "fill",
+        "prompt_md": "Finish it.",
+        "spec": {
+          "text": "The busiest shard now takes {{1}} reads per second.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "8,750",
+              "options": [
+                "5,000",
+                "8,750",
+                "43,750"
+              ]
+            }
+          ]
+        },
+        "explain_md": "5,000 + 3,750 = 8,750, down from 43,750. The cost: reading the whole celebrity key now means asking 8 keys."
+      }
+    },
+    {
+      "id": "s-no-key-asks-every-shard",
+      "kind": "explain",
+      "title": "Skipping the shard key asks every shard",
+      "md": "A query without the shard key goes to every shard. Finding a user by email, with users sharded by user_id, is sent to all 16 shards and the app merges the answers: a **scatter-gather query**. One lookup becomes 16 requests, and the slowest shard sets the wait. Joins and transactions across shards need application code."
+    },
+    {
+      "id": "s-sort-the-designs",
+      "kind": "try",
+      "title": "Sort the designs by problem",
+      "md": "Decide each design's main problem.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-designs",
+        "form": "sort",
+        "prompt_md": "Sort each design.",
+        "spec": {
+          "buckets": [
+            {
+              "id": "hot",
+              "label": "Hot shard"
+            },
+            {
+              "id": "scatter",
+              "label": "Scatter-gather"
+            },
+            {
+              "id": "ok",
+              "label": "Works well"
+            }
+          ],
+          "items": [
+            {
+              "id": "a",
+              "md": "Orders keyed by order date; today's orders get most writes",
+              "bucket": "hot",
+              "why_md": "Every new order carries today's date, so one shard takes nearly all the writes."
+            },
+            {
+              "id": "b",
+              "md": "Users keyed by user_id; find a user by email",
+              "bucket": "scatter",
+              "why_md": "Email is not the key, so the query must ask every shard."
+            },
+            {
+              "id": "c",
+              "md": "Chat messages keyed by conversation_id; open one conversation",
+              "bucket": "ok",
+              "why_md": "The query filters on the key, so one shard answers, and conversations spread out."
+            },
+            {
+              "id": "d",
+              "md": "Tickets keyed by status, open or closed",
+              "bucket": "hot",
+              "why_md": "Two values mean two shards at most, and most tickets sit in one status."
+            },
+            {
+              "id": "e",
+              "md": "Orders keyed by customer_id; find all orders placed today",
+              "bucket": "scatter",
+              "why_md": "Today's orders belong to many customers, so every shard must be asked."
+            },
+            {
+              "id": "f",
+              "md": "Posts keyed by user_id; list one ordinary user's posts",
+              "bucket": "ok",
+              "why_md": "The query filters on the key and typical users give an even spread."
+            }
+          ]
+        },
+        "explain_md": "A skewed key gives a hot shard. A query that skips the key scatters to every shard. A key that matches the query and spreads evenly works well."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "Why does hashing user_id not protect against one very popular celebrity?",
+    "points": [
+      "Pick a key with many values, even load and a fit to the main query.",
+      "A hot shard comes from one key drawing most traffic. Salting spreads that key over several shards.",
+      "A query without the shard key is scatter-gather: every shard must answer."
+    ],
+    "pitfall": "Hashing spreads different keys evenly, not traffic. One very popular key still lands on a single shard."
+  },
+  "deeper": [
+    {
+      "title": "What salting costs",
+      "md": "Salting trades one problem for another. Writes pick a random suffix, which spreads them. But reading the whole key now means asking all 8 salted keys and merging the answers, which is a small scatter-gather. So salt only keys you know are hot, and keep the number of suffixes small."
+    },
+    {
+      "title": "Finding a user by email without 16 requests",
+      "md": "Keep a lookup table, itself sharded by email, that maps each email to a user_id. The query asks one shard for the user_id, then one shard for the user: 2 requests instead of 16. The cost is keeping the table in step with the users."
+    },
+    {
+      "title": "Shard keys in an interview",
+      "md": "State the main query first, then pick the key it filters on. Chat messages: conversation_id, so one conversation sits on one shard. URL mappings: the short code, so every redirect asks one shard. Then name the risk of that key, such as one conversation or one link going viral, and say how you would handle it."
+    }
+  ],
+  "visual_fit": {
+    "kind": "chart",
+    "why": "The hot shard is a difference in load between shards, which a bar chart shows at once."
+  },
+  "glossary": [
+    {
+      "term": "hot shard",
+      "md": "A shard that receives far more traffic than the others because the shard key sends most requests to it."
+    },
+    {
+      "term": "scatter-gather query",
+      "md": "A query that does not use the shard key, so it is sent to every shard and the results are merged."
+    },
+    {
+      "term": "key salting",
+      "md": "Adding a suffix to a hot key so its data spreads over several keys, and so over several shards."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-hashing-evens-load",
+      "statement": "Hashing the shard key spreads the load evenly even when one key is very popular.",
+      "tags": [
+        "kc-hot-shard"
+      ]
+    },
+    {
+      "id": "mc-low-cardinality-ok",
+      "statement": "A key with only a few values, such as status, is a fine shard key.",
+      "tags": [
+        "kc-shard-key-criteria"
+      ]
+    },
+    {
+      "id": "mc-any-query-one-shard",
+      "statement": "Any query on a sharded table is answered by a single shard.",
+      "tags": [
+        "kc-cross-shard-cost"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-hash-still-hot",
+      "beat": "b-lesson",
+      "question": "Why doesn't hashing fix a hot shard?",
+      "match": [
+        "hash fix hot",
+        "hashing hot shard",
+        "hash spread",
+        "celebrity shard"
+      ],
+      "answer_md": "Hashing decides which shard a key goes to. It spreads many different keys evenly, but one key always maps to one shard, however popular it is.",
+      "deeper_md": "Hashing evens out key counts. The load of a single key is a separate matter, and salting is what splits it.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Many keys or one key",
+        "md": "1,000 ordinary users hashed over 16 shards put about 63 on each. One user with 40% of the traffic still sits on exactly one shard.",
+        "verify": {
+          "id": "q-br-hash-still-hot",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-hot-shard"
+          ],
+          "prompt_md": "Hashing sends user_id 42 to shard 5. Which shard serves all reads of user 42?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Shard 5",
+              "correct": true,
+              "why_md": "Right. The same key always hashes to the same shard."
+            },
+            {
+              "id": "b",
+              "md": "A different shard each time",
+              "correct": false,
+              "why_md": "That would mean the hash changes for the same key. It does not, which is why one popular key stays on one shard."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-salting-reads",
+      "beat": "b-lesson",
+      "question": "How do I read a salted key back?",
+      "match": [
+        "salted key read",
+        "read salted",
+        "suffix read",
+        "read all salts"
+      ],
+      "answer_md": "Ask every suffix and merge the answers: `user_42#0` to `user_42#7` for 8 salts. Writes pick one suffix; reads gather all of them.",
+      "deeper_md": "This is why salting suits keys that are hot for reads or writes but rarely read in full.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Reading a key with 8 salts",
+        "md": "The celebrity key has 8 salts. To get all of its data, the app sends 8 requests, one per salted key, and merges the 8 answers.",
+        "verify": {
+          "id": "q-br-salting-reads",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-hot-shard"
+          ],
+          "prompt_md": "A key is salted into 4 suffixes. How many requests read all of its data?",
+          "options": [
+            {
+              "id": "a",
+              "md": "4",
+              "correct": true,
+              "why_md": "Right. Each salted key must be asked."
+            },
+            {
+              "id": "b",
+              "md": "1",
+              "correct": false,
+              "why_md": "That would mean the 4 salted keys sit together, but salting spreads them over shards."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-why-16-requests",
+      "beat": "b-lesson",
+      "question": "Why must a lookup by email ask all 16 shards?",
+      "match": [
+        "by email",
+        "16 shards",
+        "not the shard key",
+        "every shard"
+      ],
+      "answer_md": "The shard key decides where a row lives. An email says nothing about the user_id, so the app cannot tell which shard holds the row and has to ask all of them.",
+      "deeper_md": "If the shard key were the email, that lookup would hit one shard, but then lookups by user_id would scatter.",
+      "bridge": {
+        "kind": "analogy",
+        "title": "A library sorted by author",
+        "md": "Books are shelved by author. To find a title you do not know the author of, you check every shelf. Email is the title; user_id is the author.",
+        "verify": {
+          "id": "q-br-why-16-requests",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-cross-shard-cost"
+          ],
+          "prompt_md": "Users are sharded by user_id across 16 shards. A query filters on email only. How many shards are asked?",
+          "options": [
+            {
+              "id": "a",
+              "md": "All 16",
+              "correct": true,
+              "why_md": "Right. Without the shard key, the app cannot tell which shard holds the row."
+            },
+            {
+              "id": "b",
+              "md": "One",
+              "correct": false,
+              "why_md": "That would need the email to tell the app which shard to use. The shard key is user_id, so it cannot."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-composite-shard-key",
+      "kind": "mechanism",
+      "title": "Composite shard keys",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-hot-key-detection",
+      "kind": "adjacent",
+      "title": "Spotting a hot key in production",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-shard-key",
   "version": 1,
@@ -66,5 +490,330 @@
       "entry": "database-fundamentals/database-sharding"
     }
   ],
-  "status": "stub"
+  "mode": "prediction",
+  "exit_ticket": [
+    "sd-shard-key/exit-1",
+    "sd-shard-key/exit-2",
+    "sd-shard-key/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-shard-key"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Choosing a shard key and avoiding hot shards",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Choosing a shard key and avoiding hot shards",
+          "kcs": [
+            "kc-shard-key-criteria",
+            "kc-hot-shard",
+            "kc-cross-shard-cost"
+          ],
+          "est_minutes": 25,
+          "blocks": [
+            {
+              "id": "blk-sd-shard-key-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A social app hashes user_id across 16 shards. One celebrity's page draws 40% of all read requests, and every read of it goes to the shard that holds that user_id."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-celebrity-share",
+                "form": "pick",
+                "prompt_md": "About what share of all reads hits that shard?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "About 6%, one in 16",
+                      "why_md": "That would mean hashing also splits one user's reads across shards. It spreads different users, but one user_id always maps to one shard.",
+                      "misconception": "mc-hashing-evens-load"
+                    },
+                    {
+                      "id": "b",
+                      "md": "At least 40%",
+                      "correct": true,
+                      "why_md": "All of the celebrity's reads go to one shard, so it takes 40% plus its fair share of the rest."
+                    },
+                    {
+                      "id": "c",
+                      "md": "About 2.5%, 40% ÷ 16",
+                      "why_md": "That would mean the celebrity's reads are divided among all 16 shards. They are not: the key decides one shard.",
+                      "misconception": "mc-hashing-evens-load"
+                    }
+                  ]
+                },
+                "explain_md": "Hashing places each user_id on one shard, so the celebrity's 40% lands together. Add that shard's usual share of the other 60% and it takes about 44% of all reads."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "A **hot shard** is one shard that receives most of the traffic because the shard key is skewed. A shard key with many values, even load and a fit to the main query avoids it."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-one-key-overloads-one-shard-01",
+              "block": {
+                "type": "prose",
+                "title": "One popular key overloads one shard",
+                "md": "Total reads are 100,000 per second. The celebrity's 40,000 all go to one shard. The other 60,000 spread evenly: 3,750 per shard. So the celebrity's shard takes 40,000 + 3,750 = 43,750 reads per second, about 12 times the others."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-one-key-overloads-one-shard-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-hot-shard-load",
+                "kind": "chart",
+                "title": "Reads per second on each shard",
+                "alt": "Bar chart of reads per second. The celebrity's shard takes 43,750 reads per second. Each of the other 15 shards takes 3,750 reads per second.",
+                "spec": {
+                  "type": "bar",
+                  "x": {
+                    "label": "Shard",
+                    "categories": [
+                      "Celebrity shard",
+                      "Each other shard"
+                    ]
+                  },
+                  "y": {
+                    "label": "Reads",
+                    "unit": "reads/s",
+                    "min": 0,
+                    "max": 50000
+                  },
+                  "series": [
+                    {
+                      "label": "Reads per second",
+                      "values": [
+                        43750,
+                        3750
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-three-tests-for-a-key-01",
+              "block": {
+                "type": "prose",
+                "title": "A good shard key passes three tests",
+                "md": "**High cardinality** means many distinct values, so a two-value status can never use more than two shards. Even load: no value draws far more traffic than the rest. Fits the main query: it filters on the key, so one shard answers."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-three-tests-for-a-key-02",
+              "block": {
+                "type": "compare",
+                "title": "Three tests for a shard key",
+                "columns": [
+                  "Test",
+                  "Ask",
+                  "Fails when"
+                ],
+                "rows": [
+                  [
+                    "Many values",
+                    "How many distinct values?",
+                    "The key is a status or a flag"
+                  ],
+                  [
+                    "Even load",
+                    "Does any value draw most traffic?",
+                    "One user or one date is popular"
+                  ],
+                  [
+                    "Fits the query",
+                    "Does the main query filter on it?",
+                    "Queries must look elsewhere"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-salt-the-hot-key-01",
+              "block": {
+                "type": "prose",
+                "title": "Salting spreads a hot key",
+                "md": "**Key salting** adds a suffix to the hot key, so one key becomes several: `user_42` becomes `user_42#0` to `user_42#7`."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-salt-the-hot-key-02",
+              "block": {
+                "type": "worked_example",
+                "title": "Salting the celebrity key",
+                "problem_md": "The 8 salted keys land on 8 different shards. Where do the celebrity's 40,000 reads per second go?",
+                "steps": [
+                  {
+                    "md": "Each salted key gets 40,000 ÷ 8 = **5,000 reads per second**."
+                  },
+                  {
+                    "md": "Each of those shards also keeps its usual 3,750 reads per second from other users."
+                  }
+                ],
+                "answer_md": "Each of the 8 shards takes 5,000 from the celebrity plus its usual 3,750."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-salt-the-hot-key-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-salted-load",
+                "form": "fill",
+                "prompt_md": "Finish it.",
+                "spec": {
+                  "text": "The busiest shard now takes {{1}} reads per second.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "8,750",
+                      "options": [
+                        "5,000",
+                        "8,750",
+                        "43,750"
+                      ]
+                    }
+                  ]
+                },
+                "explain_md": "5,000 + 3,750 = 8,750, down from 43,750. The cost: reading the whole celebrity key now means asking 8 keys."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-no-key-asks-every-shard-01",
+              "block": {
+                "type": "prose",
+                "title": "Skipping the shard key asks every shard",
+                "md": "A query without the shard key goes to every shard. Finding a user by email, with users sharded by user_id, is sent to all 16 shards and the app merges the answers: a **scatter-gather query**. One lookup becomes 16 requests, and the slowest shard sets the wait. Joins and transactions across shards need application code."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-sort-the-designs-01",
+              "block": {
+                "type": "prose",
+                "title": "Sort the designs by problem",
+                "md": "Decide each design's main problem."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-sort-the-designs-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-designs",
+                "form": "sort",
+                "prompt_md": "Sort each design.",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "hot",
+                      "label": "Hot shard"
+                    },
+                    {
+                      "id": "scatter",
+                      "label": "Scatter-gather"
+                    },
+                    {
+                      "id": "ok",
+                      "label": "Works well"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "Orders keyed by order date; today's orders get most writes",
+                      "bucket": "hot",
+                      "why_md": "Every new order carries today's date, so one shard takes nearly all the writes."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Users keyed by user_id; find a user by email",
+                      "bucket": "scatter",
+                      "why_md": "Email is not the key, so the query must ask every shard."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Chat messages keyed by conversation_id; open one conversation",
+                      "bucket": "ok",
+                      "why_md": "The query filters on the key, so one shard answers, and conversations spread out."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Tickets keyed by status, open or closed",
+                      "bucket": "hot",
+                      "why_md": "Two values mean two shards at most, and most tickets sit in one status."
+                    },
+                    {
+                      "id": "e",
+                      "md": "Orders keyed by customer_id; find all orders placed today",
+                      "bucket": "scatter",
+                      "why_md": "Today's orders belong to many customers, so every shard must be asked."
+                    },
+                    {
+                      "id": "f",
+                      "md": "Posts keyed by user_id; list one ordinary user's posts",
+                      "bucket": "ok",
+                      "why_md": "The query filters on the key and typical users give an even spread."
+                    }
+                  ]
+                },
+                "explain_md": "A skewed key gives a hot shard. A query that skips the key scatters to every shard. A key that matches the query and spreads evenly works well."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Why does hashing user_id not protect against one very popular celebrity?",
+                "points": [
+                  "Pick a key with many values, even load and a fit to the main query.",
+                  "A hot shard comes from one key drawing most traffic. Salting spreads that key over several shards.",
+                  "A query without the shard key is scatter-gather: every shard must answer."
+                ],
+                "pitfall": "Hashing spreads different keys evenly, not traffic. One very popular key still lands on a single shard."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "What salting costs",
+                "md": "Salting trades one problem for another. Writes pick a random suffix, which spreads them. But reading the whole key now means asking all 8 salted keys and merging the answers, which is a small scatter-gather. So salt only keys you know are hot, and keep the number of suffixes small."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Finding a user by email without 16 requests",
+                "md": "Keep a lookup table, itself sharded by email, that maps each email to a user_id. The query asks one shard for the user_id, then one shard for the user: 2 requests instead of 16. The cost is keeping the table in step with the users."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Shard keys in an interview",
+                "md": "State the main query first, then pick the key it filters on. Chat messages: conversation_id, so one conversation sits on one shard. URL mappings: the short code, so every redirect asks one shard. Then name the risk of that key, such as one conversation or one link going viral, and say how you would handle it."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

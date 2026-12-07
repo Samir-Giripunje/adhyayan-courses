@@ -1,4 +1,496 @@
 {
+  "hook": {
+    "md": "A checkout calls payment (200 ms), inventory (50 ms), then email (800 ms), waiting for each reply before the next call. The customer waits 1,050 ms. Now checkout hands the email job to a **queue**, a line of jobs that a worker takes one by one, and moves on.",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-wait",
+      "form": "number",
+      "prompt_md": "How long does the customer wait now?",
+      "spec": {
+        "min": 0,
+        "max": 1100,
+        "step": 50,
+        "unit": "ms",
+        "start": 600,
+        "answer": 250,
+        "tolerance": 50
+      },
+      "explain_md": "Payment and inventory still run one after the other: 200 + 50 = 250 ms. The 800 ms email no longer holds the customer up."
+    }
+  },
+  "answer": "In **synchronous communication**, the caller waits for the callee's reply before it moves on. In **asynchronous communication**, the caller hands the work to an intermediary that holds it, and returns at once without a result.",
+  "flow": [
+    {
+      "id": "s-sync-waits-add-up",
+      "kind": "example",
+      "title": "Sync: the waits add up",
+      "md": "Checkout makes three direct calls and waits for each reply.\n\n1. Payment replies after 200 ms.\n2. Inventory replies after 50 ms.\n3. Email replies after 800 ms.\n4. Checkout answers after 200 + 50 + 800 = 1,050 ms.\n\nIf email were down, checkout would fail or time out.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-sync-checkout",
+        "kind": "sequence",
+        "title": "One checkout, three direct calls",
+        "alt": "Checkout calls payment, inventory and email one after another, waiting for each reply, then answers the customer after 1,050 milliseconds.",
+        "spec": {
+          "participants": [
+            {
+              "id": "cu",
+              "label": "Customer"
+            },
+            {
+              "id": "co",
+              "label": "Checkout"
+            },
+            {
+              "id": "pa",
+              "label": "Payment"
+            },
+            {
+              "id": "in",
+              "label": "Inventory"
+            },
+            {
+              "id": "em",
+              "label": "Email"
+            }
+          ],
+          "messages": [
+            {
+              "from": "co",
+              "to": "pa",
+              "label": "charge card",
+              "step": 1
+            },
+            {
+              "from": "pa",
+              "to": "co",
+              "kind": "reply",
+              "label": "done",
+              "step": 1,
+              "detail": "Replies after 200 ms."
+            },
+            {
+              "from": "co",
+              "to": "in",
+              "label": "reserve items",
+              "step": 2
+            },
+            {
+              "from": "in",
+              "to": "co",
+              "kind": "reply",
+              "label": "done",
+              "step": 2,
+              "detail": "Replies after 50 ms."
+            },
+            {
+              "from": "co",
+              "to": "em",
+              "label": "send receipt",
+              "step": 3
+            },
+            {
+              "from": "em",
+              "to": "co",
+              "kind": "reply",
+              "label": "done",
+              "step": 3,
+              "detail": "Replies after 800 ms."
+            },
+            {
+              "from": "co",
+              "to": "cu",
+              "kind": "reply",
+              "label": "order placed",
+              "step": 4,
+              "detail": "After 1,050 ms in total."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-async-hand-off-return",
+      "kind": "explain",
+      "title": "Async: hand off and return",
+      "md": "Now checkout puts the email job on the queue and carries on.\n\n1. Checkout calls payment and inventory and waits: 250 ms.\n2. Checkout hands the email job to the queue.\n3. A worker takes the job and sends the email later.\n\nIf email is down, the job waits and checkout still succeeds. Rule: if the next step needs the result, call directly. If not, hand off.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-async-checkout",
+        "kind": "architecture",
+        "title": "Email handed to a queue",
+        "alt": "Checkout calls payment and inventory directly and waits. It then puts the email job on a queue and returns. An email worker takes the job from the queue later.",
+        "spec": {
+          "nodes": [
+            {
+              "id": "co",
+              "type": "service",
+              "label": "Checkout"
+            },
+            {
+              "id": "pa",
+              "type": "service",
+              "label": "Payment"
+            },
+            {
+              "id": "in",
+              "type": "service",
+              "label": "Inventory"
+            },
+            {
+              "id": "q",
+              "type": "queue",
+              "label": "Queue"
+            },
+            {
+              "id": "w",
+              "type": "service",
+              "label": "Email worker"
+            }
+          ],
+          "edges": [
+            {
+              "from": "co",
+              "to": "pa",
+              "label": "call and wait",
+              "step": 1
+            },
+            {
+              "from": "co",
+              "to": "in",
+              "label": "call and wait",
+              "step": 1
+            },
+            {
+              "from": "co",
+              "to": "q",
+              "label": "hand off",
+              "async": true,
+              "step": 2
+            },
+            {
+              "from": "q",
+              "to": "w",
+              "label": "delivers later",
+              "async": true,
+              "step": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-sort-the-operations",
+      "kind": "try",
+      "title": "Sort the operations",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-ops",
+        "form": "sort",
+        "prompt_md": "Does the caller need the result now, or can the work happen later?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "now",
+              "label": "Needs the result now"
+            },
+            {
+              "id": "later",
+              "label": "Can happen later"
+            }
+          ],
+          "items": [
+            {
+              "id": "a",
+              "md": "Charge the card and show paid or declined",
+              "bucket": "now",
+              "why_md": "The customer must see the outcome before leaving the page, so checkout has to wait."
+            },
+            {
+              "id": "b",
+              "md": "Check the password at login",
+              "bucket": "now",
+              "why_md": "Nothing can continue until the answer is yes or no."
+            },
+            {
+              "id": "c",
+              "md": "Send the welcome email",
+              "bucket": "later",
+              "why_md": "The page does not depend on it. A delay of seconds changes nothing."
+            },
+            {
+              "id": "d",
+              "md": "Resize a new profile photo",
+              "bucket": "later",
+              "why_md": "The old photo can show until the resize finishes."
+            },
+            {
+              "id": "e",
+              "md": "Update the search index for a new post",
+              "bucket": "later",
+              "why_md": "The post can appear in search a few seconds later."
+            },
+            {
+              "id": "f",
+              "md": "Show the total price of the cart",
+              "bucket": "now",
+              "why_md": "The page cannot draw the total without it."
+            }
+          ]
+        },
+        "explain_md": "Ask whether the next thing the caller does needs the result. Logins, payments and totals do. Emails, resizing and indexing do not."
+      }
+    },
+    {
+      "id": "s-async-trades-result-for-resilience",
+      "kind": "explain",
+      "title": "Async trades the result for resilience",
+      "md": "A queue absorbs a spike. Say 500 orders per second arrive for a minute and workers send 200 emails per second. The queue grows by 300 per second: 18,000 jobs after 60 seconds, drained after the spike. The costs: no immediate result, a delay, and one more part to run."
+    },
+    {
+      "id": "s-count-failures-with-down-service",
+      "kind": "worked",
+      "title": "Count failures with a down service",
+      "block": {
+        "type": "worked_example",
+        "title": "Orders and a service that is down 1%",
+        "problem_md": "10,000 orders arrive evenly. Each uses a service that is down 1% of the time.",
+        "steps": [
+          {
+            "md": "1 order in 100 meets an outage.",
+            "why_md": "Down 1% of the time means 1 in 100 of evenly spread orders arrives during an outage."
+          },
+          {
+            "md": "With a queue, the job waits until the service is back. No order fails for this reason.",
+            "why_md": "The caller no longer depends on the callee being up at that moment."
+          }
+        ],
+        "answer_md": "A queue turns an outage into a delay."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-fail-count",
+        "form": "fill",
+        "prompt_md": "Now the direct call.",
+        "spec": {
+          "text": "A direct call fails about {{1}} of the 10,000 orders.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "100",
+              "options": [
+                "1",
+                "100",
+                "1,000"
+              ]
+            }
+          ]
+        },
+        "explain_md": "10,000 × 1% = 100 orders meet an outage, and each fails because the call has no callee to answer."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "Which parts of a checkout must finish before the customer sees 'order placed', and which can wait?",
+    "points": [
+      "Synchronous: the caller waits, so its latency includes the callee's, and a down callee fails the call.",
+      "Asynchronous: the caller hands work to an intermediary and returns at once, with no result yet.",
+      "A queue absorbs spikes and hides outages, at the cost of delay and no immediate result."
+    ],
+    "pitfall": "Async does not make the work faster: the email still takes 800 ms. The caller just stops waiting for it."
+  },
+  "deeper": [
+    {
+      "title": "Why not make everything async?",
+      "md": "Asynchrony has costs, and an interviewer will ask for them. The caller gets no result, so it needs another way to learn the outcome, such as a status check or a later notification. Work happens after a delay. Failures show up later and away from the caller, so they are harder to trace. A queue is another part to run, monitor and size. When the user needs the answer now, such as a card charge or a login, use a direct call."
+    },
+    {
+      "title": "Chained sync calls lose availability",
+      "md": "If checkout needs five services in a chain and each is up 99.9% of the time, the chain works only when all five are up. That is 0.999 × 0.999 × 0.999 × 0.999 × 0.999, about 0.995, or 99.5%. Each extra service in the chain lowers it a little. This assumes the services fail independently. Moving a call off the request path removes it from this product."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "The waits of direct calls add up in order over time, and a sequence shows each reply holding the next call back."
+  },
+  "glossary": [
+    {
+      "term": "synchronous communication",
+      "md": "The caller sends a request and waits for the reply before it does anything else."
+    },
+    {
+      "term": "asynchronous communication",
+      "md": "The caller hands work to an intermediary, such as a queue, and carries on without waiting for the result."
+    },
+    {
+      "term": "queue",
+      "md": "A line of jobs held until a worker takes them one by one."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-async-means-faster",
+      "statement": "Making a call asynchronous makes the work itself faster.",
+      "tags": [
+        "kc-async-decoupling"
+      ]
+    },
+    {
+      "id": "mc-sync-callee-down-ok",
+      "statement": "A synchronous caller keeps working when the callee is down.",
+      "tags": [
+        "kc-sync-call-coupling"
+      ]
+    },
+    {
+      "id": "mc-async-always-better",
+      "statement": "Everything should be asynchronous because it never costs anything.",
+      "tags": [
+        "kc-async-decoupling"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-user-result",
+      "beat": "b-lesson",
+      "question": "If checkout returns at once, how does the customer learn the result?",
+      "match": [
+        "how do i know",
+        "learn the result",
+        "is it done",
+        "status of"
+      ],
+      "answer_md": "The caller can ask again later, or the system can tell the user when the work finishes, for example by email or a message on the page.",
+      "deeper_md": "Work that the customer must see now stays synchronous. Only the parts that can wait are handed off.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Wait or be told",
+        "md": "Direct call: the reply comes back to the caller. Handed off: the caller gets \"accepted\" at once, and the outcome arrives later.",
+        "verify": {
+          "id": "q-br-async-result",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-async-decoupling"
+          ],
+          "prompt_md": "A user uploads a video. Which part can be handed off?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Making smaller copies of the video for different screens",
+              "correct": true,
+              "why_md": "Right. The user does not need the copies to see that the upload was received."
+            },
+            {
+              "id": "b",
+              "md": "Telling the user the upload was received",
+              "correct": false,
+              "why_md": "That is the quick answer the user is waiting for, so it should come back directly."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-faster-work",
+      "beat": "b-lesson",
+      "question": "If the email still takes 800 ms, what did async save?",
+      "match": [
+        "still takes",
+        "what did async save",
+        "not faster",
+        "800 ms"
+      ],
+      "answer_md": "It saved the customer's wait, not the work. The email service still takes 800 ms, but checkout no longer waits for it.",
+      "deeper_md": "Total work is the same, or slightly more because of the queue. What changes is who waits for it.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Where the 800 ms went",
+        "md": "Direct: 200 + 50 + 800 = 1,050 ms for the customer. Handed off: 200 + 50 = 250 ms. The email's 800 ms happens elsewhere.",
+        "verify": {
+          "id": "q-br-async-saved",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-async-decoupling"
+          ],
+          "prompt_md": "After the email is handed to a queue, how long does the customer wait if payment takes 200 ms, inventory 50 ms and email 800 ms?",
+          "options": [
+            {
+              "id": "a",
+              "md": "250 ms",
+              "correct": true,
+              "why_md": "Right. Only payment and inventory are still waited for."
+            },
+            {
+              "id": "b",
+              "md": "1,050 ms",
+              "correct": false,
+              "why_md": "That is the wait when email is called directly and checkout waits for its reply."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-sync-slow",
+      "beat": "b-lesson",
+      "question": "Is a synchronous call always a bad idea?",
+      "match": [
+        "always bad",
+        "sync bad",
+        "when to use sync",
+        "use a direct call"
+      ],
+      "answer_md": "No. When the caller needs the result to continue, such as a card charge or a login, a direct call is simpler and gives the answer at once.",
+      "deeper_md": "Async adds a queue, a delay and a harder-to-trace failure path. Use it where the result can wait.",
+      "bridge": {
+        "kind": "analogy",
+        "title": "Asking vs leaving a note",
+        "md": "A direct call is asking a question and waiting for the answer. A queue is leaving a note and doing something else.",
+        "verify": {
+          "id": "q-br-sync-ok",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-sync-call-coupling"
+          ],
+          "prompt_md": "Which step of checkout should be a direct call?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Charging the card, because the customer needs paid or declined now",
+              "correct": true,
+              "why_md": "Right. The next step depends on the result."
+            },
+            {
+              "id": "b",
+              "md": "Sending the receipt email, because it is the slowest call",
+              "correct": false,
+              "why_md": "Slow is not the test. The page does not depend on the email, so it can wait."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-sync-async-availability",
+      "kind": "math",
+      "title": "Availability of a chain of calls",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-sync-async-status",
+      "kind": "implementation",
+      "title": "How a caller learns an async result",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-sync-vs-async",
   "version": 1,
@@ -53,5 +545,380 @@
       "entry": "system-design-tradeoffs/synchronous-vs-asynchronous-communicatio"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-sync-vs-async/exit-1",
+    "sd-sync-vs-async/exit-2",
+    "sd-sync-vs-async/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-sync-vs-async"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Synchronous vs asynchronous communication",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Synchronous vs asynchronous communication",
+          "kcs": [
+            "kc-sync-call-coupling",
+            "kc-async-decoupling"
+          ],
+          "est_minutes": 17,
+          "blocks": [
+            {
+              "id": "blk-sd-sync-vs-async-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A checkout calls payment (200 ms), inventory (50 ms), then email (800 ms), waiting for each reply before the next call. The customer waits 1,050 ms. Now checkout hands the email job to a **queue**, a line of jobs that a worker takes one by one, and moves on."
+              }
+            },
+            {
+              "id": "blk-sd-sync-vs-async-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-wait",
+                "form": "number",
+                "prompt_md": "How long does the customer wait now?",
+                "spec": {
+                  "min": 0,
+                  "max": 1100,
+                  "step": 50,
+                  "unit": "ms",
+                  "start": 600,
+                  "answer": 250,
+                  "tolerance": 50
+                },
+                "explain_md": "Payment and inventory still run one after the other: 200 + 50 = 250 ms. The 800 ms email no longer holds the customer up."
+              }
+            },
+            {
+              "id": "blk-sd-sync-vs-async-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "In **synchronous communication**, the caller waits for the callee's reply before it moves on. In **asynchronous communication**, the caller hands the work to an intermediary that holds it, and returns at once without a result."
+              }
+            },
+            {
+              "id": "blk-sd-sync-vs-async-sync-waits-add-up-01",
+              "block": {
+                "type": "prose",
+                "title": "Sync: the waits add up",
+                "md": "Checkout makes three direct calls and waits for each reply.\n\n1. Payment replies after 200 ms.\n2. Inventory replies after 50 ms.\n3. Email replies after 800 ms.\n4. Checkout answers after 200 + 50 + 800 = 1,050 ms.\n\nIf email were down, checkout would fail or time out."
+              }
+            },
+            {
+              "id": "blk-sd-sync-vs-async-sync-waits-add-up-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-sync-checkout",
+                "kind": "sequence",
+                "title": "One checkout, three direct calls",
+                "alt": "Checkout calls payment, inventory and email one after another, waiting for each reply, then answers the customer after 1,050 milliseconds.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "cu",
+                      "label": "Customer"
+                    },
+                    {
+                      "id": "co",
+                      "label": "Checkout"
+                    },
+                    {
+                      "id": "pa",
+                      "label": "Payment"
+                    },
+                    {
+                      "id": "in",
+                      "label": "Inventory"
+                    },
+                    {
+                      "id": "em",
+                      "label": "Email"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "co",
+                      "to": "pa",
+                      "label": "charge card",
+                      "step": 1
+                    },
+                    {
+                      "from": "pa",
+                      "to": "co",
+                      "kind": "reply",
+                      "label": "done",
+                      "step": 1,
+                      "detail": "Replies after 200 ms."
+                    },
+                    {
+                      "from": "co",
+                      "to": "in",
+                      "label": "reserve items",
+                      "step": 2
+                    },
+                    {
+                      "from": "in",
+                      "to": "co",
+                      "kind": "reply",
+                      "label": "done",
+                      "step": 2,
+                      "detail": "Replies after 50 ms."
+                    },
+                    {
+                      "from": "co",
+                      "to": "em",
+                      "label": "send receipt",
+                      "step": 3
+                    },
+                    {
+                      "from": "em",
+                      "to": "co",
+                      "kind": "reply",
+                      "label": "done",
+                      "step": 3,
+                      "detail": "Replies after 800 ms."
+                    },
+                    {
+                      "from": "co",
+                      "to": "cu",
+                      "kind": "reply",
+                      "label": "order placed",
+                      "step": 4,
+                      "detail": "After 1,050 ms in total."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-sync-vs-async-async-hand-off-return-01",
+              "block": {
+                "type": "prose",
+                "title": "Async: hand off and return",
+                "md": "Now checkout puts the email job on the queue and carries on.\n\n1. Checkout calls payment and inventory and waits: 250 ms.\n2. Checkout hands the email job to the queue.\n3. A worker takes the job and sends the email later.\n\nIf email is down, the job waits and checkout still succeeds. Rule: if the next step needs the result, call directly. If not, hand off."
+              }
+            },
+            {
+              "id": "blk-sd-sync-vs-async-async-hand-off-return-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-async-checkout",
+                "kind": "architecture",
+                "title": "Email handed to a queue",
+                "alt": "Checkout calls payment and inventory directly and waits. It then puts the email job on a queue and returns. An email worker takes the job from the queue later.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "co",
+                      "type": "service",
+                      "label": "Checkout"
+                    },
+                    {
+                      "id": "pa",
+                      "type": "service",
+                      "label": "Payment"
+                    },
+                    {
+                      "id": "in",
+                      "type": "service",
+                      "label": "Inventory"
+                    },
+                    {
+                      "id": "q",
+                      "type": "queue",
+                      "label": "Queue"
+                    },
+                    {
+                      "id": "w",
+                      "type": "service",
+                      "label": "Email worker"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "co",
+                      "to": "pa",
+                      "label": "call and wait",
+                      "step": 1
+                    },
+                    {
+                      "from": "co",
+                      "to": "in",
+                      "label": "call and wait",
+                      "step": 1
+                    },
+                    {
+                      "from": "co",
+                      "to": "q",
+                      "label": "hand off",
+                      "async": true,
+                      "step": 2
+                    },
+                    {
+                      "from": "q",
+                      "to": "w",
+                      "label": "delivers later",
+                      "async": true,
+                      "step": 3
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-sync-vs-async-sort-the-operations-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-ops",
+                "form": "sort",
+                "prompt_md": "Does the caller need the result now, or can the work happen later?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "now",
+                      "label": "Needs the result now"
+                    },
+                    {
+                      "id": "later",
+                      "label": "Can happen later"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "Charge the card and show paid or declined",
+                      "bucket": "now",
+                      "why_md": "The customer must see the outcome before leaving the page, so checkout has to wait."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Check the password at login",
+                      "bucket": "now",
+                      "why_md": "Nothing can continue until the answer is yes or no."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Send the welcome email",
+                      "bucket": "later",
+                      "why_md": "The page does not depend on it. A delay of seconds changes nothing."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Resize a new profile photo",
+                      "bucket": "later",
+                      "why_md": "The old photo can show until the resize finishes."
+                    },
+                    {
+                      "id": "e",
+                      "md": "Update the search index for a new post",
+                      "bucket": "later",
+                      "why_md": "The post can appear in search a few seconds later."
+                    },
+                    {
+                      "id": "f",
+                      "md": "Show the total price of the cart",
+                      "bucket": "now",
+                      "why_md": "The page cannot draw the total without it."
+                    }
+                  ]
+                },
+                "explain_md": "Ask whether the next thing the caller does needs the result. Logins, payments and totals do. Emails, resizing and indexing do not.",
+                "step_title": "Sort the operations"
+              }
+            },
+            {
+              "id": "blk-sd-sync-vs-async-async-trades-result-for-resilience-01",
+              "block": {
+                "type": "prose",
+                "title": "Async trades the result for resilience",
+                "md": "A queue absorbs a spike. Say 500 orders per second arrive for a minute and workers send 200 emails per second. The queue grows by 300 per second: 18,000 jobs after 60 seconds, drained after the spike. The costs: no immediate result, a delay, and one more part to run."
+              }
+            },
+            {
+              "id": "blk-sd-sync-vs-async-count-failures-with-down-service-02",
+              "block": {
+                "type": "worked_example",
+                "title": "Orders and a service that is down 1%",
+                "problem_md": "10,000 orders arrive evenly. Each uses a service that is down 1% of the time.",
+                "steps": [
+                  {
+                    "md": "1 order in 100 meets an outage.",
+                    "why_md": "Down 1% of the time means 1 in 100 of evenly spread orders arrives during an outage."
+                  },
+                  {
+                    "md": "With a queue, the job waits until the service is back. No order fails for this reason.",
+                    "why_md": "The caller no longer depends on the callee being up at that moment."
+                  }
+                ],
+                "answer_md": "A queue turns an outage into a delay.",
+                "step_title": "Count failures with a down service"
+              }
+            },
+            {
+              "id": "blk-sd-sync-vs-async-count-failures-with-down-service-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-fail-count",
+                "form": "fill",
+                "prompt_md": "Now the direct call.",
+                "spec": {
+                  "text": "A direct call fails about {{1}} of the 10,000 orders.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "100",
+                      "options": [
+                        "1",
+                        "100",
+                        "1,000"
+                      ]
+                    }
+                  ]
+                },
+                "explain_md": "10,000 × 1% = 100 orders meet an outage, and each fails because the call has no callee to answer."
+              }
+            },
+            {
+              "id": "blk-sd-sync-vs-async-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Which parts of a checkout must finish before the customer sees 'order placed', and which can wait?",
+                "points": [
+                  "Synchronous: the caller waits, so its latency includes the callee's, and a down callee fails the call.",
+                  "Asynchronous: the caller hands work to an intermediary and returns at once, with no result yet.",
+                  "A queue absorbs spikes and hides outages, at the cost of delay and no immediate result."
+                ],
+                "pitfall": "Async does not make the work faster: the email still takes 800 ms. The caller just stops waiting for it."
+              }
+            },
+            {
+              "id": "blk-sd-sync-vs-async-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Why not make everything async?",
+                "md": "Asynchrony has costs, and an interviewer will ask for them. The caller gets no result, so it needs another way to learn the outcome, such as a status check or a later notification. Work happens after a delay. Failures show up later and away from the caller, so they are harder to trace. A queue is another part to run, monitor and size. When the user needs the answer now, such as a card charge or a login, use a direct call."
+              }
+            },
+            {
+              "id": "blk-sd-sync-vs-async-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Chained sync calls lose availability",
+                "md": "If checkout needs five services in a chain and each is up 99.9% of the time, the chain works only when all five are up. That is 0.999 × 0.999 × 0.999 × 0.999 × 0.999, about 0.995, or 99.5%. Each extra service in the chain lowers it a little. This assumes the services fail independently. Moving a call off the request path removes it from this product."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

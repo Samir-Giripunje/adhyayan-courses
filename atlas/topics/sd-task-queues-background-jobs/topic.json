@@ -1,4 +1,446 @@
 {
+  "hook": {
+    "md": "A shop's upload endpoint resizes each photo into five sizes before it replies. The resize takes 6 seconds, so the user stares at a spinner, and a crash mid-resize fails the whole upload. How should the API behave instead?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-upload",
+      "form": "pick",
+      "prompt_md": "What should the upload API do?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Resize first, then reply `200 OK` after about 6 seconds",
+            "why_md": "That would keep the user waiting, and a slow or crashed resize would hold up the reply."
+          },
+          {
+            "id": "b",
+            "md": "Save the photo, queue a resize task, and reply `202 Accepted` with a job id",
+            "why_md": "The reply is quick, and the resize happens elsewhere. The job id lets the client check on it later.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "Reply `202 Accepted` and tell the user the resize is finished",
+            "why_md": "That would be untrue: 202 means received, not finished. The resize has not run yet.",
+            "misconception": "mc-202-means-done"
+          }
+        ]
+      },
+      "explain_md": "The user does not need the resized files to finish the upload. The API can save the photo, hand the resize to something else, and reply at once with a way to check progress."
+    }
+  },
+  "answer": "A **task queue** holds units of work, called **background jobs**, that **workers** run outside the request path. The API then replies `202 Accepted` with a job id instead of waiting for the work.",
+  "flow": [
+    {
+      "id": "s-upload-returns-before-resize",
+      "kind": "example",
+      "title": "The upload returns before the resize runs",
+      "md": "The API saves the photo, puts a resize task on the queue and replies at once.\n\n1. Upload: the API replies `202 Accepted` with job id `j-17`. The status means \"received\", not \"finished\".\n2. Work: a worker takes the task off the queue and resizes the photo (6 s).\n3. Status: the client asks `GET /jobs/j-17` and sees `running`, then `done`.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-upload-job",
+        "kind": "sequence",
+        "title": "One upload as a background job",
+        "alt": "The client posts a photo. The API adds a resize task to the queue and replies 202 with job id j-17. A worker takes the task and resizes the photo. Later the client asks for the job status and the API replies done.",
+        "spec": {
+          "participants": [
+            {
+              "id": "c",
+              "label": "Client"
+            },
+            {
+              "id": "api",
+              "label": "API"
+            },
+            {
+              "id": "q",
+              "label": "Task queue"
+            },
+            {
+              "id": "w",
+              "label": "Worker"
+            }
+          ],
+          "messages": [
+            {
+              "from": "c",
+              "to": "api",
+              "label": "POST photo",
+              "step": 1
+            },
+            {
+              "from": "api",
+              "to": "q",
+              "label": "add resize task",
+              "step": 1
+            },
+            {
+              "from": "api",
+              "to": "c",
+              "kind": "reply",
+              "label": "202, job id j-17",
+              "step": 1
+            },
+            {
+              "from": "w",
+              "to": "q",
+              "label": "take task",
+              "step": 2
+            },
+            {
+              "from": "w",
+              "kind": "note",
+              "label": "resize photo, 6 s",
+              "step": 2
+            },
+            {
+              "from": "c",
+              "to": "api",
+              "label": "GET /jobs/j-17",
+              "step": 3
+            },
+            {
+              "from": "api",
+              "to": "c",
+              "kind": "reply",
+              "label": "status: done",
+              "step": 3,
+              "detail": "Earlier checks would say running."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-message-or-timer-starts-job",
+      "kind": "explain",
+      "title": "A message or a timer starts a job",
+      "md": "An event-driven job runs when a message arrives, like the resize above. A **schedule-driven job** runs when a timer fires, such as every night at 02:00.\n\nThe same workers can run both. Only the trigger differs.",
+      "block": {
+        "type": "compare",
+        "title": "Two ways to start a job",
+        "columns": [
+          "Kind",
+          "Starts when",
+          "Example"
+        ],
+        "rows": [
+          [
+            "Event-driven",
+            "A message arrives",
+            "Resize an uploaded photo"
+          ],
+          [
+            "Schedule-driven",
+            "The clock hits a set time",
+            "Delete expired links at 02:00"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-sort-jobs-by-trigger",
+      "kind": "try",
+      "title": "Sort four jobs by trigger",
+      "md": "Ask what starts each job: a message or the clock.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-triggers",
+        "form": "sort",
+        "prompt_md": "Sort each job.",
+        "spec": {
+          "buckets": [
+            {
+              "id": "event",
+              "label": "Event-driven"
+            },
+            {
+              "id": "sched",
+              "label": "Schedule-driven"
+            }
+          ],
+          "items": [
+            {
+              "id": "a",
+              "md": "Make a thumbnail after an upload",
+              "bucket": "event",
+              "why_md": "The upload is the message that starts it."
+            },
+            {
+              "id": "b",
+              "md": "Rebuild the search index at 03:00 daily",
+              "bucket": "sched",
+              "why_md": "The clock starts it, whether or not anything happened."
+            },
+            {
+              "id": "c",
+              "md": "Email a password-reset link when asked",
+              "bucket": "event",
+              "why_md": "The user's request is the message that starts it."
+            },
+            {
+              "id": "d",
+              "md": "Send a weekly summary every Monday",
+              "bucket": "sched",
+              "why_md": "The calendar starts it, not a message."
+            }
+          ]
+        },
+        "explain_md": "The first and third jobs react to something a user did. The second and fourth wait for a time."
+      }
+    },
+    {
+      "id": "s-make-timed-job-safe-to-repeat",
+      "kind": "worked",
+      "title": "Make a timed job safe to repeat",
+      "md": "A schedule-driven job can start late, or twice if two servers both fire it. This invoice job must still send each invoice once.",
+      "block": {
+        "type": "worked_example",
+        "title": "Monthly invoices, run twice",
+        "problem_md": "500 customers have no March invoice. By mistake, the job runs twice.",
+        "steps": [
+          {
+            "md": "The job picks customers with no March invoice, sends each one, then records \"March invoiced\" for that customer.",
+            "why_md": "The record is what lets a repeat run see which work is finished."
+          },
+          {
+            "md": "The first run sends 500 invoices and records all 500."
+          },
+          {
+            "md": "The second run starts with the same query: customers with no March invoice."
+          }
+        ],
+        "answer_md": "Recording finished work is what makes a repeat run harmless."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-second-run",
+        "form": "fill",
+        "prompt_md": "Finish it.",
+        "spec": {
+          "text": "The second run sends {{1}} invoices.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "0",
+              "options": [
+                "0",
+                "500",
+                "1000"
+              ]
+            }
+          ]
+        },
+        "explain_md": "All 500 customers already have a March record, so the query returns nobody. The repeat run changes nothing."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A user uploads a video that takes 3 minutes to transcode. What does the API return, and where does the work run?",
+    "points": [
+      "A task queue lets workers do slow work outside the request path.",
+      "`202 Accepted` plus a job id means received, not finished; the client checks status.",
+      "Event-driven jobs start on a message; schedule-driven jobs start on a timer and must survive late or double runs."
+    ],
+    "pitfall": "Do not treat 202 as proof the work succeeded. The job can still fail later, so the client must check its status."
+  },
+  "deeper": [
+    {
+      "title": "Checking status without flooding the API",
+      "md": "A client that asks for status every second costs one request per second. With 1,000,000 jobs in flight at once, that is 1,000,000 requests per second, for answers that mostly say `running`.\n\nTwo fixes are common. Ask less often, for example every 5 seconds, which cuts the load to 200,000 requests per second. Or push the result to the client when the job finishes, for example with a webhook, a request the server sends to a URL the client gave it."
+    },
+    {
+      "title": "Why a job may run twice",
+      "md": "A worker can be killed after it finishes the work but before it confirms to the queue. The queue then gives the task to another worker, so the work runs twice. A timer can also fire on two servers at once. In both cases the safe design is the same: record what is done, and check that record before doing the work again.\n\nIn an interview, say it plainly: reply `202` with a job id, scale workers with the backlog, and make every job safe to repeat."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "The upload, the queued work and the later status check happen in order between four parties; a sequence shows the reply coming before the work."
+  },
+  "glossary": [
+    {
+      "term": "task queue",
+      "md": "A queue that holds units of work for workers to run outside the request path, so the API can reply before the work is done."
+    },
+    {
+      "term": "background job",
+      "md": "A unit of work run by a worker outside the request path, such as resizing an uploaded photo."
+    },
+    {
+      "term": "worker",
+      "md": "A program that takes tasks off a queue and runs them."
+    },
+    {
+      "term": "schedule-driven job",
+      "md": "A background job that runs when a timer fires, such as every night at 02:00, rather than when a message arrives."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-202-means-done",
+      "statement": "A 202 Accepted response means the work has finished.",
+      "tags": [
+        "kc-task-queue-off-request-path"
+      ]
+    },
+    {
+      "id": "mc-sched-runs-once",
+      "statement": "A scheduled job always runs exactly once, at exactly its set time.",
+      "tags": [
+        "kc-event-vs-schedule-jobs"
+      ]
+    },
+    {
+      "id": "mc-task-queue-faster",
+      "statement": "A task queue makes each job itself run faster.",
+      "tags": [
+        "kc-task-queue-off-request-path"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-task-vs-message",
+      "beat": "b-lesson",
+      "question": "How is a task queue different from a message queue?",
+      "match": [
+        "task queue",
+        "message queue",
+        "difference",
+        "same thing"
+      ],
+      "answer_md": "A task queue is a message queue used to hold jobs for workers. The new part is the pattern around it: the API replies 202 with a job id, and workers run the job and record its status.",
+      "deeper_md": "The queue itself behaves as before. What changes is what the messages mean: each one is a request to do work.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Queue versus the pattern",
+        "md": "A message queue stores messages until a consumer acknowledges them. A task queue uses that to store jobs, and adds a job id and a status the client can check.",
+        "verify": {
+          "id": "q-br-task-vs-message",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-task-queue-off-request-path"
+          ],
+          "prompt_md": "A resize task is added to a queue and workers run it. What does the client get back right away?",
+          "options": [
+            {
+              "id": "a",
+              "md": "A job id it can use to check status",
+              "correct": true,
+              "why_md": "Right. The reply comes before the work runs, so it can only hand back a way to follow it."
+            },
+            {
+              "id": "b",
+              "md": "The resized photo",
+              "correct": false,
+              "why_md": "The resize has not run yet when the reply is sent."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-202-meaning",
+      "beat": "b-lesson",
+      "question": "Does 202 mean the job worked?",
+      "match": [
+        "202",
+        "accepted",
+        "did it work",
+        "job succeeded"
+      ],
+      "answer_md": "No. 202 Accepted means the server received the request and will process it later. It says nothing about the result. The client learns the result from the job's status.",
+      "deeper_md": "A job can fail after the 202. That is why the status endpoint reports states such as running, done and failed.",
+      "bridge": {
+        "kind": "rewind",
+        "title": "What 202 promises",
+        "md": "The API has stored the task and issued a job id. The work comes later, and it may succeed or fail.",
+        "verify": {
+          "id": "q-br-202-meaning",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-task-queue-off-request-path"
+          ],
+          "prompt_md": "An API replies `202 Accepted`. What is known at that moment?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The request was received; the work has not finished",
+              "correct": true,
+              "why_md": "Right. 202 says the work was accepted, not completed."
+            },
+            {
+              "id": "b",
+              "md": "The work finished successfully",
+              "correct": false,
+              "why_md": "That would be a 200-style answer. 202 is sent before the work runs."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-run-twice",
+      "beat": "b-lesson",
+      "question": "Why would a scheduled job run twice?",
+      "match": [
+        "run twice",
+        "two servers",
+        "duplicate",
+        "twice"
+      ],
+      "answer_md": "Two servers can each run the same timer, or a restarted scheduler can fire a missed run again. The scheduler cannot promise exactly one run, so the job itself must be safe to repeat.",
+      "deeper_md": "A job that records finished work checks that record on every run, so a repeat finds nothing left to do.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "A repeat run",
+        "md": "Run 1 sends 500 invoices and records them. Run 2 looks for customers with no record and finds none, so it sends 0.",
+        "verify": {
+          "id": "q-br-run-twice",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-event-vs-schedule-jobs"
+          ],
+          "prompt_md": "A nightly job records each customer it has processed and skips recorded ones. It runs twice by mistake. What does the second run do?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Skips everyone already recorded",
+              "correct": true,
+              "why_md": "Right. The record shows the work is already done."
+            },
+            {
+              "id": "b",
+              "md": "Processes everyone again",
+              "correct": false,
+              "why_md": "That would happen only if the job kept no record of finished work."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-task-retries",
+      "kind": "mechanism",
+      "title": "Retries, backoff and dead-letter queues",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-task-polling",
+      "kind": "math",
+      "title": "Polling load versus push for job status",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-task-queues-background-jobs",
   "version": 1,
@@ -68,5 +510,332 @@
       "entry": "messaging/async-request-reply"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-task-queues-background-jobs"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Task queues and background jobs",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Task queues and background jobs",
+          "kcs": [
+            "kc-task-queue-off-request-path",
+            "kc-event-vs-schedule-jobs"
+          ],
+          "est_minutes": 17,
+          "blocks": [
+            {
+              "id": "blk-sd-task-queues-background-jobs-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A shop's upload endpoint resizes each photo into five sizes before it replies. The resize takes 6 seconds, so the user stares at a spinner, and a crash mid-resize fails the whole upload. How should the API behave instead?"
+              }
+            },
+            {
+              "id": "blk-sd-task-queues-background-jobs-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-upload",
+                "form": "pick",
+                "prompt_md": "What should the upload API do?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Resize first, then reply `200 OK` after about 6 seconds",
+                      "why_md": "That would keep the user waiting, and a slow or crashed resize would hold up the reply."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Save the photo, queue a resize task, and reply `202 Accepted` with a job id",
+                      "why_md": "The reply is quick, and the resize happens elsewhere. The job id lets the client check on it later.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Reply `202 Accepted` and tell the user the resize is finished",
+                      "why_md": "That would be untrue: 202 means received, not finished. The resize has not run yet.",
+                      "misconception": "mc-202-means-done"
+                    }
+                  ]
+                },
+                "explain_md": "The user does not need the resized files to finish the upload. The API can save the photo, hand the resize to something else, and reply at once with a way to check progress."
+              }
+            },
+            {
+              "id": "blk-sd-task-queues-background-jobs-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "A **task queue** holds units of work, called **background jobs**, that **workers** run outside the request path. The API then replies `202 Accepted` with a job id instead of waiting for the work."
+              }
+            },
+            {
+              "id": "blk-sd-task-queues-background-jobs-upload-returns-before-resize-01",
+              "block": {
+                "type": "prose",
+                "title": "The upload returns before the resize runs",
+                "md": "The API saves the photo, puts a resize task on the queue and replies at once.\n\n1. Upload: the API replies `202 Accepted` with job id `j-17`. The status means \"received\", not \"finished\".\n2. Work: a worker takes the task off the queue and resizes the photo (6 s).\n3. Status: the client asks `GET /jobs/j-17` and sees `running`, then `done`."
+              }
+            },
+            {
+              "id": "blk-sd-task-queues-background-jobs-upload-returns-before-resize-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-upload-job",
+                "kind": "sequence",
+                "title": "One upload as a background job",
+                "alt": "The client posts a photo. The API adds a resize task to the queue and replies 202 with job id j-17. A worker takes the task and resizes the photo. Later the client asks for the job status and the API replies done.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "c",
+                      "label": "Client"
+                    },
+                    {
+                      "id": "api",
+                      "label": "API"
+                    },
+                    {
+                      "id": "q",
+                      "label": "Task queue"
+                    },
+                    {
+                      "id": "w",
+                      "label": "Worker"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "c",
+                      "to": "api",
+                      "label": "POST photo",
+                      "step": 1
+                    },
+                    {
+                      "from": "api",
+                      "to": "q",
+                      "label": "add resize task",
+                      "step": 1
+                    },
+                    {
+                      "from": "api",
+                      "to": "c",
+                      "kind": "reply",
+                      "label": "202, job id j-17",
+                      "step": 1
+                    },
+                    {
+                      "from": "w",
+                      "to": "q",
+                      "label": "take task",
+                      "step": 2
+                    },
+                    {
+                      "from": "w",
+                      "kind": "note",
+                      "label": "resize photo, 6 s",
+                      "step": 2
+                    },
+                    {
+                      "from": "c",
+                      "to": "api",
+                      "label": "GET /jobs/j-17",
+                      "step": 3
+                    },
+                    {
+                      "from": "api",
+                      "to": "c",
+                      "kind": "reply",
+                      "label": "status: done",
+                      "step": 3,
+                      "detail": "Earlier checks would say running."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-task-queues-background-jobs-message-or-timer-starts-job-01",
+              "block": {
+                "type": "prose",
+                "title": "A message or a timer starts a job",
+                "md": "An event-driven job runs when a message arrives, like the resize above. A **schedule-driven job** runs when a timer fires, such as every night at 02:00.\n\nThe same workers can run both. Only the trigger differs."
+              }
+            },
+            {
+              "id": "blk-sd-task-queues-background-jobs-message-or-timer-starts-job-02",
+              "block": {
+                "type": "compare",
+                "title": "Two ways to start a job",
+                "columns": [
+                  "Kind",
+                  "Starts when",
+                  "Example"
+                ],
+                "rows": [
+                  [
+                    "Event-driven",
+                    "A message arrives",
+                    "Resize an uploaded photo"
+                  ],
+                  [
+                    "Schedule-driven",
+                    "The clock hits a set time",
+                    "Delete expired links at 02:00"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-task-queues-background-jobs-sort-jobs-by-trigger-01",
+              "block": {
+                "type": "prose",
+                "title": "Sort four jobs by trigger",
+                "md": "Ask what starts each job: a message or the clock."
+              }
+            },
+            {
+              "id": "blk-sd-task-queues-background-jobs-sort-jobs-by-trigger-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-triggers",
+                "form": "sort",
+                "prompt_md": "Sort each job.",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "event",
+                      "label": "Event-driven"
+                    },
+                    {
+                      "id": "sched",
+                      "label": "Schedule-driven"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "Make a thumbnail after an upload",
+                      "bucket": "event",
+                      "why_md": "The upload is the message that starts it."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Rebuild the search index at 03:00 daily",
+                      "bucket": "sched",
+                      "why_md": "The clock starts it, whether or not anything happened."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Email a password-reset link when asked",
+                      "bucket": "event",
+                      "why_md": "The user's request is the message that starts it."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Send a weekly summary every Monday",
+                      "bucket": "sched",
+                      "why_md": "The calendar starts it, not a message."
+                    }
+                  ]
+                },
+                "explain_md": "The first and third jobs react to something a user did. The second and fourth wait for a time."
+              }
+            },
+            {
+              "id": "blk-sd-task-queues-background-jobs-make-timed-job-safe-to-repeat-01",
+              "block": {
+                "type": "prose",
+                "title": "Make a timed job safe to repeat",
+                "md": "A schedule-driven job can start late, or twice if two servers both fire it. This invoice job must still send each invoice once."
+              }
+            },
+            {
+              "id": "blk-sd-task-queues-background-jobs-make-timed-job-safe-to-repeat-02",
+              "block": {
+                "type": "worked_example",
+                "title": "Monthly invoices, run twice",
+                "problem_md": "500 customers have no March invoice. By mistake, the job runs twice.",
+                "steps": [
+                  {
+                    "md": "The job picks customers with no March invoice, sends each one, then records \"March invoiced\" for that customer.",
+                    "why_md": "The record is what lets a repeat run see which work is finished."
+                  },
+                  {
+                    "md": "The first run sends 500 invoices and records all 500."
+                  },
+                  {
+                    "md": "The second run starts with the same query: customers with no March invoice."
+                  }
+                ],
+                "answer_md": "Recording finished work is what makes a repeat run harmless."
+              }
+            },
+            {
+              "id": "blk-sd-task-queues-background-jobs-make-timed-job-safe-to-repeat-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-second-run",
+                "form": "fill",
+                "prompt_md": "Finish it.",
+                "spec": {
+                  "text": "The second run sends {{1}} invoices.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "0",
+                      "options": [
+                        "0",
+                        "500",
+                        "1000"
+                      ]
+                    }
+                  ]
+                },
+                "explain_md": "All 500 customers already have a March record, so the query returns nobody. The repeat run changes nothing."
+              }
+            },
+            {
+              "id": "blk-sd-task-queues-background-jobs-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A user uploads a video that takes 3 minutes to transcode. What does the API return, and where does the work run?",
+                "points": [
+                  "A task queue lets workers do slow work outside the request path.",
+                  "`202 Accepted` plus a job id means received, not finished; the client checks status.",
+                  "Event-driven jobs start on a message; schedule-driven jobs start on a timer and must survive late or double runs."
+                ],
+                "pitfall": "Do not treat 202 as proof the work succeeded. The job can still fail later, so the client must check its status."
+              }
+            },
+            {
+              "id": "blk-sd-task-queues-background-jobs-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Checking status without flooding the API",
+                "md": "A client that asks for status every second costs one request per second. With 1,000,000 jobs in flight at once, that is 1,000,000 requests per second, for answers that mostly say `running`.\n\nTwo fixes are common. Ask less often, for example every 5 seconds, which cuts the load to 200,000 requests per second. Or push the result to the client when the job finishes, for example with a webhook, a request the server sends to a URL the client gave it."
+              }
+            },
+            {
+              "id": "blk-sd-task-queues-background-jobs-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Why a job may run twice",
+                "md": "A worker can be killed after it finishes the work but before it confirms to the queue. The queue then gives the task to another worker, so the work runs twice. A timer can also fire on two servers at once. In both cases the safe design is the same: record what is done, and check that record before doing the work again.\n\nIn an interview, say it plainly: reply `202` with a job id, scale workers with the backlog, and make every job safe to repeat."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
