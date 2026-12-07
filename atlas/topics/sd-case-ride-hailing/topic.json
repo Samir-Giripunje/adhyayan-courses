@@ -1,4 +1,432 @@
 {
+  "hook": {
+    "md": "A ride-hailing app has 1,000,000 drivers online. Each driver's phone sends its location every 4 seconds, and the system keeps only the latest one. A rider then asks for a car nearby. How many location writes per second does the system receive?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-location-writes",
+      "form": "number",
+      "prompt_md": "About how many location writes per second?",
+      "spec": {
+        "min": 0,
+        "max": 500000,
+        "step": 10000,
+        "unit": "writes per second",
+        "start": 100000,
+        "answer": 250000,
+        "tolerance": 20000
+      },
+      "explain_md": "Each of 1,000,000 drivers sends one update every 4 seconds: 1,000,000 ÷ 4 = 250,000 writes per second. This is the main load."
+    }
+  },
+  "answer": "**Ride hailing design** keeps each driver's latest **location update** in memory by geohash cell, then **driver matching** finds a nearby available driver, claims that driver atomically and offers the trip.",
+  "flow": [
+    {
+      "id": "s-updates-are-main-load",
+      "kind": "example",
+      "title": "Location updates are the main write load",
+      "md": "1,000,000 drivers, one update every 4 seconds: 1,000,000 ÷ 4 = 250,000 writes per second. Only the latest position matters, so each update overwrites the last. The latest location is kept in memory, keyed by geohash cell, not in a relational database.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-ride-architecture",
+        "kind": "architecture",
+        "title": "Where locations and trips live",
+        "alt": "Driver apps send location updates to a location service, which overwrites the latest position in an in-memory location store. A matching service reads nearby cells from that store when a rider asks for a ride, and saves the trip in a trip database.",
+        "spec": {
+          "nodes": [
+            {
+              "id": "drv",
+              "type": "client",
+              "label": "Driver app"
+            },
+            {
+              "id": "loc",
+              "type": "service",
+              "label": "Location service"
+            },
+            {
+              "id": "mem",
+              "type": "cache",
+              "label": "Location store",
+              "sub": "latest, by cell"
+            },
+            {
+              "id": "rid",
+              "type": "client",
+              "label": "Rider app"
+            },
+            {
+              "id": "mat",
+              "type": "service",
+              "label": "Matching service"
+            },
+            {
+              "id": "trip",
+              "type": "db",
+              "label": "Trip database"
+            }
+          ],
+          "edges": [
+            {
+              "from": "drv",
+              "to": "loc",
+              "label": "update every 4 s"
+            },
+            {
+              "from": "loc",
+              "to": "mem",
+              "label": "overwrite latest"
+            },
+            {
+              "from": "rid",
+              "to": "mat",
+              "label": "request ride"
+            },
+            {
+              "from": "mat",
+              "to": "mem",
+              "label": "read nearby cells"
+            },
+            {
+              "from": "mat",
+              "to": "trip",
+              "label": "save trip"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-nine-cells-not-enough",
+      "kind": "worked",
+      "title": "Query every cell the radius touches",
+      "md": "Matching starts with a search radius around the rider.",
+      "block": {
+        "type": "worked_example",
+        "title": "A 3 km search",
+        "problem_md": "A rider wants drivers within 3 km. Geohash cells are 1.2 km wide. Is the rider's cell plus its 8 neighbours enough?",
+        "steps": [
+          {
+            "md": "The worst case is a rider at the edge of their own cell. The 3 × 3 block then reaches only one cell width, 1.2 km, beyond that edge.",
+            "why_md": "Neighbours add one cell width on each side, no more."
+          },
+          {
+            "md": "A driver 2 km away on that side is inside the 3 km radius but outside the block, so 9 cells can miss them."
+          },
+          {
+            "md": "So query every cell that intersects the circle, then filter by exact distance and availability."
+          }
+        ],
+        "answer_md": "Nine cells are enough only when cells are at least as large as the radius."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-block-reach",
+        "form": "fill",
+        "prompt_md": "Finish the check.",
+        "spec": {
+          "text": "At the edge of its cell, a 3 × 3 block of 1.2 km cells reaches only {{1}} km that way.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "1.2",
+              "options": [
+                "1.2",
+                "3",
+                "3.6"
+              ]
+            }
+          ]
+        },
+        "explain_md": "The block adds one neighbour cell, 1.2 km, beyond the rider's cell on that side. The radius is 3 km, so cells can be missed."
+      }
+    },
+    {
+      "id": "s-order-matching-steps",
+      "kind": "try",
+      "title": "Order the matcher's steps",
+      "md": "After the cells are chosen, the matcher still has work to do.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-order-matching",
+        "form": "order",
+        "prompt_md": "Put the matcher's steps in order.",
+        "spec": {
+          "items": [
+            {
+              "id": "a",
+              "md": "Offer the trip to the best driver, with a timeout"
+            },
+            {
+              "id": "b",
+              "md": "Read the drivers in the intersecting cells"
+            },
+            {
+              "id": "c",
+              "md": "Rank the remaining drivers by ETA"
+            },
+            {
+              "id": "d",
+              "md": "Drop drivers who are too far or not available"
+            }
+          ]
+        },
+        "explain_md": "Read the cells first. Filter by exact distance and availability, rank what is left by ETA, then offer to one driver at a time. If the timeout passes, offer to the next."
+      }
+    },
+    {
+      "id": "s-atomic-claim-stops-double",
+      "kind": "example",
+      "title": "An atomic claim stops double dispatch",
+      "md": "Two riders may pick the same nearest driver. The matcher claims a driver with one atomic conditional update: set status to 'offered' only if it is still 'available'.\n\n1. Matcher A's claim succeeds.\n2. Matcher B's claim fails, because the status is no longer 'available'. B moves to the next driver.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-atomic-claim",
+        "kind": "sequence",
+        "title": "Two matchers, one driver",
+        "alt": "Matcher A asks the driver record to set the status to offered only if it is available, and gets a success reply. Matcher B then makes the same request and is refused because the status is already offered.",
+        "spec": {
+          "participants": [
+            {
+              "id": "a",
+              "label": "Matcher A"
+            },
+            {
+              "id": "b",
+              "label": "Matcher B"
+            },
+            {
+              "id": "d",
+              "label": "Driver record",
+              "sub": "available"
+            }
+          ],
+          "messages": [
+            {
+              "from": "a",
+              "to": "d",
+              "label": "offer if available",
+              "step": 1
+            },
+            {
+              "from": "d",
+              "to": "a",
+              "kind": "reply",
+              "label": "claimed",
+              "step": 1
+            },
+            {
+              "from": "b",
+              "to": "d",
+              "label": "offer if available",
+              "step": 2
+            },
+            {
+              "from": "d",
+              "to": "b",
+              "kind": "reply",
+              "label": "refused: already offered",
+              "step": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-trip-states-pay-later",
+      "kind": "try",
+      "title": "Predict a failed payment",
+      "md": "A trip moves through requested, accepted, in progress, completed and paid. Each change is saved durably. Payment runs asynchronously after the trip ends.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-failed-payment",
+        "form": "pick",
+        "prompt_md": "A rider's card is declined after the trip ends. What happens to the trip record?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "It stays completed, and payment is retried in the background.",
+              "why_md": "Payment is a separate step after the trip, so a failure does not undo a trip that happened.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "It goes back to in progress until payment works.",
+              "why_md": "That would mean payment blocks the trip, but it runs after the trip ends.",
+              "misconception": "mc-ride-payment-blocks-trip"
+            },
+            {
+              "id": "c",
+              "md": "It is deleted so the driver can take another trip.",
+              "why_md": "That would erase a trip that took place and the money owed for it."
+            }
+          ]
+        },
+        "explain_md": "The completed state is saved on its own. Payment is a later step that can fail and be retried without changing the trip."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "Which load dominates, how does the matcher avoid missing nearby drivers, and how does it avoid giving one driver two trips?",
+    "points": [
+      "Driver updates dominate: 250,000 writes per second, kept in memory by geohash cell.",
+      "Query every cell the radius intersects, filter by exact distance and availability, rank by ETA.",
+      "Claim a driver with an atomic conditional update; the second claim fails."
+    ],
+    "pitfall": "Do not read a driver's status and then write it as two steps. Two matchers can both read 'available'.",
+    "formula": "updates per second = active drivers ÷ seconds between updates"
+  },
+  "deeper": [
+    {
+      "title": "What may be lost, and what may not",
+      "md": "If a location node fails, its latest positions are lost. That is tolerable: every driver sends a new update within about 4 seconds, so the store refills itself. Trip state is different. A trip that was accepted or completed must survive a crash, so its transitions go to a durable database."
+    },
+    {
+      "title": "The bandwidth of updates",
+      "md": "If an update is about 100 bytes, 250,000 updates per second is 25,000,000 bytes per second, about 25 MB per second. That is a small amount of traffic for a fleet of servers. The count of writes is the harder part, which is why memory is used."
+    }
+  ],
+  "visual_fit": {
+    "kind": "architecture",
+    "why": "The case is about which parts hold which data, and an architecture picture shows locations in memory and trips in a database."
+  },
+  "glossary": [
+    {
+      "term": "ride hailing design",
+      "md": "A design that tracks drivers' locations, matches riders to nearby drivers, and records each trip through its states."
+    },
+    {
+      "term": "location update",
+      "md": "A small message a driver's phone sends every few seconds with its current position."
+    },
+    {
+      "term": "driver matching",
+      "md": "Finding, ranking and offering a trip to an available driver near a rider, one driver at a time."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-ride-sql-locations",
+      "statement": "Driver locations belong in a relational database, like other records.",
+      "tags": [
+        "kc-ride-location-updates"
+      ]
+    },
+    {
+      "id": "mc-ride-nine-cells",
+      "statement": "The rider's cell plus its 8 neighbours always covers the search radius.",
+      "tags": [
+        "kc-ride-matching"
+      ]
+    },
+    {
+      "id": "mc-ride-check-then-set",
+      "statement": "Reading a driver's status and then writing it is enough to prevent double dispatch.",
+      "tags": [
+        "kc-ride-double-dispatch"
+      ]
+    },
+    {
+      "id": "mc-ride-payment-blocks-trip",
+      "statement": "A trip is not complete until payment has succeeded.",
+      "tags": [
+        "kc-ride-trip-state"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-ride-why-memory",
+      "beat": "b-lesson",
+      "question": "Why not keep driver locations in a normal database?",
+      "match": [
+        "relational database",
+        "why memory",
+        "sql",
+        "normal database"
+      ],
+      "answer_md": "250,000 writes per second is a heavy load for a relational database, and each location is stale after 4 seconds. An in-memory store keyed by geohash cell handles the writes, and a lost position is replaced by the next update.",
+      "deeper_md": "The matcher also needs fast reads of all drivers in a cell, which a key per cell gives directly.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Location versus trip",
+        "md": "A location is replaced every 4 seconds, so losing it costs little. A trip's state records what happened and who owes what, so it goes to a durable database.",
+        "verify": {
+          "id": "q-br-ride-memory",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-ride-location-updates"
+          ],
+          "prompt_md": "Which data can the system afford to lose if a location node fails?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The latest driver positions",
+              "correct": true,
+              "why_md": "Right. Drivers resend within seconds."
+            },
+            {
+              "id": "b",
+              "md": "Completed trip records",
+              "correct": false,
+              "why_md": "They record what happened and must be durable."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-ride-offer-timeout",
+      "beat": "b-lesson",
+      "question": "What if the driver ignores the offer?",
+      "match": [
+        "driver ignores",
+        "no response",
+        "timeout",
+        "does not respond"
+      ],
+      "answer_md": "The offer has a timeout. When it passes, the driver's status goes back to available and the matcher offers the trip to the next driver on the ranked list.",
+      "deeper_md": "Offering to one driver at a time keeps one trip from being accepted by several drivers.",
+      "bridge": {
+        "kind": "rewind",
+        "title": "One offer at a time",
+        "md": "Offer to the best driver. Wait for the timeout. If there is no answer, release that driver and offer to the second best.",
+        "verify": {
+          "id": "q-br-ride-timeout",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-ride-matching"
+          ],
+          "prompt_md": "A driver does not answer an offer before the timeout. What does the matcher do?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Release that driver and offer the trip to the next ranked driver",
+              "correct": true,
+              "why_md": "Right. The ranked list gives the next candidate."
+            },
+            {
+              "id": "b",
+              "md": "Cancel the rider's request",
+              "correct": false,
+              "why_md": "Other drivers may be nearby, so the request continues."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-ride-rider-map-push",
+      "kind": "implementation",
+      "title": "Pushing driver positions to the rider's map",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-case-ride-hailing",
   "version": 1,
@@ -72,5 +500,375 @@
       "entry": "system-design-interview-problems/design-uber"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-case-ride-hailing/exit-1",
+    "sd-case-ride-hailing/exit-2",
+    "sd-case-ride-hailing/exit-3",
+    "sd-case-ride-hailing/exit-4"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-case-ride-hailing"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Case study: ride hailing (Uber)",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Case study: ride hailing (Uber)",
+          "kcs": [
+            "kc-ride-location-updates",
+            "kc-ride-matching",
+            "kc-ride-double-dispatch",
+            "kc-ride-trip-state"
+          ],
+          "est_minutes": 36,
+          "blocks": [
+            {
+              "id": "blk-sd-case-ride-hailing-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A ride-hailing app has 1,000,000 drivers online. Each driver's phone sends its location every 4 seconds, and the system keeps only the latest one. A rider then asks for a car nearby. How many location writes per second does the system receive?"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-location-writes",
+                "form": "number",
+                "prompt_md": "About how many location writes per second?",
+                "spec": {
+                  "min": 0,
+                  "max": 500000,
+                  "step": 10000,
+                  "unit": "writes per second",
+                  "start": 100000,
+                  "answer": 250000,
+                  "tolerance": 20000
+                },
+                "explain_md": "Each of 1,000,000 drivers sends one update every 4 seconds: 1,000,000 ÷ 4 = 250,000 writes per second. This is the main load."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "**Ride hailing design** keeps each driver's latest **location update** in memory by geohash cell, then **driver matching** finds a nearby available driver, claims that driver atomically and offers the trip."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-updates-are-main-load-01",
+              "block": {
+                "type": "prose",
+                "title": "Location updates are the main write load",
+                "md": "1,000,000 drivers, one update every 4 seconds: 1,000,000 ÷ 4 = 250,000 writes per second. Only the latest position matters, so each update overwrites the last. The latest location is kept in memory, keyed by geohash cell, not in a relational database."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-updates-are-main-load-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-ride-architecture",
+                "kind": "architecture",
+                "title": "Where locations and trips live",
+                "alt": "Driver apps send location updates to a location service, which overwrites the latest position in an in-memory location store. A matching service reads nearby cells from that store when a rider asks for a ride, and saves the trip in a trip database.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "drv",
+                      "type": "client",
+                      "label": "Driver app"
+                    },
+                    {
+                      "id": "loc",
+                      "type": "service",
+                      "label": "Location service"
+                    },
+                    {
+                      "id": "mem",
+                      "type": "cache",
+                      "label": "Location store",
+                      "sub": "latest, by cell"
+                    },
+                    {
+                      "id": "rid",
+                      "type": "client",
+                      "label": "Rider app"
+                    },
+                    {
+                      "id": "mat",
+                      "type": "service",
+                      "label": "Matching service"
+                    },
+                    {
+                      "id": "trip",
+                      "type": "db",
+                      "label": "Trip database"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "drv",
+                      "to": "loc",
+                      "label": "update every 4 s"
+                    },
+                    {
+                      "from": "loc",
+                      "to": "mem",
+                      "label": "overwrite latest"
+                    },
+                    {
+                      "from": "rid",
+                      "to": "mat",
+                      "label": "request ride"
+                    },
+                    {
+                      "from": "mat",
+                      "to": "mem",
+                      "label": "read nearby cells"
+                    },
+                    {
+                      "from": "mat",
+                      "to": "trip",
+                      "label": "save trip"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-nine-cells-not-enough-01",
+              "block": {
+                "type": "prose",
+                "title": "Query every cell the radius touches",
+                "md": "Matching starts with a search radius around the rider."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-nine-cells-not-enough-02",
+              "block": {
+                "type": "worked_example",
+                "title": "A 3 km search",
+                "problem_md": "A rider wants drivers within 3 km. Geohash cells are 1.2 km wide. Is the rider's cell plus its 8 neighbours enough?",
+                "steps": [
+                  {
+                    "md": "The worst case is a rider at the edge of their own cell. The 3 × 3 block then reaches only one cell width, 1.2 km, beyond that edge.",
+                    "why_md": "Neighbours add one cell width on each side, no more."
+                  },
+                  {
+                    "md": "A driver 2 km away on that side is inside the 3 km radius but outside the block, so 9 cells can miss them."
+                  },
+                  {
+                    "md": "So query every cell that intersects the circle, then filter by exact distance and availability."
+                  }
+                ],
+                "answer_md": "Nine cells are enough only when cells are at least as large as the radius."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-nine-cells-not-enough-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-block-reach",
+                "form": "fill",
+                "prompt_md": "Finish the check.",
+                "spec": {
+                  "text": "At the edge of its cell, a 3 × 3 block of 1.2 km cells reaches only {{1}} km that way.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "1.2",
+                      "options": [
+                        "1.2",
+                        "3",
+                        "3.6"
+                      ]
+                    }
+                  ]
+                },
+                "explain_md": "The block adds one neighbour cell, 1.2 km, beyond the rider's cell on that side. The radius is 3 km, so cells can be missed."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-order-matching-steps-01",
+              "block": {
+                "type": "prose",
+                "title": "Order the matcher's steps",
+                "md": "After the cells are chosen, the matcher still has work to do."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-order-matching-steps-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-order-matching",
+                "form": "order",
+                "prompt_md": "Put the matcher's steps in order.",
+                "spec": {
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "Offer the trip to the best driver, with a timeout"
+                    },
+                    {
+                      "id": "b",
+                      "md": "Read the drivers in the intersecting cells"
+                    },
+                    {
+                      "id": "c",
+                      "md": "Rank the remaining drivers by ETA"
+                    },
+                    {
+                      "id": "d",
+                      "md": "Drop drivers who are too far or not available"
+                    }
+                  ]
+                },
+                "explain_md": "Read the cells first. Filter by exact distance and availability, rank what is left by ETA, then offer to one driver at a time. If the timeout passes, offer to the next."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-atomic-claim-stops-double-01",
+              "block": {
+                "type": "prose",
+                "title": "An atomic claim stops double dispatch",
+                "md": "Two riders may pick the same nearest driver. The matcher claims a driver with one atomic conditional update: set status to 'offered' only if it is still 'available'.\n\n1. Matcher A's claim succeeds.\n2. Matcher B's claim fails, because the status is no longer 'available'. B moves to the next driver."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-atomic-claim-stops-double-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-atomic-claim",
+                "kind": "sequence",
+                "title": "Two matchers, one driver",
+                "alt": "Matcher A asks the driver record to set the status to offered only if it is available, and gets a success reply. Matcher B then makes the same request and is refused because the status is already offered.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "a",
+                      "label": "Matcher A"
+                    },
+                    {
+                      "id": "b",
+                      "label": "Matcher B"
+                    },
+                    {
+                      "id": "d",
+                      "label": "Driver record",
+                      "sub": "available"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "a",
+                      "to": "d",
+                      "label": "offer if available",
+                      "step": 1
+                    },
+                    {
+                      "from": "d",
+                      "to": "a",
+                      "kind": "reply",
+                      "label": "claimed",
+                      "step": 1
+                    },
+                    {
+                      "from": "b",
+                      "to": "d",
+                      "label": "offer if available",
+                      "step": 2
+                    },
+                    {
+                      "from": "d",
+                      "to": "b",
+                      "kind": "reply",
+                      "label": "refused: already offered",
+                      "step": 2
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-trip-states-pay-later-01",
+              "block": {
+                "type": "prose",
+                "title": "Predict a failed payment",
+                "md": "A trip moves through requested, accepted, in progress, completed and paid. Each change is saved durably. Payment runs asynchronously after the trip ends."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-trip-states-pay-later-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-failed-payment",
+                "form": "pick",
+                "prompt_md": "A rider's card is declined after the trip ends. What happens to the trip record?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "It stays completed, and payment is retried in the background.",
+                      "why_md": "Payment is a separate step after the trip, so a failure does not undo a trip that happened.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "It goes back to in progress until payment works.",
+                      "why_md": "That would mean payment blocks the trip, but it runs after the trip ends.",
+                      "misconception": "mc-ride-payment-blocks-trip"
+                    },
+                    {
+                      "id": "c",
+                      "md": "It is deleted so the driver can take another trip.",
+                      "why_md": "That would erase a trip that took place and the money owed for it."
+                    }
+                  ]
+                },
+                "explain_md": "The completed state is saved on its own. Payment is a later step that can fail and be retried without changing the trip."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Which load dominates, how does the matcher avoid missing nearby drivers, and how does it avoid giving one driver two trips?",
+                "points": [
+                  "Driver updates dominate: 250,000 writes per second, kept in memory by geohash cell.",
+                  "Query every cell the radius intersects, filter by exact distance and availability, rank by ETA.",
+                  "Claim a driver with an atomic conditional update; the second claim fails."
+                ],
+                "pitfall": "Do not read a driver's status and then write it as two steps. Two matchers can both read 'available'.",
+                "formula": "updates per second = active drivers ÷ seconds between updates"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "What may be lost, and what may not",
+                "md": "If a location node fails, its latest positions are lost. That is tolerable: every driver sends a new update within about 4 seconds, so the store refills itself. Trip state is different. A trip that was accepted or completed must survive a crash, so its transitions go to a durable database."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The bandwidth of updates",
+                "md": "If an update is about 100 bytes, 250,000 updates per second is 25,000,000 bytes per second, about 25 MB per second. That is a small amount of traffic for a fleet of servers. The count of writes is the harder part, which is why memory is used."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

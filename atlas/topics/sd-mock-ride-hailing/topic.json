@@ -1,4 +1,455 @@
 {
+  "hook": {
+    "md": "A mock interviewer says: design ride hailing for 5M drivers and 20M rides a day. One driver in five is online at peak. Each online driver sends a location update every 4 seconds. Before choosing any database, you estimate the load.",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-writes",
+      "form": "number",
+      "prompt_md": "About how many location writes per second?",
+      "spec": {
+        "min": 0,
+        "max": 1000000,
+        "step": 25000,
+        "unit": "writes per second",
+        "start": 100000,
+        "answer": 250000,
+        "tolerance": 25000
+      },
+      "explain_md": "5M ÷ 5 = 1M drivers online. Each writes once every 4 seconds: 1,000,000 ÷ 4 = 250,000 writes per second."
+    }
+  },
+  "answer": "A **mock** ride hailing answer scopes the four steps of a trip, then defends an estimate, a spatial index and an atomic driver claim. Each part comes with its numbers and one reason.",
+  "flow": [
+    {
+      "id": "s-driver-updates-set-write-load",
+      "kind": "worked",
+      "title": "Driver updates set the write load",
+      "md": "Assume 1M drivers online, a location update every 4 seconds, and 100 bytes per driver.",
+      "block": {
+        "type": "worked_example",
+        "title": "Sizing ride hailing",
+        "problem_md": "1M drivers are online and 20M rides are requested a day. What load and memory does that give?",
+        "steps": [
+          {
+            "md": "Location writes: 1,000,000 ÷ 4 s = **250,000 per second**.",
+            "why_md": "Only the latest position matters, so a store held in memory and keyed by geohash cell fits this write rate."
+          },
+          {
+            "md": "Ride requests: 20M ÷ 10⁵ s = **200 per second**. Location writes are 1,250 times more.",
+            "why_md": "The write load comes from locations, not from trips."
+          },
+          {
+            "md": "Memory: 1M drivers × 100 bytes = **100 MB** of latest positions."
+          }
+        ],
+        "answer_md": "250,000 location writes and 200 ride requests per second; 100 MB of positions."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-update-5s",
+        "form": "fill",
+        "prompt_md": "Finish the estimate.",
+        "spec": {
+          "text": "If drivers update every 5 seconds instead of 4, 1M online drivers give {{1}} writes per second.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "200000",
+              "numeric": true,
+              "tolerance": 1000
+            }
+          ]
+        },
+        "explain_md": "1,000,000 ÷ 5 = 200,000 writes per second. A longer interval lowers the load but makes positions staler."
+      }
+    },
+    {
+      "id": "s-trip-four-steps-then-payment",
+      "kind": "example",
+      "title": "A trip is four steps, then payment",
+      "md": "Scope the mock to one trip's four steps: request, match, track and complete. Payment is shown only as an asynchronous step after the trip ends, so a slow payment never delays a rider or driver.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-trip-scope",
+        "kind": "flow",
+        "title": "One trip in scope",
+        "alt": "A trip runs through four steps in order: request, match, track and complete. After complete, a dashed asynchronous arrow leads to payment, which sits outside the request path.",
+        "spec": {
+          "nodes": [
+            {
+              "id": "r",
+              "label": "Request"
+            },
+            {
+              "id": "m",
+              "label": "Match"
+            },
+            {
+              "id": "t",
+              "label": "Track"
+            },
+            {
+              "id": "c",
+              "label": "Complete"
+            },
+            {
+              "id": "p",
+              "label": "Payment",
+              "shape": "pill"
+            }
+          ],
+          "edges": [
+            {
+              "from": "r",
+              "to": "m"
+            },
+            {
+              "from": "m",
+              "to": "t"
+            },
+            {
+              "from": "t",
+              "to": "c"
+            },
+            {
+              "from": "c",
+              "to": "p",
+              "label": "async",
+              "dashed": true
+            }
+          ],
+          "direction": "LR"
+        }
+      }
+    },
+    {
+      "id": "s-search-every-cell-radius-touches",
+      "kind": "explain",
+      "title": "Search every cell the radius touches",
+      "md": "State the index with its numbers. A 6-character geohash cell is about 1.2 km × 0.6 km; a 5-character cell is about 5 km wide. For a 1 km search radius, choose 5 characters: the rider's cell and its 8 neighbours cover the circle. Then drop drivers who are unavailable or farther than 1 km by exact distance. A quadtree is the alternative: it splits busy squares into four smaller ones."
+    },
+    {
+      "id": "s-test-nine-cell-rule",
+      "kind": "try",
+      "title": "Test the nine-cell rule",
+      "md": "The rider searches a 1 km radius, but the index uses 6-character cells (1.2 km × 0.6 km).",
+      "turn": {
+        "type": "turn",
+        "id": "tn-nine-cells",
+        "form": "pick",
+        "prompt_md": "Do the rider's cell and its 8 neighbours always cover the circle?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Yes: nine cells cover any radius",
+              "why_md": "That would mean cell size never matters. A 0.6 km tall cell leaves part of a 1 km circle outside the nine.",
+              "misconception": "mc-mock-ride-nine-cells-always"
+            },
+            {
+              "id": "b",
+              "md": "No: the cells are smaller than the radius, so the circle reaches past the neighbours",
+              "correct": true,
+              "why_md": "The circle can reach 1 km from the rider, further than one 0.6 km cell, so more cells must be queried."
+            },
+            {
+              "id": "c",
+              "md": "Yes: the exact-distance filter adds the missing cells",
+              "why_md": "A filter only removes drivers from cells already fetched; it cannot add cells you never queried."
+            }
+          ]
+        },
+        "explain_md": "The rule holds only when cells are at least as large as the radius. Otherwise, list every cell the circle touches, then filter by exact distance."
+      }
+    },
+    {
+      "id": "s-atomic-claim-stops-double-dispatch",
+      "kind": "explain",
+      "title": "An atomic claim stops double dispatch",
+      "md": "Two matchers want the same free driver, D7.\n\n1. Matcher A sets D7 to offered only if D7 is still available. It succeeds.\n2. Matcher B makes the same claim. D7 is now offered, so the condition fails and B tries the next driver.\n3. If A crashes mid-offer, the claim expires at its offer timeout (15 seconds after it was made). D7 becomes available again.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-atomic-claim",
+        "kind": "sequence",
+        "title": "Two matchers, one driver",
+        "alt": "Matcher A asks the driver store to claim D7 if available and succeeds. Matcher B makes the same claim and is refused. Matcher A then crashes, and the offer expires so D7 is available again.",
+        "spec": {
+          "participants": [
+            {
+              "id": "a",
+              "label": "Matcher A"
+            },
+            {
+              "id": "b",
+              "label": "Matcher B"
+            },
+            {
+              "id": "s",
+              "label": "Driver store"
+            }
+          ],
+          "messages": [
+            {
+              "from": "a",
+              "to": "s",
+              "label": "claim D7 if available",
+              "step": 1
+            },
+            {
+              "from": "s",
+              "to": "a",
+              "kind": "reply",
+              "label": "claimed",
+              "step": 1
+            },
+            {
+              "from": "b",
+              "to": "s",
+              "label": "claim D7 if available",
+              "step": 2
+            },
+            {
+              "from": "s",
+              "to": "b",
+              "kind": "reply",
+              "label": "refused",
+              "step": 2
+            },
+            {
+              "from": "a",
+              "kind": "note",
+              "label": "crashes mid-offer",
+              "step": 3
+            },
+            {
+              "from": "s",
+              "kind": "note",
+              "label": "offer expires, D7 available",
+              "step": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-time-the-crashed-offer",
+      "kind": "try",
+      "title": "Time the crashed offer",
+      "turn": {
+        "type": "turn",
+        "id": "tn-crash-wait",
+        "form": "number",
+        "prompt_md": "Matcher A claimed D7 at second 0 and crashed at second 5. The offer timeout is 15 seconds. How many seconds after the crash can another matcher claim D7?",
+        "spec": {
+          "min": 0,
+          "max": 30,
+          "step": 1,
+          "unit": "seconds",
+          "start": 2,
+          "answer": 10,
+          "tolerance": 1
+        },
+        "explain_md": "The claim expires at second 15. The crash was at second 5, so 15 − 5 = 10 seconds later D7 can be claimed again."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A matcher claims a driver, then crashes. What frees the driver, and what stopped a second matcher taking them first?",
+    "points": [
+      "1M online drivers updating every 4 s give 250,000 writes per second, so keep latest positions in memory.",
+      "State the index with its precision, query every cell the radius touches, then filter by exact distance.",
+      "An atomic claim stops double dispatch; an offer timeout frees the driver if the matcher fails."
+    ],
+    "pitfall": "The rider's cell plus 8 neighbours covers the radius only when cells are at least as wide as the radius."
+  },
+  "deeper": [
+    {
+      "title": "Cells are narrower away from the equator",
+      "md": "A geohash cell shrinks in width as you move away from the equator, while its height stays about the same. A 5-character cell is about 5 km wide at the equator and narrower in a northern city. Before relying on the nine-cell rule, check the cell width at the city's latitude against the search radius."
+    },
+    {
+      "title": "Why not Postgres with PostGIS?",
+      "md": "Answer with numbers. Location updates are 250,000 writes per second, and each one replaces the previous position, which is stale after 4 seconds. The working set is only about 100 MB, so memory holds it. Trip states move at about 200 requests per second, a load a durable database handles, so those are persisted there."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "Double dispatch is a story of who asks the driver store first and who is refused; a sequence shows that order."
+  },
+  "glossary": [
+    {
+      "term": "atomic claim",
+      "md": "A single update that sets a driver to offered only if the driver is still available, so two matchers cannot both win."
+    },
+    {
+      "term": "offer timeout",
+      "md": "The time a driver has to answer an offer. When it passes, the claim expires and the driver is available again."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-mock-ride-nine-cells-always",
+      "statement": "A rider's cell plus its 8 neighbours always covers the search radius.",
+      "tags": [
+        "kc-mock-ride-spatial-choice"
+      ]
+    },
+    {
+      "id": "mc-mock-ride-payment-in-path",
+      "statement": "Payment must finish inside the request path before a trip can complete.",
+      "tags": [
+        "kc-mock-ride-scope"
+      ]
+    },
+    {
+      "id": "mc-mock-ride-claim-stuck",
+      "statement": "If a matcher crashes after claiming a driver, that driver stays unavailable forever.",
+      "tags": [
+        "kc-mock-ride-contention"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-mock-ride-postgis",
+      "beat": "b-lesson",
+      "question": "Why not store locations in Postgres with PostGIS?",
+      "match": [
+        "postgis",
+        "postgres",
+        "relational database",
+        "store locations"
+      ],
+      "answer_md": "Locations arrive at 250,000 writes per second, and each replaces the last position. The latest positions are only 100 MB, so an in-memory store keyed by cell holds them. Trip states go to a durable database.",
+      "deeper_md": "The point is the numbers: durable history of every ping is not needed for matching.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Positions versus trips",
+        "md": "Positions: 250,000 writes per second, each stale in 4 seconds, 100 MB in total. Trips: 200 requests per second, each state kept durably until paid.",
+        "verify": {
+          "id": "q-br-mock-ride-postgis",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-mock-ride-estimates"
+          ],
+          "prompt_md": "Which data does the lesson keep in an in-memory store?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The latest position of each driver",
+              "correct": true,
+              "why_md": "Right: only the newest position matters, and it is only about 100 MB."
+            },
+            {
+              "id": "b",
+              "md": "Every trip state until it is paid",
+              "correct": false,
+              "why_md": "That would mean trips are not kept durably. They are, at about 200 requests per second."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-mock-ride-nine-cells",
+      "beat": "b-lesson",
+      "question": "Why not always check just 9 cells?",
+      "match": [
+        "9 cells",
+        "nine cells",
+        "8 neighbours",
+        "neighbors"
+      ],
+      "answer_md": "Nine cells cover the circle only when each cell is at least as large as the radius. With smaller cells, the circle reaches further, so you query every cell it touches.",
+      "deeper_md": "Choose a precision whose cell is no smaller than the radius, or enumerate the extra cells.",
+      "bridge": {
+        "kind": "zoom-in",
+        "title": "A circle over a grid",
+        "md": "Cells are 0.6 km tall and the radius is 1 km. From the rider's cell, the circle reaches past the next cell up. Nine cells miss part of it.",
+        "verify": {
+          "id": "q-br-mock-ride-cells",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-mock-ride-spatial-choice"
+          ],
+          "prompt_md": "The radius is 3 km and cells are 5 km wide and tall. Do the rider's cell and its 8 neighbours cover the circle?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Yes, because each cell is larger than the radius",
+              "correct": true,
+              "why_md": "Right: the circle cannot reach beyond the neighbours."
+            },
+            {
+              "id": "b",
+              "md": "No, because nine cells never cover a circle",
+              "correct": false,
+              "why_md": "That would mean cell size never matters. With cells larger than the radius, nine are enough."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-mock-ride-crash",
+      "beat": "b-lesson",
+      "question": "What if the matcher dies after claiming a driver?",
+      "match": [
+        "matcher dies",
+        "matcher crashes",
+        "crash",
+        "stuck driver"
+      ],
+      "answer_md": "The claim carries an offer timeout. When it passes, the driver is available again, and another matcher retries the trip. A crash does not lock the driver forever.",
+      "deeper_md": "Without an expiry, a crashed matcher would leave the driver offered with no one answering.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Claim, crash, expire",
+        "md": "Claim at second 0, timeout 15 s, crash at second 5. At second 15 the claim expires and D7 is available.",
+        "verify": {
+          "id": "q-br-mock-ride-expiry",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-mock-ride-contention"
+          ],
+          "prompt_md": "A matcher crashes after claiming a driver. What frees the driver?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The claim expires at its offer timeout",
+              "correct": true,
+              "why_md": "Right: the offered status is time-limited."
+            },
+            {
+              "id": "b",
+              "md": "Nothing, the driver stays offered forever",
+              "correct": false,
+              "why_md": "That would mean a crash locks the driver. The offer timeout prevents that."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-mock-ride-eta",
+      "kind": "mechanism",
+      "title": "Ranking by ETA instead of straight-line distance",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-mock-ride-pooling",
+      "kind": "edge",
+      "title": "What shared rides change in matching",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-mock-ride-hailing",
   "version": 1,
@@ -65,5 +516,357 @@
       "entry": "identify-and-resolve-bottlenecks-6/identify-and-resolve-bottlenecks"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-mock-ride-hailing/exit-1",
+    "sd-mock-ride-hailing/exit-2",
+    "sd-mock-ride-hailing/exit-3",
+    "sd-mock-ride-hailing/exit-4"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-mock-ride-hailing"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Timed mock: ride hailing",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Timed mock: ride hailing",
+          "kcs": [
+            "kc-mock-ride-scope",
+            "kc-mock-ride-estimates",
+            "kc-mock-ride-spatial-choice",
+            "kc-mock-ride-contention"
+          ],
+          "est_minutes": 36,
+          "blocks": [
+            {
+              "id": "blk-sd-mock-ride-hailing-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A mock interviewer says: design ride hailing for 5M drivers and 20M rides a day. One driver in five is online at peak. Each online driver sends a location update every 4 seconds. Before choosing any database, you estimate the load."
+              }
+            },
+            {
+              "id": "blk-sd-mock-ride-hailing-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-writes",
+                "form": "number",
+                "prompt_md": "About how many location writes per second?",
+                "spec": {
+                  "min": 0,
+                  "max": 1000000,
+                  "step": 25000,
+                  "unit": "writes per second",
+                  "start": 100000,
+                  "answer": 250000,
+                  "tolerance": 25000
+                },
+                "explain_md": "5M ÷ 5 = 1M drivers online. Each writes once every 4 seconds: 1,000,000 ÷ 4 = 250,000 writes per second."
+              }
+            },
+            {
+              "id": "blk-sd-mock-ride-hailing-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "A **mock** ride hailing answer scopes the four steps of a trip, then defends an estimate, a spatial index and an atomic driver claim. Each part comes with its numbers and one reason."
+              }
+            },
+            {
+              "id": "blk-sd-mock-ride-hailing-driver-updates-set-write-load-01",
+              "block": {
+                "type": "prose",
+                "title": "Driver updates set the write load",
+                "md": "Assume 1M drivers online, a location update every 4 seconds, and 100 bytes per driver."
+              }
+            },
+            {
+              "id": "blk-sd-mock-ride-hailing-driver-updates-set-write-load-02",
+              "block": {
+                "type": "worked_example",
+                "title": "Sizing ride hailing",
+                "problem_md": "1M drivers are online and 20M rides are requested a day. What load and memory does that give?",
+                "steps": [
+                  {
+                    "md": "Location writes: 1,000,000 ÷ 4 s = **250,000 per second**.",
+                    "why_md": "Only the latest position matters, so a store held in memory and keyed by geohash cell fits this write rate."
+                  },
+                  {
+                    "md": "Ride requests: 20M ÷ 10⁵ s = **200 per second**. Location writes are 1,250 times more.",
+                    "why_md": "The write load comes from locations, not from trips."
+                  },
+                  {
+                    "md": "Memory: 1M drivers × 100 bytes = **100 MB** of latest positions."
+                  }
+                ],
+                "answer_md": "250,000 location writes and 200 ride requests per second; 100 MB of positions."
+              }
+            },
+            {
+              "id": "blk-sd-mock-ride-hailing-driver-updates-set-write-load-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-update-5s",
+                "form": "fill",
+                "prompt_md": "Finish the estimate.",
+                "spec": {
+                  "text": "If drivers update every 5 seconds instead of 4, 1M online drivers give {{1}} writes per second.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "200000",
+                      "numeric": true,
+                      "tolerance": 1000
+                    }
+                  ]
+                },
+                "explain_md": "1,000,000 ÷ 5 = 200,000 writes per second. A longer interval lowers the load but makes positions staler."
+              }
+            },
+            {
+              "id": "blk-sd-mock-ride-hailing-trip-four-steps-then-payment-01",
+              "block": {
+                "type": "prose",
+                "title": "A trip is four steps, then payment",
+                "md": "Scope the mock to one trip's four steps: request, match, track and complete. Payment is shown only as an asynchronous step after the trip ends, so a slow payment never delays a rider or driver."
+              }
+            },
+            {
+              "id": "blk-sd-mock-ride-hailing-trip-four-steps-then-payment-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-trip-scope",
+                "kind": "flow",
+                "title": "One trip in scope",
+                "alt": "A trip runs through four steps in order: request, match, track and complete. After complete, a dashed asynchronous arrow leads to payment, which sits outside the request path.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "r",
+                      "label": "Request"
+                    },
+                    {
+                      "id": "m",
+                      "label": "Match"
+                    },
+                    {
+                      "id": "t",
+                      "label": "Track"
+                    },
+                    {
+                      "id": "c",
+                      "label": "Complete"
+                    },
+                    {
+                      "id": "p",
+                      "label": "Payment",
+                      "shape": "pill"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "r",
+                      "to": "m"
+                    },
+                    {
+                      "from": "m",
+                      "to": "t"
+                    },
+                    {
+                      "from": "t",
+                      "to": "c"
+                    },
+                    {
+                      "from": "c",
+                      "to": "p",
+                      "label": "async",
+                      "dashed": true
+                    }
+                  ],
+                  "direction": "LR"
+                }
+              }
+            },
+            {
+              "id": "blk-sd-mock-ride-hailing-search-every-cell-radius-touches-01",
+              "block": {
+                "type": "prose",
+                "title": "Search every cell the radius touches",
+                "md": "State the index with its numbers. A 6-character geohash cell is about 1.2 km × 0.6 km; a 5-character cell is about 5 km wide. For a 1 km search radius, choose 5 characters: the rider's cell and its 8 neighbours cover the circle. Then drop drivers who are unavailable or farther than 1 km by exact distance. A quadtree is the alternative: it splits busy squares into four smaller ones."
+              }
+            },
+            {
+              "id": "blk-sd-mock-ride-hailing-test-nine-cell-rule-01",
+              "block": {
+                "type": "prose",
+                "title": "Test the nine-cell rule",
+                "md": "The rider searches a 1 km radius, but the index uses 6-character cells (1.2 km × 0.6 km)."
+              }
+            },
+            {
+              "id": "blk-sd-mock-ride-hailing-test-nine-cell-rule-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-nine-cells",
+                "form": "pick",
+                "prompt_md": "Do the rider's cell and its 8 neighbours always cover the circle?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Yes: nine cells cover any radius",
+                      "why_md": "That would mean cell size never matters. A 0.6 km tall cell leaves part of a 1 km circle outside the nine.",
+                      "misconception": "mc-mock-ride-nine-cells-always"
+                    },
+                    {
+                      "id": "b",
+                      "md": "No: the cells are smaller than the radius, so the circle reaches past the neighbours",
+                      "correct": true,
+                      "why_md": "The circle can reach 1 km from the rider, further than one 0.6 km cell, so more cells must be queried."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Yes: the exact-distance filter adds the missing cells",
+                      "why_md": "A filter only removes drivers from cells already fetched; it cannot add cells you never queried."
+                    }
+                  ]
+                },
+                "explain_md": "The rule holds only when cells are at least as large as the radius. Otherwise, list every cell the circle touches, then filter by exact distance."
+              }
+            },
+            {
+              "id": "blk-sd-mock-ride-hailing-atomic-claim-stops-double-dispatch-01",
+              "block": {
+                "type": "prose",
+                "title": "An atomic claim stops double dispatch",
+                "md": "Two matchers want the same free driver, D7.\n\n1. Matcher A sets D7 to offered only if D7 is still available. It succeeds.\n2. Matcher B makes the same claim. D7 is now offered, so the condition fails and B tries the next driver.\n3. If A crashes mid-offer, the claim expires at its offer timeout (15 seconds after it was made). D7 becomes available again."
+              }
+            },
+            {
+              "id": "blk-sd-mock-ride-hailing-atomic-claim-stops-double-dispatch-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-atomic-claim",
+                "kind": "sequence",
+                "title": "Two matchers, one driver",
+                "alt": "Matcher A asks the driver store to claim D7 if available and succeeds. Matcher B makes the same claim and is refused. Matcher A then crashes, and the offer expires so D7 is available again.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "a",
+                      "label": "Matcher A"
+                    },
+                    {
+                      "id": "b",
+                      "label": "Matcher B"
+                    },
+                    {
+                      "id": "s",
+                      "label": "Driver store"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "a",
+                      "to": "s",
+                      "label": "claim D7 if available",
+                      "step": 1
+                    },
+                    {
+                      "from": "s",
+                      "to": "a",
+                      "kind": "reply",
+                      "label": "claimed",
+                      "step": 1
+                    },
+                    {
+                      "from": "b",
+                      "to": "s",
+                      "label": "claim D7 if available",
+                      "step": 2
+                    },
+                    {
+                      "from": "s",
+                      "to": "b",
+                      "kind": "reply",
+                      "label": "refused",
+                      "step": 2
+                    },
+                    {
+                      "from": "a",
+                      "kind": "note",
+                      "label": "crashes mid-offer",
+                      "step": 3
+                    },
+                    {
+                      "from": "s",
+                      "kind": "note",
+                      "label": "offer expires, D7 available",
+                      "step": 3
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-mock-ride-hailing-time-the-crashed-offer-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-crash-wait",
+                "form": "number",
+                "prompt_md": "Matcher A claimed D7 at second 0 and crashed at second 5. The offer timeout is 15 seconds. How many seconds after the crash can another matcher claim D7?",
+                "spec": {
+                  "min": 0,
+                  "max": 30,
+                  "step": 1,
+                  "unit": "seconds",
+                  "start": 2,
+                  "answer": 10,
+                  "tolerance": 1
+                },
+                "explain_md": "The claim expires at second 15. The crash was at second 5, so 15 − 5 = 10 seconds later D7 can be claimed again.",
+                "step_title": "Time the crashed offer"
+              }
+            },
+            {
+              "id": "blk-sd-mock-ride-hailing-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A matcher claims a driver, then crashes. What frees the driver, and what stopped a second matcher taking them first?",
+                "points": [
+                  "1M online drivers updating every 4 s give 250,000 writes per second, so keep latest positions in memory.",
+                  "State the index with its precision, query every cell the radius touches, then filter by exact distance.",
+                  "An atomic claim stops double dispatch; an offer timeout frees the driver if the matcher fails."
+                ],
+                "pitfall": "The rider's cell plus 8 neighbours covers the radius only when cells are at least as wide as the radius."
+              }
+            },
+            {
+              "id": "blk-sd-mock-ride-hailing-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Cells are narrower away from the equator",
+                "md": "A geohash cell shrinks in width as you move away from the equator, while its height stays about the same. A 5-character cell is about 5 km wide at the equator and narrower in a northern city. Before relying on the nine-cell rule, check the cell width at the city's latitude against the search radius."
+              }
+            },
+            {
+              "id": "blk-sd-mock-ride-hailing-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Why not Postgres with PostGIS?",
+                "md": "Answer with numbers. Location updates are 250,000 writes per second, and each one replaces the previous position, which is stale after 4 seconds. The working set is only about 100 MB, so memory holds it. Trip states move at about 200 requests per second, a load a durable database handles, so those are persisted there."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

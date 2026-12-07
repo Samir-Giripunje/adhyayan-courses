@@ -1,4 +1,453 @@
 {
+  "hook": {
+    "md": "A community app has 2 million daily users. Each opens a feed of recent posts from the accounts they follow about 10 times a day, and the feed must load fast. Most accounts have about 150 followers, but 20 accounts have 3,000,000. Writing a new post into every follower's feed is simple. Is it fine for all accounts?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-celebrity",
+      "form": "pick",
+      "prompt_md": "How should one post from a 3,000,000-follower account reach feeds?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Write it into all 3,000,000 followers' feeds when it is posted",
+            "why_md": "That is 3,000,000 writes at once. A store that takes 50,000 writes per second needs 60 seconds for it, and other posts wait.",
+            "misconception": "mc-feed-push-all"
+          },
+          {
+            "id": "b",
+            "md": "Leave it out of the feeds, and add it when a follower opens the feed",
+            "why_md": "Right: the post is stored once and merged in at read time, so there is no burst of writes.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "Rebuild every feed from the database on each open",
+            "why_md": "That is 20 million database-heavy reads a day, each gathering posts from every followed account."
+          }
+        ]
+      },
+      "explain_md": "One post pushed to 3,000,000 feeds is 3,000,000 ÷ 50,000 = 60 seconds of the store's whole write capacity. Merging it at read time costs one extra lookup per feed open."
+    }
+  },
+  "answer": "A **news feed design** keeps each user's **home timeline**, a capped list of post ids, ready in memory. It pushes ordinary authors' posts into followers' timelines, and merges celebrity accounts' posts in when the feed is read.",
+  "flow": [
+    {
+      "id": "s-push-cost-by-followers",
+      "kind": "worked",
+      "title": "Pushing a post costs one write per follower",
+      "md": "The timeline store takes 50,000 writes per second. Can it push every post?",
+      "block": {
+        "type": "worked_example",
+        "title": "Push cost at peak",
+        "problem_md": "At peak the app gets 35 posts per second, with 150 followers each. Then one account with 3,000,000 followers posts once.",
+        "steps": [
+          {
+            "md": "Ordinary posts: 35 × 150 = **5,250 writes per second**, about a tenth of the store's 50,000.",
+            "why_md": "Each follower's timeline needs its own write."
+          },
+          {
+            "md": "One celebrity post: 3,000,000 ÷ 50,000 = **60 seconds** of the whole store, while other posts wait."
+          },
+          {
+            "md": "An account with 100,000 followers needs 100,000 writes. Divide by 50,000 per second."
+          }
+        ],
+        "answer_md": "Ordinary pushes use a tenth of capacity. A 3,000,000-follower post uses all of it for 60 seconds."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-fill-threshold",
+        "form": "fill",
+        "prompt_md": "Finish it.",
+        "spec": {
+          "text": "One post from a 100,000-follower account uses the whole store for {{1}} seconds.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "2",
+              "options": [
+                "0.2",
+                "2",
+                "20"
+              ]
+            }
+          ]
+        },
+        "explain_md": "100,000 ÷ 50,000 = 2 seconds. That is tolerable. At 3,000,000 followers it is 60 seconds, which is not."
+      }
+    },
+    {
+      "id": "s-hybrid-merge-at-read",
+      "kind": "explain",
+      "title": "Push for most, merge at read for celebrities",
+      "md": "Posts from ordinary authors are pushed into followers' timelines when written. Posts from accounts above a threshold, here 100,000 followers, are not pushed. They are stored once. When a follower opens the feed, the service takes the pushed ids, fetches the latest ids of the few celebrities that user follows, and merges both by time. The average user follows about 2 such accounts, so the read stays cheap.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-hybrid-feed",
+        "kind": "flow",
+        "title": "Two paths into one feed",
+        "alt": "An ordinary author's post is pushed into followers' timelines at write time. A celebrity's post is stored once. When a feed is read, the pushed ids and the celebrity's recent posts are merged by time into the feed page.",
+        "spec": {
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "ord",
+              "label": "Ordinary author's post"
+            },
+            {
+              "id": "cel",
+              "label": "Celebrity's post"
+            },
+            {
+              "id": "tl",
+              "label": "Followers' timelines"
+            },
+            {
+              "id": "cs",
+              "label": "Celebrity's recent posts"
+            },
+            {
+              "id": "mg",
+              "label": "Merge by time"
+            },
+            {
+              "id": "fd",
+              "label": "Feed page",
+              "shape": "pill"
+            }
+          ],
+          "edges": [
+            {
+              "from": "ord",
+              "to": "tl",
+              "label": "pushed at write"
+            },
+            {
+              "from": "cel",
+              "to": "cs",
+              "label": "stored once"
+            },
+            {
+              "from": "tl",
+              "to": "mg",
+              "label": "read: pushed ids"
+            },
+            {
+              "from": "cs",
+              "to": "mg",
+              "label": "read: fetch ids"
+            },
+            {
+              "from": "mg",
+              "to": "fd"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-timeline-holds-ids",
+      "kind": "explain",
+      "title": "A timeline holds ids, not posts",
+      "md": "A home timeline is a capped list of post ids for one user, in an in-memory store. Gatherly keeps the latest 800 ids at 8 bytes each: 800 × 8 = 6,400 bytes, so 10 million timelines take 64 GB. To show the feed, the service takes the first page of ids and fetches each post body by id from a post cache. This lookup is called hydration."
+    },
+    {
+      "id": "s-each-data-where-it-fits",
+      "kind": "explain",
+      "title": "Each kind of data gets its own store",
+      "md": "Posts are sharded by post id or author id. The follow graph lives apart, so that \"who follows X\" (used to push) and \"whom does X follow\" (used to find celebrities at read time) are each one lookup by one key. Media goes to object storage and is served through a CDN. The feed service handles ids and URLs, never media bytes.",
+      "block": {
+        "type": "compare",
+        "title": "Where each kind of data lives",
+        "columns": [
+          "Data",
+          "Lives in",
+          "Lookup"
+        ],
+        "rows": [
+          [
+            "Home timeline",
+            "In-memory store",
+            "800 post ids by user id"
+          ],
+          [
+            "Post body",
+            "Post cache, then sharded post database",
+            "By post id"
+          ],
+          [
+            "Follow graph",
+            "Its own store",
+            "Followers of X; followees of X"
+          ],
+          [
+            "Photos and videos",
+            "Object storage, served by a CDN",
+            "By URL, never via feed service"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-push-or-merge",
+      "kind": "try",
+      "title": "Push or merge each post?",
+      "md": "The threshold is 100,000 followers. Posts from accounts above it are merged at read time.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-push-merge",
+        "form": "sort",
+        "prompt_md": "Sort each post by how it reaches feeds.",
+        "spec": {
+          "buckets": [
+            {
+              "id": "push",
+              "label": "Pushed at write"
+            },
+            {
+              "id": "merge",
+              "label": "Merged at read"
+            }
+          ],
+          "items": [
+            {
+              "id": "a",
+              "md": "Post by an account with 800 followers",
+              "bucket": "push",
+              "why_md": "Under the threshold, so 800 writes are cheap."
+            },
+            {
+              "id": "b",
+              "md": "Post by an account with 3,000,000 followers",
+              "bucket": "merge",
+              "why_md": "Far above the threshold: pushing it would take 60 seconds of store capacity."
+            },
+            {
+              "id": "c",
+              "md": "Post by an account with 90,000 followers",
+              "bucket": "push",
+              "why_md": "Below 100,000, so it is pushed: about 2 seconds of capacity at most."
+            },
+            {
+              "id": "d",
+              "md": "Post by an account with 150,000 followers",
+              "bucket": "merge",
+              "why_md": "Above the threshold, so it is stored once and fetched at read time."
+            },
+            {
+              "id": "e",
+              "md": "First post by a new account with 12 followers",
+              "bucket": "push",
+              "why_md": "12 writes cost almost nothing."
+            }
+          ]
+        },
+        "explain_md": "The rule is only about follower count: above 100,000, merge at read; at or below, push. Each choice trades write cost against read work."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "Why does a 3,000,000-follower post break pushing, and what does the feed do instead?",
+    "points": [
+      "Push ordinary authors' posts into followers' timelines; merge celebrity posts in when the feed is read.",
+      "A home timeline holds the latest 800 post ids in memory; bodies are fetched by id from a post cache.",
+      "Keep the follow graph separate. Media uses object storage and a CDN, never the feed service."
+    ],
+    "pitfall": "Pushing every post to every follower. At 3,000,000 followers, one post uses 60 seconds of the timeline store's write capacity."
+  },
+  "deeper": [
+    {
+      "title": "Choosing the follower threshold",
+      "md": "The threshold balances write bursts against read work. At 50,000 writes per second, a 100,000-follower post takes 2 seconds of capacity, and a 1,000,000-follower post takes 20.\n\nA lower threshold moves more accounts to read-time merging. Each feed open then looks up more celebrity accounts. A higher one allows bigger write bursts. Pick the number where both costs stay small, say it aloud, and be ready to change it when the numbers change."
+    },
+    {
+      "title": "Unfollows, deletes and load more",
+      "md": "When a user unfollows someone, their pushed posts stay in the timeline. Rather than clean 800-id lists eagerly, filter at read time: skip ids from accounts the user no longer follows. A deleted post is skipped when hydration finds no body.\n\nFor load more, return a cursor: the last post id or time the client saw. The next request asks for ids older than it. This avoids offsets, which shift when new posts arrive."
+    },
+    {
+      "title": "The interview angle",
+      "md": "Open with the numbers: 35 posts per second at peak times 150 followers is 5,250 writes per second, which one in-memory store handles. Then ask what breaks: the celebrity account, where one post is 3,000,000 writes. Name the hybrid fix and the threshold. Then cover timeline memory (64 GB), hydration from a post cache, the separate follow graph and the media path through object storage and a CDN."
+    }
+  ],
+  "visual_fit": {
+    "kind": "flow",
+    "why": "The two paths, push at write and merge at read, differ in where the work happens, and a flow shows both joining at one feed."
+  },
+  "glossary": [
+    {
+      "term": "news feed design",
+      "md": "A design that shows each user a feed of recent posts from the accounts they follow, using precomputed timelines and read-time merging."
+    },
+    {
+      "term": "home timeline",
+      "md": "A capped list of post ids kept for one user, in an in-memory store. The feed is built from it."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-feed-push-all",
+      "statement": "Push every post to every follower's timeline, including celebrities' posts.",
+      "tags": [
+        "kc-feed-hybrid-fanout"
+      ]
+    },
+    {
+      "id": "mc-feed-store-posts",
+      "statement": "A home timeline stores full post bodies.",
+      "tags": [
+        "kc-feed-timeline-cache"
+      ]
+    },
+    {
+      "id": "mc-feed-media-through-app",
+      "statement": "Photos and videos pass through the feed service on their way to the user.",
+      "tags": [
+        "kc-feed-media-path"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-why-not-push-celebrities",
+      "beat": "b-lesson",
+      "question": "Why not push celebrity posts, just slowly?",
+      "match": [
+        "push celebrity",
+        "push slowly",
+        "just slowly",
+        "million writes"
+      ],
+      "answer_md": "Pushing takes 60 seconds of the whole store for one post at 3,000,000 followers, and followers see it late while other posts queue behind it. Reading it at feed open costs one lookup.",
+      "deeper_md": "A slow push also repeats for every celebrity post. Merging at read time moves the cost to feed opens, which happen about 700 times per second at peak and each need only a few lookups.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "60 seconds, per post",
+        "md": "3,000,000 writes ÷ 50,000 per second = 60 seconds. A second celebrity post right after would wait behind the first.",
+        "verify": {
+          "id": "q-br-celebrity-push",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-feed-hybrid-fanout"
+          ],
+          "prompt_md": "A store takes 50,000 writes per second. How long does pushing one post to 1,000,000 followers take?",
+          "options": [
+            {
+              "id": "a",
+              "md": "20 seconds",
+              "correct": true,
+              "why_md": "Right: 1,000,000 ÷ 50,000 = 20."
+            },
+            {
+              "id": "b",
+              "md": "2 seconds",
+              "correct": false,
+              "why_md": "That is the time for 100,000 followers."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-ids-not-posts",
+      "beat": "b-lesson",
+      "question": "Why does the timeline store ids and not whole posts?",
+      "match": [
+        "why ids",
+        "store ids",
+        "full posts",
+        "post bodies"
+      ],
+      "answer_md": "Ids are small and fixed in size, so 800 of them fit in 6.4 KB per user. A post body is bigger and may change or be deleted. Storing it once, by id, avoids copying it into every follower's timeline.",
+      "deeper_md": "If a body were copied into 150 timelines, an edit would need 150 writes. With ids, one change to the stored post shows everywhere on the next hydration.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Ids or copies",
+        "md": "A post copied into 150 timelines needs 150 updates when edited. A post stored once and listed by id needs one.",
+        "verify": {
+          "id": "q-br-ids-not-posts",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-feed-timeline-cache"
+          ],
+          "prompt_md": "A post is edited. A timeline holds only its id. How many places hold the old text?",
+          "options": [
+            {
+              "id": "a",
+              "md": "None in the timelines; the stored post has the new text",
+              "correct": true,
+              "why_md": "Right: the timelines hold ids, and the body is fetched on hydration."
+            },
+            {
+              "id": "b",
+              "md": "All of the followers' timelines",
+              "correct": false,
+              "why_md": "That would be true only if bodies were copied into timelines."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-media-via-app",
+      "beat": "b-lesson",
+      "question": "Should photos go through the feed service?",
+      "match": [
+        "photos",
+        "media bytes",
+        "through the feed",
+        "video"
+      ],
+      "answer_md": "No. Media bytes go to object storage and out through a CDN. The feed service only passes along ids and URLs, so its servers stay small and fast.",
+      "deeper_md": "A 2 MB photo is about 250,000 times larger than an 8-byte post id. Routing media through feed servers would turn them into a bandwidth bottleneck.",
+      "bridge": {
+        "kind": "zoom-in",
+        "title": "Ids and URLs only",
+        "md": "The feed response holds a post id and a photo URL. The phone then fetches the photo from the CDN, not from the feed service.",
+        "verify": {
+          "id": "q-br-media-path",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-feed-media-path"
+          ],
+          "prompt_md": "What does the feed service return for a post with a photo?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The post id and a URL for the photo",
+              "correct": true,
+              "why_md": "Right: the client fetches the photo from the CDN."
+            },
+            {
+              "id": "b",
+              "md": "The photo bytes",
+              "correct": false,
+              "why_md": "The feed service never handles media bytes."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-feed-ranking",
+      "kind": "adjacent",
+      "title": "Ranking a feed instead of sorting by time",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-feed-cursor",
+      "kind": "implementation",
+      "title": "Cursor pagination for load more",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-case-news-feed",
   "version": 1,
@@ -75,5 +524,361 @@
       "entry": "system-design-interview-problems/design-twitter"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-case-news-feed/exit-1",
+    "sd-case-news-feed/exit-2",
+    "sd-case-news-feed/exit-3",
+    "sd-case-news-feed/exit-4"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-case-news-feed"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Case study: news feed / Twitter timeline",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Case study: news feed / Twitter timeline",
+          "kcs": [
+            "kc-feed-hybrid-fanout",
+            "kc-feed-timeline-cache",
+            "kc-feed-storage-split",
+            "kc-feed-media-path"
+          ],
+          "est_minutes": 36,
+          "blocks": [
+            {
+              "id": "blk-sd-case-news-feed-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A community app has 2 million daily users. Each opens a feed of recent posts from the accounts they follow about 10 times a day, and the feed must load fast. Most accounts have about 150 followers, but 20 accounts have 3,000,000. Writing a new post into every follower's feed is simple. Is it fine for all accounts?"
+              }
+            },
+            {
+              "id": "blk-sd-case-news-feed-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-celebrity",
+                "form": "pick",
+                "prompt_md": "How should one post from a 3,000,000-follower account reach feeds?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Write it into all 3,000,000 followers' feeds when it is posted",
+                      "why_md": "That is 3,000,000 writes at once. A store that takes 50,000 writes per second needs 60 seconds for it, and other posts wait.",
+                      "misconception": "mc-feed-push-all"
+                    },
+                    {
+                      "id": "b",
+                      "md": "Leave it out of the feeds, and add it when a follower opens the feed",
+                      "why_md": "Right: the post is stored once and merged in at read time, so there is no burst of writes.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Rebuild every feed from the database on each open",
+                      "why_md": "That is 20 million database-heavy reads a day, each gathering posts from every followed account."
+                    }
+                  ]
+                },
+                "explain_md": "One post pushed to 3,000,000 feeds is 3,000,000 ÷ 50,000 = 60 seconds of the store's whole write capacity. Merging it at read time costs one extra lookup per feed open."
+              }
+            },
+            {
+              "id": "blk-sd-case-news-feed-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "A **news feed design** keeps each user's **home timeline**, a capped list of post ids, ready in memory. It pushes ordinary authors' posts into followers' timelines, and merges celebrity accounts' posts in when the feed is read."
+              }
+            },
+            {
+              "id": "blk-sd-case-news-feed-push-cost-by-followers-01",
+              "block": {
+                "type": "prose",
+                "title": "Pushing a post costs one write per follower",
+                "md": "The timeline store takes 50,000 writes per second. Can it push every post?"
+              }
+            },
+            {
+              "id": "blk-sd-case-news-feed-push-cost-by-followers-02",
+              "block": {
+                "type": "worked_example",
+                "title": "Push cost at peak",
+                "problem_md": "At peak the app gets 35 posts per second, with 150 followers each. Then one account with 3,000,000 followers posts once.",
+                "steps": [
+                  {
+                    "md": "Ordinary posts: 35 × 150 = **5,250 writes per second**, about a tenth of the store's 50,000.",
+                    "why_md": "Each follower's timeline needs its own write."
+                  },
+                  {
+                    "md": "One celebrity post: 3,000,000 ÷ 50,000 = **60 seconds** of the whole store, while other posts wait."
+                  },
+                  {
+                    "md": "An account with 100,000 followers needs 100,000 writes. Divide by 50,000 per second."
+                  }
+                ],
+                "answer_md": "Ordinary pushes use a tenth of capacity. A 3,000,000-follower post uses all of it for 60 seconds."
+              }
+            },
+            {
+              "id": "blk-sd-case-news-feed-push-cost-by-followers-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-fill-threshold",
+                "form": "fill",
+                "prompt_md": "Finish it.",
+                "spec": {
+                  "text": "One post from a 100,000-follower account uses the whole store for {{1}} seconds.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "2",
+                      "options": [
+                        "0.2",
+                        "2",
+                        "20"
+                      ]
+                    }
+                  ]
+                },
+                "explain_md": "100,000 ÷ 50,000 = 2 seconds. That is tolerable. At 3,000,000 followers it is 60 seconds, which is not."
+              }
+            },
+            {
+              "id": "blk-sd-case-news-feed-hybrid-merge-at-read-01",
+              "block": {
+                "type": "prose",
+                "title": "Push for most, merge at read for celebrities",
+                "md": "Posts from ordinary authors are pushed into followers' timelines when written. Posts from accounts above a threshold, here 100,000 followers, are not pushed. They are stored once. When a follower opens the feed, the service takes the pushed ids, fetches the latest ids of the few celebrities that user follows, and merges both by time. The average user follows about 2 such accounts, so the read stays cheap."
+              }
+            },
+            {
+              "id": "blk-sd-case-news-feed-hybrid-merge-at-read-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-hybrid-feed",
+                "kind": "flow",
+                "title": "Two paths into one feed",
+                "alt": "An ordinary author's post is pushed into followers' timelines at write time. A celebrity's post is stored once. When a feed is read, the pushed ids and the celebrity's recent posts are merged by time into the feed page.",
+                "spec": {
+                  "direction": "LR",
+                  "nodes": [
+                    {
+                      "id": "ord",
+                      "label": "Ordinary author's post"
+                    },
+                    {
+                      "id": "cel",
+                      "label": "Celebrity's post"
+                    },
+                    {
+                      "id": "tl",
+                      "label": "Followers' timelines"
+                    },
+                    {
+                      "id": "cs",
+                      "label": "Celebrity's recent posts"
+                    },
+                    {
+                      "id": "mg",
+                      "label": "Merge by time"
+                    },
+                    {
+                      "id": "fd",
+                      "label": "Feed page",
+                      "shape": "pill"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "ord",
+                      "to": "tl",
+                      "label": "pushed at write"
+                    },
+                    {
+                      "from": "cel",
+                      "to": "cs",
+                      "label": "stored once"
+                    },
+                    {
+                      "from": "tl",
+                      "to": "mg",
+                      "label": "read: pushed ids"
+                    },
+                    {
+                      "from": "cs",
+                      "to": "mg",
+                      "label": "read: fetch ids"
+                    },
+                    {
+                      "from": "mg",
+                      "to": "fd"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-case-news-feed-timeline-holds-ids-01",
+              "block": {
+                "type": "prose",
+                "title": "A timeline holds ids, not posts",
+                "md": "A home timeline is a capped list of post ids for one user, in an in-memory store. Gatherly keeps the latest 800 ids at 8 bytes each: 800 × 8 = 6,400 bytes, so 10 million timelines take 64 GB. To show the feed, the service takes the first page of ids and fetches each post body by id from a post cache. This lookup is called hydration."
+              }
+            },
+            {
+              "id": "blk-sd-case-news-feed-each-data-where-it-fits-01",
+              "block": {
+                "type": "prose",
+                "title": "Each kind of data gets its own store",
+                "md": "Posts are sharded by post id or author id. The follow graph lives apart, so that \"who follows X\" (used to push) and \"whom does X follow\" (used to find celebrities at read time) are each one lookup by one key. Media goes to object storage and is served through a CDN. The feed service handles ids and URLs, never media bytes."
+              }
+            },
+            {
+              "id": "blk-sd-case-news-feed-each-data-where-it-fits-02",
+              "block": {
+                "type": "compare",
+                "title": "Where each kind of data lives",
+                "columns": [
+                  "Data",
+                  "Lives in",
+                  "Lookup"
+                ],
+                "rows": [
+                  [
+                    "Home timeline",
+                    "In-memory store",
+                    "800 post ids by user id"
+                  ],
+                  [
+                    "Post body",
+                    "Post cache, then sharded post database",
+                    "By post id"
+                  ],
+                  [
+                    "Follow graph",
+                    "Its own store",
+                    "Followers of X; followees of X"
+                  ],
+                  [
+                    "Photos and videos",
+                    "Object storage, served by a CDN",
+                    "By URL, never via feed service"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-case-news-feed-push-or-merge-01",
+              "block": {
+                "type": "prose",
+                "title": "Push or merge each post?",
+                "md": "The threshold is 100,000 followers. Posts from accounts above it are merged at read time."
+              }
+            },
+            {
+              "id": "blk-sd-case-news-feed-push-or-merge-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-push-merge",
+                "form": "sort",
+                "prompt_md": "Sort each post by how it reaches feeds.",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "push",
+                      "label": "Pushed at write"
+                    },
+                    {
+                      "id": "merge",
+                      "label": "Merged at read"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "Post by an account with 800 followers",
+                      "bucket": "push",
+                      "why_md": "Under the threshold, so 800 writes are cheap."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Post by an account with 3,000,000 followers",
+                      "bucket": "merge",
+                      "why_md": "Far above the threshold: pushing it would take 60 seconds of store capacity."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Post by an account with 90,000 followers",
+                      "bucket": "push",
+                      "why_md": "Below 100,000, so it is pushed: about 2 seconds of capacity at most."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Post by an account with 150,000 followers",
+                      "bucket": "merge",
+                      "why_md": "Above the threshold, so it is stored once and fetched at read time."
+                    },
+                    {
+                      "id": "e",
+                      "md": "First post by a new account with 12 followers",
+                      "bucket": "push",
+                      "why_md": "12 writes cost almost nothing."
+                    }
+                  ]
+                },
+                "explain_md": "The rule is only about follower count: above 100,000, merge at read; at or below, push. Each choice trades write cost against read work."
+              }
+            },
+            {
+              "id": "blk-sd-case-news-feed-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Why does a 3,000,000-follower post break pushing, and what does the feed do instead?",
+                "points": [
+                  "Push ordinary authors' posts into followers' timelines; merge celebrity posts in when the feed is read.",
+                  "A home timeline holds the latest 800 post ids in memory; bodies are fetched by id from a post cache.",
+                  "Keep the follow graph separate. Media uses object storage and a CDN, never the feed service."
+                ],
+                "pitfall": "Pushing every post to every follower. At 3,000,000 followers, one post uses 60 seconds of the timeline store's write capacity."
+              }
+            },
+            {
+              "id": "blk-sd-case-news-feed-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Choosing the follower threshold",
+                "md": "The threshold balances write bursts against read work. At 50,000 writes per second, a 100,000-follower post takes 2 seconds of capacity, and a 1,000,000-follower post takes 20.\n\nA lower threshold moves more accounts to read-time merging. Each feed open then looks up more celebrity accounts. A higher one allows bigger write bursts. Pick the number where both costs stay small, say it aloud, and be ready to change it when the numbers change."
+              }
+            },
+            {
+              "id": "blk-sd-case-news-feed-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Unfollows, deletes and load more",
+                "md": "When a user unfollows someone, their pushed posts stay in the timeline. Rather than clean 800-id lists eagerly, filter at read time: skip ids from accounts the user no longer follows. A deleted post is skipped when hydration finds no body.\n\nFor load more, return a cursor: the last post id or time the client saw. The next request asks for ids older than it. This avoids offsets, which shift when new posts arrive."
+              }
+            },
+            {
+              "id": "blk-sd-case-news-feed-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The interview angle",
+                "md": "Open with the numbers: 35 posts per second at peak times 150 followers is 5,250 writes per second, which one in-memory store handles. Then ask what breaks: the celebrity account, where one post is 3,000,000 writes. Name the hybrid fix and the threshold. Then cover timeline memory (64 GB), hydration from a post cache, the separate follow graph and the media path through object storage and a CDN."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

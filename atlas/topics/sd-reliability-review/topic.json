@@ -1,4 +1,487 @@
 {
+  "hook": {
+    "md": "A URL shortener has one load balancer, 4 app servers and one database, all in one region. Before launch you review it by asking what happens if each tier dies. How many of the three tiers would take the whole service down on their own?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-spofs",
+      "form": "number",
+      "prompt_md": "How many of the three tiers are single points of failure?",
+      "spec": {
+        "min": 0,
+        "max": 3,
+        "step": 1,
+        "unit": "tiers",
+        "start": 0,
+        "answer": 2,
+        "tolerance": 0
+      },
+      "explain_md": "The load balancer and the database each exist once, so losing either stops every request. The 4 app servers back each other up: 3 of 4 still serve. The answer is 2."
+    }
+  },
+  "answer": "**Failure mode analysis** walks each component on the request path and asks what happens when it dies, slows down or is cut off by a network break (a partition). Each failure then gets a standard fix.",
+  "flow": [
+    {
+      "id": "s-walk-the-path",
+      "kind": "example",
+      "title": "Ask what breaks at each part",
+      "block": {
+        "type": "diagram",
+        "id": "dg-request-path",
+        "kind": "architecture",
+        "title": "The request path to review",
+        "alt": "A browser sends requests to one load balancer, which spreads them over four app servers. The app servers read from one database. All three sit inside one region.",
+        "caption_md": "One region, one load balancer, one database.",
+        "spec": {
+          "nodes": [
+            {
+              "id": "u",
+              "type": "user",
+              "label": "Browser"
+            },
+            {
+              "id": "lb",
+              "type": "lb",
+              "label": "Load balancer",
+              "step": 1
+            },
+            {
+              "id": "app",
+              "type": "service",
+              "label": "App servers",
+              "count": 4,
+              "step": 2
+            },
+            {
+              "id": "db",
+              "type": "db",
+              "label": "Database",
+              "step": 3
+            }
+          ],
+          "edges": [
+            {
+              "from": "u",
+              "to": "lb"
+            },
+            {
+              "from": "lb",
+              "to": "app"
+            },
+            {
+              "from": "app",
+              "to": "db",
+              "step": 4
+            }
+          ],
+          "zones": [
+            {
+              "label": "One region",
+              "nodes": [
+                "lb",
+                "app",
+                "db"
+              ]
+            }
+          ]
+        }
+      },
+      "md": "Follow one request and ask three questions of each part: what if it dies, slows down, or is cut off?\n\n1. **Load balancer** dies: no request gets in.\n2. **App server** dies: 3 of 4 keep serving.\n3. **Database** slows down: every app server waits on it, and the wait reaches the browser.\n4. **Partition** cuts the app servers off from the database: they are alive but cannot answer."
+    },
+    {
+      "id": "s-each-failure-has-a-fix",
+      "kind": "explain",
+      "title": "Each failure has a standard fix",
+      "md": "A failure points to a fix. Retries can send the same request twice, so a retry is paired with an idempotency key, which lets the server ignore a repeat. A circuit breaker fails calls fast while a dependency is down.",
+      "block": {
+        "type": "compare",
+        "title": "Failure to fix",
+        "columns": [
+          "Failure",
+          "Standard fix",
+          "What it does"
+        ],
+        "rows": [
+          [
+            "Single point of failure",
+            "Redundancy and failover",
+            "A spare takes over"
+          ],
+          [
+            "Slow dependency",
+            "Timeout plus circuit breaker",
+            "Stop waiting, fail fast"
+          ],
+          [
+            "Transient error",
+            "Retry with backoff and jitter",
+            "Try again, later, at random times"
+          ],
+          [
+            "Duplicate request",
+            "Idempotency key",
+            "Server ignores a repeated key"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-sort-the-failures",
+      "kind": "try",
+      "title": "Sort the problems by fix",
+      "md": "A teammate lists six problems found in a review.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-failures",
+        "form": "sort",
+        "prompt_md": "Put each problem under the fix that answers it.",
+        "spec": {
+          "buckets": [
+            {
+              "id": "red",
+              "label": "Redundancy and failover"
+            },
+            {
+              "id": "slow",
+              "label": "Timeout and breaker"
+            },
+            {
+              "id": "retry",
+              "label": "Retry or idempotency key"
+            }
+          ],
+          "items": [
+            {
+              "id": "a",
+              "md": "A database with one primary and no standby",
+              "bucket": "red",
+              "why_md": "One node alone can take the service down, so add a standby that takes over."
+            },
+            {
+              "id": "b",
+              "md": "A card processor that answers in 30 s instead of 200 ms",
+              "bucket": "slow",
+              "why_md": "Callers would pile up waiting. A timeout and a breaker stop the waiting."
+            },
+            {
+              "id": "c",
+              "md": "A network blip drops one call in 500",
+              "bucket": "retry",
+              "why_md": "The error is brief, so trying again after a short wait usually works."
+            },
+            {
+              "id": "d",
+              "md": "One load balancer in front of everything",
+              "bucket": "red",
+              "why_md": "If it dies nothing gets in. Add a second load balancer that takes over."
+            },
+            {
+              "id": "e",
+              "md": "A customer taps Pay twice",
+              "bucket": "retry",
+              "why_md": "The same payment arrives twice. An idempotency key lets the server ignore the repeat."
+            },
+            {
+              "id": "f",
+              "md": "A recommendations service that hangs",
+              "bucket": "slow",
+              "why_md": "Without a timeout, threads wait forever. A timeout and a breaker let the page load without it."
+            }
+          ]
+        },
+        "explain_md": "Ask whether the part is missing a spare, too slow, or only briefly wrong. A spare fixes the first, a timeout the second, a retry the third."
+      }
+    },
+    {
+      "id": "s-compute-the-design",
+      "kind": "worked",
+      "title": "Check the design against its availability",
+      "md": "Same service, with 2 load balancers, 4 app servers and 2 database nodes.",
+      "block": {
+        "type": "worked_example",
+        "title": "Availability of the whole design",
+        "problem_md": "Each load balancer and database node is 99.9% available, each app server 99%, and the region (power and network) 99.95%. Any one node of a tier can carry the load. Failures are independent except through the region.",
+        "steps": [
+          {
+            "md": "Each redundant tier uses the parallel formula. Load balancers: 1 − 0.001² = 99.9999%.",
+            "why_md": "Both must fail at once for the tier to fail, and each fails 0.1% of the time."
+          },
+          {
+            "md": "App servers: 1 − 0.01⁴ = 99.999999%. Database nodes: 1 − 0.001² = 99.9999%."
+          },
+          {
+            "md": "All tiers sit in one region, so it is its own component in series: 99.95%.",
+            "why_md": "If the region fails, every replica fails with it, so the parallel figures do not cover it."
+          },
+          {
+            "md": "Multiply the series. The three tiers give about 99.9998%, then the region multiplies in."
+          }
+        ],
+        "answer_md": "The tiers together are about 99.9998%, around 1 minute of downtime a year."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-fill-total",
+        "form": "fill",
+        "prompt_md": "Finish it.",
+        "spec": {
+          "text": "Multiplying by the region's 99.95%, the design is about {{1}} available.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "99.95%",
+              "options": [
+                "99.9998%",
+                "99.95%",
+                "99.5%"
+              ]
+            }
+          ]
+        },
+        "explain_md": "0.999998 × 0.9995 ≈ 0.99950, or 99.95%: about 4.4 hours of downtime a year, almost all from the region. A third replica tier would not help."
+      }
+    },
+    {
+      "id": "s-name-the-top-failures",
+      "kind": "explain",
+      "title": "In an interview, name only the top few",
+      "md": "In the bottlenecks phase, name the two or three failure modes most likely to hurt your design. Start with a single point of failure, then a slow dependency, then anything where a duplicate costs money. Give each its fix and move on. Use the math to rank them: the region above outweighs everything else, so fix it first."
+    },
+    {
+      "id": "s-pick-what-to-say",
+      "kind": "try",
+      "title": "Choose what to say with few minutes left",
+      "md": "Your design has one load balancer, 6 app servers, one database primary with an asynchronous replica, and a call to a card processor.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-pick-review",
+        "form": "pick",
+        "prompt_md": "Which closing review is best?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "List ten reliability patterns, from bulkheads to queues.",
+              "why_md": "That would bury the real risks. The interviewer wants the few failures that matter most here.",
+              "misconception": "mc-review-list-everything"
+            },
+            {
+              "id": "b",
+              "md": "Add a circuit breaker on the card processor, and stop there.",
+              "why_md": "The breaker helps with the slow dependency, but the single load balancer and primary would still take the service down.",
+              "misconception": "mc-review-breaker-enough"
+            },
+            {
+              "id": "c",
+              "md": "The load balancer and database primary are single points of failure: add a standby for each. The card call gets a timeout, a breaker and an idempotency key.",
+              "why_md": "This names three failure modes with a fix each, in order of impact.",
+              "correct": true
+            },
+            {
+              "id": "d",
+              "md": "Reliability was covered when the design was drawn, so skip it.",
+              "why_md": "That would ignore failures the design still has, such as one load balancer."
+            }
+          ]
+        },
+        "explain_md": "Name the top few failures and their fixes. Option c covers two single points of failure and the risky payment call."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A design is slow and sometimes down. Which three questions do you ask of each component on the request path?",
+    "points": [
+      "Ask what happens when each component dies, slows down or is cut off, then give each failure its standard fix.",
+      "Collapse each redundant tier with the parallel formula, multiply tiers in series, and add shared parts like the region.",
+      "In an interview, name the top two or three failure modes and their fixes."
+    ],
+    "pitfall": "Do not count redundant tiers as the whole story. One shared region or config service can cap availability below every tier's figure.",
+    "formula": "tier = 1 − (1 − A)ⁿ; design = tier × tier × … × shared parts"
+  },
+  "deeper": [
+    {
+      "title": "What the arithmetic leaves out",
+      "md": "The worked example assumes failover is instant and that any one node can carry all the load. Real failover takes detection and promotion time, and surviving nodes need headroom. Failures are also rarely independent: a bad deploy or a shared config push can take down every replica at once. Read the result as a ceiling, not a promise. Add a shared dependency as its own part in series, as with the region, to keep the estimate honest."
+    },
+    {
+      "title": "Why retries and keys travel together",
+      "md": "A retry resends a request whose first attempt may have succeeded. If the server cannot tell, it does the work twice, such as charging a card twice. An idempotency key is a unique id sent with the request. The server stores it and answers a repeat with the saved result. Backoff and jitter spread the retries out, so many clients do not retry at the same moment and swamp a dependency that is trying to recover."
+    }
+  ],
+  "visual_fit": {
+    "kind": "architecture",
+    "why": "The review walks a request path, and the diagram shows which parts exist once, which are repeated and what sits in one region."
+  },
+  "glossary": [
+    {
+      "term": "failure mode analysis",
+      "md": "A review that walks each component on the request path and asks what happens when it dies, slows down or is cut off, then picks a fix for each failure."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-review-list-everything",
+      "statement": "In an interview, you should mention every reliability pattern you know.",
+      "tags": [
+        "kc-review-interview"
+      ]
+    },
+    {
+      "id": "mc-review-breaker-enough",
+      "statement": "A circuit breaker on the slow dependency is enough to make the design reliable.",
+      "tags": [
+        "kc-review-fix-map",
+        "kc-review-trace"
+      ]
+    },
+    {
+      "id": "mc-review-redundant-tiers-enough",
+      "statement": "If every tier is redundant, the whole design is as available as the redundant tiers' formula says.",
+      "tags": [
+        "kc-review-compute"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-review-region-series",
+      "beat": "b-lesson",
+      "question": "Why is the region its own part in the multiplication?",
+      "match": [
+        "region",
+        "shared",
+        "own part",
+        "why multiply the region"
+      ],
+      "answer_md": "All the replicas live in the region. If it fails, they all fail together, so the parallel formula would wrongly treat them as independent. Count the region once, in series with the tiers.",
+      "deeper_md": "The same holds for one config service or one power feed.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Inside or outside the formula",
+        "md": "Two database nodes in one region: the parallel figure assumes they fail separately. A region outage takes both, so the region is counted on its own.",
+        "verify": {
+          "id": "q-br-region-series",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-review-compute"
+          ],
+          "prompt_md": "Two replicas of a service both run in one region. Where does the region's availability go in the estimate?",
+          "options": [
+            {
+              "id": "a",
+              "md": "As its own part, multiplied in series with the tiers",
+              "correct": true,
+              "why_md": "Right. The region can fail both replicas at once, so it is counted separately."
+            },
+            {
+              "id": "b",
+              "md": "Inside the parallel formula, as a third replica",
+              "correct": false,
+              "why_md": "A region is not a third copy. It is a part every copy depends on."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-review-retry-key",
+      "beat": "b-lesson",
+      "question": "Why does a retry need an idempotency key?",
+      "match": [
+        "retry",
+        "idempotency key",
+        "duplicate",
+        "charged twice"
+      ],
+      "answer_md": "A retry resends a request whose first try may have worked. Without a key the server cannot tell the repeat from a new request, and may charge twice. The key lets it spot the repeat.",
+      "deeper_md": "Backoff and jitter only space the retries out; they do not remove duplicates.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "A payment retried",
+        "md": "The app sends pay(order 7, key K1) and gets no reply. It retries with key K1. The server sees K1 again and returns the saved result, charging once.",
+        "verify": {
+          "id": "q-br-retry-key",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-review-fix-map"
+          ],
+          "prompt_md": "A payment call times out and is retried with the same idempotency key. What does the server do?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Returns the saved result without charging again",
+              "correct": true,
+              "why_md": "Right. The stored key shows the request was already handled."
+            },
+            {
+              "id": "b",
+              "md": "Charges again, because it is a new attempt",
+              "correct": false,
+              "why_md": "With the same key it knows this is a repeat, not a new payment."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-review-which-three",
+      "beat": "b-lesson",
+      "question": "How do I pick the two or three failure modes?",
+      "match": [
+        "which failure",
+        "pick",
+        "top three",
+        "most important"
+      ],
+      "answer_md": "Pick the failures with the biggest damage and the best chance of happening. A single point of failure on the request path comes first, then a slow dependency, then a duplicate that costs money.",
+      "deeper_md": "The availability math ranks them: fix the part causing the most downtime first.",
+      "bridge": {
+        "kind": "analogy",
+        "title": "Triage",
+        "md": "A single point of failure stops everything. A slow dependency drags everything. A duplicate hurts a few users. Order the list by damage.",
+        "verify": {
+          "id": "q-br-which-three",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-review-interview"
+          ],
+          "prompt_md": "Which failure mode do you name first in a design with one load balancer?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The load balancer as a single point of failure",
+              "correct": true,
+              "why_md": "Right. If it dies, no request gets in."
+            },
+            {
+              "id": "b",
+              "md": "A rare duplicate request on one endpoint",
+              "correct": false,
+              "why_md": "That harms few users. The load balancer outage harms all of them."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-review-correlated-failures",
+      "kind": "math",
+      "title": "When failures are not independent",
+      "level": 3,
+      "status": "stub"
+    },
+    {
+      "id": "dt-review-failover-time",
+      "kind": "mechanism",
+      "title": "Detection plus promotion in the downtime",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-reliability-review",
   "version": 1,
@@ -75,5 +558,398 @@
       "entry": "core-concepts/spof"
     }
   ],
-  "status": "stub"
+  "mode": "prediction",
+  "exit_ticket": [
+    "sd-reliability-review/exit-1",
+    "sd-reliability-review/exit-2",
+    "sd-reliability-review/exit-3",
+    "sd-reliability-review/exit-4"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-reliability-review"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Failure-mode review of a design under time",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Failure-mode review of a design under time",
+          "kcs": [
+            "kc-review-trace",
+            "kc-review-fix-map",
+            "kc-review-compute",
+            "kc-review-interview"
+          ],
+          "est_minutes": 34,
+          "blocks": [
+            {
+              "id": "blk-sd-reliability-review-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A URL shortener has one load balancer, 4 app servers and one database, all in one region. Before launch you review it by asking what happens if each tier dies. How many of the three tiers would take the whole service down on their own?"
+              }
+            },
+            {
+              "id": "blk-sd-reliability-review-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-spofs",
+                "form": "number",
+                "prompt_md": "How many of the three tiers are single points of failure?",
+                "spec": {
+                  "min": 0,
+                  "max": 3,
+                  "step": 1,
+                  "unit": "tiers",
+                  "start": 0,
+                  "answer": 2,
+                  "tolerance": 0
+                },
+                "explain_md": "The load balancer and the database each exist once, so losing either stops every request. The 4 app servers back each other up: 3 of 4 still serve. The answer is 2."
+              }
+            },
+            {
+              "id": "blk-sd-reliability-review-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "**Failure mode analysis** walks each component on the request path and asks what happens when it dies, slows down or is cut off by a network break (a partition). Each failure then gets a standard fix."
+              }
+            },
+            {
+              "id": "blk-sd-reliability-review-walk-the-path-01",
+              "block": {
+                "type": "prose",
+                "title": "Ask what breaks at each part",
+                "md": "Follow one request and ask three questions of each part: what if it dies, slows down, or is cut off?\n\n1. **Load balancer** dies: no request gets in.\n2. **App server** dies: 3 of 4 keep serving.\n3. **Database** slows down: every app server waits on it, and the wait reaches the browser.\n4. **Partition** cuts the app servers off from the database: they are alive but cannot answer."
+              }
+            },
+            {
+              "id": "blk-sd-reliability-review-walk-the-path-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-request-path",
+                "kind": "architecture",
+                "title": "The request path to review",
+                "alt": "A browser sends requests to one load balancer, which spreads them over four app servers. The app servers read from one database. All three sit inside one region.",
+                "caption_md": "One region, one load balancer, one database.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "u",
+                      "type": "user",
+                      "label": "Browser"
+                    },
+                    {
+                      "id": "lb",
+                      "type": "lb",
+                      "label": "Load balancer",
+                      "step": 1
+                    },
+                    {
+                      "id": "app",
+                      "type": "service",
+                      "label": "App servers",
+                      "count": 4,
+                      "step": 2
+                    },
+                    {
+                      "id": "db",
+                      "type": "db",
+                      "label": "Database",
+                      "step": 3
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "u",
+                      "to": "lb"
+                    },
+                    {
+                      "from": "lb",
+                      "to": "app"
+                    },
+                    {
+                      "from": "app",
+                      "to": "db",
+                      "step": 4
+                    }
+                  ],
+                  "zones": [
+                    {
+                      "label": "One region",
+                      "nodes": [
+                        "lb",
+                        "app",
+                        "db"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-reliability-review-each-failure-has-a-fix-01",
+              "block": {
+                "type": "prose",
+                "title": "Each failure has a standard fix",
+                "md": "A failure points to a fix. Retries can send the same request twice, so a retry is paired with an idempotency key, which lets the server ignore a repeat. A circuit breaker fails calls fast while a dependency is down."
+              }
+            },
+            {
+              "id": "blk-sd-reliability-review-each-failure-has-a-fix-02",
+              "block": {
+                "type": "compare",
+                "title": "Failure to fix",
+                "columns": [
+                  "Failure",
+                  "Standard fix",
+                  "What it does"
+                ],
+                "rows": [
+                  [
+                    "Single point of failure",
+                    "Redundancy and failover",
+                    "A spare takes over"
+                  ],
+                  [
+                    "Slow dependency",
+                    "Timeout plus circuit breaker",
+                    "Stop waiting, fail fast"
+                  ],
+                  [
+                    "Transient error",
+                    "Retry with backoff and jitter",
+                    "Try again, later, at random times"
+                  ],
+                  [
+                    "Duplicate request",
+                    "Idempotency key",
+                    "Server ignores a repeated key"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-reliability-review-sort-the-failures-01",
+              "block": {
+                "type": "prose",
+                "title": "Sort the problems by fix",
+                "md": "A teammate lists six problems found in a review."
+              }
+            },
+            {
+              "id": "blk-sd-reliability-review-sort-the-failures-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-failures",
+                "form": "sort",
+                "prompt_md": "Put each problem under the fix that answers it.",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "red",
+                      "label": "Redundancy and failover"
+                    },
+                    {
+                      "id": "slow",
+                      "label": "Timeout and breaker"
+                    },
+                    {
+                      "id": "retry",
+                      "label": "Retry or idempotency key"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "A database with one primary and no standby",
+                      "bucket": "red",
+                      "why_md": "One node alone can take the service down, so add a standby that takes over."
+                    },
+                    {
+                      "id": "b",
+                      "md": "A card processor that answers in 30 s instead of 200 ms",
+                      "bucket": "slow",
+                      "why_md": "Callers would pile up waiting. A timeout and a breaker stop the waiting."
+                    },
+                    {
+                      "id": "c",
+                      "md": "A network blip drops one call in 500",
+                      "bucket": "retry",
+                      "why_md": "The error is brief, so trying again after a short wait usually works."
+                    },
+                    {
+                      "id": "d",
+                      "md": "One load balancer in front of everything",
+                      "bucket": "red",
+                      "why_md": "If it dies nothing gets in. Add a second load balancer that takes over."
+                    },
+                    {
+                      "id": "e",
+                      "md": "A customer taps Pay twice",
+                      "bucket": "retry",
+                      "why_md": "The same payment arrives twice. An idempotency key lets the server ignore the repeat."
+                    },
+                    {
+                      "id": "f",
+                      "md": "A recommendations service that hangs",
+                      "bucket": "slow",
+                      "why_md": "Without a timeout, threads wait forever. A timeout and a breaker let the page load without it."
+                    }
+                  ]
+                },
+                "explain_md": "Ask whether the part is missing a spare, too slow, or only briefly wrong. A spare fixes the first, a timeout the second, a retry the third."
+              }
+            },
+            {
+              "id": "blk-sd-reliability-review-compute-the-design-01",
+              "block": {
+                "type": "prose",
+                "title": "Check the design against its availability",
+                "md": "Same service, with 2 load balancers, 4 app servers and 2 database nodes."
+              }
+            },
+            {
+              "id": "blk-sd-reliability-review-compute-the-design-02",
+              "block": {
+                "type": "worked_example",
+                "title": "Availability of the whole design",
+                "problem_md": "Each load balancer and database node is 99.9% available, each app server 99%, and the region (power and network) 99.95%. Any one node of a tier can carry the load. Failures are independent except through the region.",
+                "steps": [
+                  {
+                    "md": "Each redundant tier uses the parallel formula. Load balancers: 1 − 0.001² = 99.9999%.",
+                    "why_md": "Both must fail at once for the tier to fail, and each fails 0.1% of the time."
+                  },
+                  {
+                    "md": "App servers: 1 − 0.01⁴ = 99.999999%. Database nodes: 1 − 0.001² = 99.9999%."
+                  },
+                  {
+                    "md": "All tiers sit in one region, so it is its own component in series: 99.95%.",
+                    "why_md": "If the region fails, every replica fails with it, so the parallel figures do not cover it."
+                  },
+                  {
+                    "md": "Multiply the series. The three tiers give about 99.9998%, then the region multiplies in."
+                  }
+                ],
+                "answer_md": "The tiers together are about 99.9998%, around 1 minute of downtime a year."
+              }
+            },
+            {
+              "id": "blk-sd-reliability-review-compute-the-design-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-fill-total",
+                "form": "fill",
+                "prompt_md": "Finish it.",
+                "spec": {
+                  "text": "Multiplying by the region's 99.95%, the design is about {{1}} available.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "99.95%",
+                      "options": [
+                        "99.9998%",
+                        "99.95%",
+                        "99.5%"
+                      ]
+                    }
+                  ]
+                },
+                "explain_md": "0.999998 × 0.9995 ≈ 0.99950, or 99.95%: about 4.4 hours of downtime a year, almost all from the region. A third replica tier would not help."
+              }
+            },
+            {
+              "id": "blk-sd-reliability-review-name-the-top-failures-01",
+              "block": {
+                "type": "prose",
+                "title": "In an interview, name only the top few",
+                "md": "In the bottlenecks phase, name the two or three failure modes most likely to hurt your design. Start with a single point of failure, then a slow dependency, then anything where a duplicate costs money. Give each its fix and move on. Use the math to rank them: the region above outweighs everything else, so fix it first."
+              }
+            },
+            {
+              "id": "blk-sd-reliability-review-pick-what-to-say-01",
+              "block": {
+                "type": "prose",
+                "title": "Choose what to say with few minutes left",
+                "md": "Your design has one load balancer, 6 app servers, one database primary with an asynchronous replica, and a call to a card processor."
+              }
+            },
+            {
+              "id": "blk-sd-reliability-review-pick-what-to-say-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-pick-review",
+                "form": "pick",
+                "prompt_md": "Which closing review is best?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "List ten reliability patterns, from bulkheads to queues.",
+                      "why_md": "That would bury the real risks. The interviewer wants the few failures that matter most here.",
+                      "misconception": "mc-review-list-everything"
+                    },
+                    {
+                      "id": "b",
+                      "md": "Add a circuit breaker on the card processor, and stop there.",
+                      "why_md": "The breaker helps with the slow dependency, but the single load balancer and primary would still take the service down.",
+                      "misconception": "mc-review-breaker-enough"
+                    },
+                    {
+                      "id": "c",
+                      "md": "The load balancer and database primary are single points of failure: add a standby for each. The card call gets a timeout, a breaker and an idempotency key.",
+                      "why_md": "This names three failure modes with a fix each, in order of impact.",
+                      "correct": true
+                    },
+                    {
+                      "id": "d",
+                      "md": "Reliability was covered when the design was drawn, so skip it.",
+                      "why_md": "That would ignore failures the design still has, such as one load balancer."
+                    }
+                  ]
+                },
+                "explain_md": "Name the top few failures and their fixes. Option c covers two single points of failure and the risky payment call."
+              }
+            },
+            {
+              "id": "blk-sd-reliability-review-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A design is slow and sometimes down. Which three questions do you ask of each component on the request path?",
+                "points": [
+                  "Ask what happens when each component dies, slows down or is cut off, then give each failure its standard fix.",
+                  "Collapse each redundant tier with the parallel formula, multiply tiers in series, and add shared parts like the region.",
+                  "In an interview, name the top two or three failure modes and their fixes."
+                ],
+                "pitfall": "Do not count redundant tiers as the whole story. One shared region or config service can cap availability below every tier's figure.",
+                "formula": "tier = 1 − (1 − A)ⁿ; design = tier × tier × … × shared parts"
+              }
+            },
+            {
+              "id": "blk-sd-reliability-review-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "What the arithmetic leaves out",
+                "md": "The worked example assumes failover is instant and that any one node can carry all the load. Real failover takes detection and promotion time, and surviving nodes need headroom. Failures are also rarely independent: a bad deploy or a shared config push can take down every replica at once. Read the result as a ceiling, not a promise. Add a shared dependency as its own part in series, as with the region, to keep the estimate honest."
+              }
+            },
+            {
+              "id": "blk-sd-reliability-review-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Why retries and keys travel together",
+                "md": "A retry resends a request whose first attempt may have succeeded. If the server cannot tell, it does the work twice, such as charging a card twice. An idempotency key is a unique id sent with the request. The server stores it and answers a repeat with the saved result. Backoff and jitter spread the retries out, so many clients do not retry at the same moment and swamp a dependency that is trying to recover."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
