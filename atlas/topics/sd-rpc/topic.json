@@ -1,4 +1,465 @@
 {
+  "hook": {
+    "md": "A chat app lets outside developers send messages with `POST /conversations/7/messages`. Inside, every message also goes to a spam-check service: 50,000 calls a second between its own services, often written as a function call, `checkSpam(userId, text)`. Which style suits which caller?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-internal-style",
+      "form": "pick",
+      "prompt_md": "Which style would you pick for the 50,000 internal spam checks a second?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "REST with JSON, like the public API",
+            "why_md": "It would work, but every call pays for JSON text and HTTP conventions built for outside clients. Internal callers do not need them.",
+            "misconception": "mc-rpc-rest-everywhere"
+          },
+          {
+            "id": "b",
+            "md": "A function-call style such as gRPC",
+            "correct": true,
+            "why_md": "Compact binary messages and a shared, typed definition suit high-volume calls between services you control."
+          },
+          {
+            "id": "c",
+            "md": "No difference: both send bytes",
+            "why_md": "Both do send bytes, but message size, caching and who can call the API differ, and at 50,000 calls a second those differences add up."
+          }
+        ]
+      },
+      "explain_md": "Outside developers get REST: plain HTTP any tool understands. Your own services, calling each other 50,000 times a second, get a function-call style with compact binary messages."
+    }
+  },
+  "answer": "**RPC** (remote procedure call) lets a program call a function on another machine as if it were local, like `sendMessage(userId, text)`. **gRPC** is an RPC framework; teams choose it for internal service calls and REST for public APIs.",
+  "flow": [
+    {
+      "id": "s-one-action-two-styles",
+      "kind": "example",
+      "title": "REST names a thing, RPC names an action",
+      "md": "One action, sending \"Hi\" to conversation 7, written both ways.\n\nREST names a resource, a noun in the URL, and acts on it with an HTTP method. RPC names the action, a verb, and passes arguments, like a local function call.",
+      "block": {
+        "type": "code",
+        "lang": "text",
+        "code": "REST:  POST /conversations/7/messages\n       body: {\"text\": \"Hi\"}\n\nRPC:   sendMessage(conversationId=7, text=\"Hi\")",
+        "caption_md": "The same action. REST: a method on a noun. RPC: a named function with arguments."
+      }
+    },
+    {
+      "id": "s-stub-makes-call-look-local",
+      "kind": "explain",
+      "title": "A stub makes the call look local",
+      "md": "A **stub** is generated code that stands in for the remote function.\n\n1. Your code calls `sendMessage(7, \"Hi\")` on the client stub.\n2. The stub serialises the arguments (turns them into bytes) and sends them.\n3. The server stub decodes them and calls the real function.\n4. The result returns the same way.\n\nIt reads like a local call, but the network can delay or lose it.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-rpc-call-path",
+        "kind": "sequence",
+        "title": "One RPC call, end to end",
+        "alt": "Your code calls the client stub. The stub sends the arguments as bytes across the network to the server stub, which calls the real function. The result goes back through both stubs to your code.",
+        "spec": {
+          "participants": [
+            {
+              "id": "code",
+              "label": "Your code"
+            },
+            {
+              "id": "cs",
+              "label": "Client stub"
+            },
+            {
+              "id": "ss",
+              "label": "Server stub"
+            },
+            {
+              "id": "fn",
+              "label": "Real function"
+            }
+          ],
+          "messages": [
+            {
+              "from": "code",
+              "to": "cs",
+              "label": "sendMessage(7, \"Hi\")",
+              "step": 1
+            },
+            {
+              "from": "cs",
+              "to": "ss",
+              "label": "arguments as bytes",
+              "detail": "Crosses the network: can be lost or slow.",
+              "step": 2
+            },
+            {
+              "from": "ss",
+              "to": "fn",
+              "label": "call with arguments",
+              "step": 3
+            },
+            {
+              "from": "fn",
+              "to": "ss",
+              "kind": "reply",
+              "label": "result",
+              "step": 4
+            },
+            {
+              "from": "ss",
+              "to": "cs",
+              "kind": "reply",
+              "label": "result as bytes",
+              "step": 4
+            },
+            {
+              "from": "cs",
+              "to": "code",
+              "kind": "reply",
+              "label": "return value",
+              "step": 4
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-sort-local-remote-failures",
+      "kind": "try",
+      "title": "Sort what can go wrong",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-failures",
+        "form": "sort",
+        "prompt_md": "Your code calls `checkSpam(userId, text)`. Could each problem happen to a local call too, or only to a remote one?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "both",
+              "label": "Local or remote"
+            },
+            {
+              "id": "remote",
+              "label": "Only remote"
+            }
+          ],
+          "items": [
+            {
+              "id": "a",
+              "md": "It raises an error on empty text",
+              "bucket": "both",
+              "why_md": "Bad input fails the same way wherever the function runs."
+            },
+            {
+              "id": "b",
+              "md": "No reply comes back; the call times out",
+              "bucket": "remote",
+              "why_md": "A local call always returns or raises. A remote one can wait on a lost message."
+            },
+            {
+              "id": "c",
+              "md": "The server crashes mid-call; did it run?",
+              "bucket": "remote",
+              "why_md": "Locally, a crash takes your code down too. Remotely, you lose the reply and cannot tell whether the work happened."
+            },
+            {
+              "id": "d",
+              "md": "A bug returns the wrong answer",
+              "bucket": "both",
+              "why_md": "A bug in the function's logic gives a wrong answer in either case."
+            },
+            {
+              "id": "e",
+              "md": "The server is on another continent: 150 ms",
+              "bucket": "remote",
+              "why_md": "A local call never crosses an ocean. A remote one pays a network round trip every time."
+            },
+            {
+              "id": "f",
+              "md": "The service is down for an upgrade",
+              "bucket": "remote",
+              "why_md": "A local function is part of your own program, so it cannot be unavailable separately."
+            }
+          ]
+        },
+        "explain_md": "Bad input and bugs fail anywhere. Timeouts, lost replies, unknown outcomes, network delay and a down server exist only because a network sits between caller and function."
+      }
+    },
+    {
+      "id": "s-grpc-sends-compact-binary",
+      "kind": "explain",
+      "title": "gRPC sends compact binary over HTTP/2",
+      "md": "gRPC describes each call and its messages once, in **Protocol Buffers**: a format encoding messages as compact binary, with field numbers instead of names. Tools generate typed stubs for many languages from that file.\n\ngRPC runs over HTTP/2, which carries many calls on one TCP connection and allows streaming: many messages in one call, such as live driver locations. Browsers need a proxy to call it.",
+      "block": {
+        "type": "code",
+        "lang": "text",
+        "code": "service Messages {\n  rpc SendMessage (SendRequest) returns (SendReply);\n}\n\nmessage SendRequest {\n  int64  conversation_id = 1;\n  string text            = 2;\n}",
+        "caption_md": "A Protocol Buffers definition. The numbers 1 and 2 identify the fields on the wire, so names are never sent."
+      }
+    },
+    {
+      "id": "s-public-rest-internal-rpc",
+      "kind": "explain",
+      "title": "Public APIs choose REST, internal calls RPC",
+      "md": "REST's strength is uniformity. Any HTTP client knows GET reads, and caches can reuse GET responses. That suits third parties you never meet.\n\nRPC's strength is efficiency and typed contracts. Messages are smaller, and in typed languages such as Go the generated stubs catch a wrong field type at build time. That suits your own busy internal services.",
+      "block": {
+        "type": "compare",
+        "title": "REST or RPC",
+        "columns": [
+          "",
+          "REST",
+          "RPC (gRPC)"
+        ],
+        "rows": [
+          [
+            "You name",
+            "Resources, with HTTP methods",
+            "Actions, with arguments"
+          ],
+          [
+            "Usual format",
+            "JSON text",
+            "Protocol Buffers binary"
+          ],
+          [
+            "Caching",
+            "GET responses cacheable by standard HTTP caches",
+            "Not cached by standard HTTP caches"
+          ],
+          [
+            "Browser calls",
+            "Directly",
+            "Through a proxy"
+          ],
+          [
+            "Best fit",
+            "Public APIs for third parties",
+            "Internal, high-volume service calls"
+          ]
+        ]
+      }
+    }
+  ],
+  "recap": {
+    "ask": "Your company exposes an API to partners and also has services calling each other heavily. Which style for each, and why?",
+    "points": [
+      "RPC calls a remote function through a stub; it looks local but can fail or time out.",
+      "gRPC sends Protocol Buffers binary over HTTP/2, supports streaming, and needs a proxy for browsers.",
+      "Public APIs choose REST for uniform, cacheable HTTP; internal high-volume calls choose RPC for size and types."
+    ],
+    "pitfall": "Treating an RPC call like a local one. Every remote call needs a timeout and a plan for when no reply comes back."
+  },
+  "deeper": [
+    {
+      "title": "Why a remote call is not a local call",
+      "md": "When a remote call times out, you do not know whether the server did the work. Retrying is safe only if the action is idempotent, meaning repeating it has the same effect. `checkSpam` is; `chargeCard` is not, unless the caller sends a unique request id the server uses to ignore repeats.\n\ngRPC lets each call carry a **deadline**, the time by which the caller gives up, and passes it along to the next service so no one keeps working on an abandoned request. Always set one."
+    },
+    {
+      "title": "The interview angle",
+      "md": "Name the choice and one trade-off for each side: \"REST for the public API, because any client can use it and GETs are cacheable; gRPC between internal services, for smaller messages and typed contracts.\"\n\nPut a number on it when you can. Say a message is 1.2 KB as JSON and 300 bytes as Protocol Buffers (the real ratio depends on the data). At 20,000 calls a second that saves 900 bytes × 20,000 = 18 MB per second, about 144 Mbps.\n\nREST is still fine internally at modest volume; gRPC is not required. Mention streaming when data flows continuously, such as live locations."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "An RPC call passes through two stubs and the network in a fixed order; a sequence shows where the network, and its failures, sit."
+  },
+  "glossary": [
+    {
+      "term": "rpc",
+      "md": "Remote procedure call: calling a function that runs on another machine as if it were local, such as `sendMessage(userId, text)`. A stub sends the arguments over the network."
+    },
+    {
+      "term": "grpc",
+      "md": "An RPC framework that encodes messages with Protocol Buffers and sends them over HTTP/2, with support for streaming. Common between internal services; browsers need a proxy to use it."
+    },
+    {
+      "term": "protocol buffers",
+      "md": "A format for describing messages and encoding them as compact binary. Fields are sent by number, not name, and tools generate typed code from the definition."
+    },
+    {
+      "term": "stub",
+      "md": "Generated code that stands in for a remote function: it turns the arguments into bytes, sends them, and turns the reply back into a return value."
+    },
+    {
+      "term": "serialise",
+      "md": "To turn data, such as a function's arguments, into bytes that can travel over a network or be stored."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-rpc-call-is-local",
+      "statement": "An RPC call behaves like a local function call, so it cannot time out, be lost, or leave you unsure whether it ran.",
+      "tags": [
+        "kc-rpc-definition"
+      ]
+    },
+    {
+      "id": "mc-rpc-browser-calls-grpc",
+      "statement": "A browser can call a gRPC service directly, like any HTTP API.",
+      "tags": [
+        "kc-grpc"
+      ]
+    },
+    {
+      "id": "mc-rpc-grpc-sends-json",
+      "statement": "gRPC sends JSON text, just like a typical REST API.",
+      "tags": [
+        "kc-grpc"
+      ]
+    },
+    {
+      "id": "mc-rpc-rest-everywhere",
+      "statement": "The same style is right for every API, so a public API and high-volume internal calls should be built the same way.",
+      "tags": [
+        "kc-rest-vs-rpc-choice"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-rpc-rest-over-http-too",
+      "beat": "b-lesson",
+      "question": "gRPC also runs over HTTP, so how is it different from REST?",
+      "match": [
+        "also http",
+        "both use http",
+        "grpc uses http",
+        "difference from rest"
+      ],
+      "answer_md": "gRPC uses HTTP/2 only as a carrier. Every call is a POST to a path named after the function, with a binary Protocol Buffers body. REST uses HTTP's meaning: URLs name resources, methods like GET say what to do, and responses can be cached.",
+      "deeper_md": "So a standard HTTP cache cannot reuse a gRPC reply: it sees only POSTs with opaque binary bodies.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Carrier or meaning",
+        "md": "REST: `GET /users/42` says read user 42, and any cache can keep the reply. gRPC: `POST /Users/GetUser` with binary bytes; only the stubs know what it means.",
+        "verify": {
+          "id": "q-br-rpc-rest-over-http-too",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-grpc",
+            "kc-rest-vs-rpc-choice"
+          ],
+          "prompt_md": "Why can a standard HTTP cache reuse a REST reply but not a gRPC reply?",
+          "options": [
+            {
+              "id": "a",
+              "md": "REST reads use GET on a URL naming the resource; gRPC calls are POSTs with binary bodies",
+              "correct": true,
+              "why_md": "Right. Caches key on GET and the URL; a gRPC POST tells them nothing they can reuse."
+            },
+            {
+              "id": "b",
+              "md": "gRPC does not use HTTP at all",
+              "correct": false,
+              "why_md": "gRPC does run over HTTP/2. It uses it only as a carrier, not for its caching meaning."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-rpc-why-browser-proxy",
+      "beat": "b-lesson",
+      "question": "Why can't a browser call a gRPC service directly?",
+      "match": [
+        "browser",
+        "grpc-web",
+        "proxy",
+        "call grpc from browser"
+      ],
+      "answer_md": "gRPC relies on low-level HTTP/2 features, such as trailing headers sent after the body, that browser code cannot control. So browsers use a variant called gRPC-Web, and a proxy translates it into real gRPC for the service.",
+      "deeper_md": "Many teams skip this and give browsers a REST API instead, keeping gRPC for calls between their own services.",
+      "bridge": {
+        "kind": "zoom-in",
+        "title": "What sits in between",
+        "md": "Browser sends gRPC-Web, a browser-friendly version, to a proxy. The proxy sends real gRPC to the service and translates the reply back.",
+        "verify": {
+          "id": "q-br-rpc-why-browser-proxy",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-grpc"
+          ],
+          "prompt_md": "A web page must call an internal gRPC service. What is needed?",
+          "options": [
+            {
+              "id": "a",
+              "md": "A proxy that translates between the browser and gRPC",
+              "correct": true,
+              "why_md": "Right. The browser speaks gRPC-Web or REST to the proxy, which speaks gRPC to the service."
+            },
+            {
+              "id": "b",
+              "md": "Nothing: browsers speak gRPC natively",
+              "correct": false,
+              "why_md": "Browser code cannot control the HTTP/2 details gRPC needs, so it cannot call it directly."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-rpc-stub-generated",
+      "beat": "b-lesson",
+      "question": "Who writes the stub code?",
+      "match": [
+        "who writes the stub",
+        "stub code",
+        "generate stub",
+        "code generation"
+      ],
+      "answer_md": "A tool generates it from the shared definition, the `.proto` file in gRPC. Both sides build their stubs from the same file, so in a typed language such as Go a mismatched field type is caught when the code is compiled, not in production.",
+      "deeper_md": "That shared file is the typed contract. Changing it carefully, by adding new field numbers instead of reusing old ones, keeps older callers working.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "From definition to stubs",
+        "md": "Write `SendMessage` in a `.proto` file. Run the generator for Go and Python. The Go server and the Python client now share one definition of `SendRequest`.",
+        "verify": {
+          "id": "q-br-rpc-stub-generated",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-rpc-definition"
+          ],
+          "prompt_md": "A Go client sets `text` to a number, but the `.proto` file says it is a string. When is this caught?",
+          "options": [
+            {
+              "id": "a",
+              "md": "When the Go client is compiled against the generated stub",
+              "correct": true,
+              "why_md": "Right. The generated Go type for `text` is a string, so the compiler rejects a number."
+            },
+            {
+              "id": "b",
+              "md": "Only when the server receives the bad request",
+              "correct": false,
+              "why_md": "That is the risk with untyped JSON. Typed generated stubs catch it earlier."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-rpc-retries-idempotency",
+      "kind": "edge",
+      "title": "Retries, deadlines and idempotent RPCs",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-rpc-protobuf-encoding",
+      "kind": "mechanism",
+      "title": "How Protocol Buffers encode a message",
+      "level": 3,
+      "status": "stub"
+    },
+    {
+      "id": "dt-rpc-streaming-kinds",
+      "kind": "adjacent",
+      "title": "Server, client and two-way streaming in gRPC",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-rpc",
   "version": 1,
@@ -69,5 +530,333 @@
       "entry": "system-design-tradeoffs/rest-vs-rpc"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-rpc/exit-1",
+    "sd-rpc/exit-2",
+    "sd-rpc/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-rpc"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "RPC, gRPC and choosing REST vs RPC",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "RPC, gRPC and choosing REST vs RPC",
+          "kcs": [
+            "kc-rpc-definition",
+            "kc-grpc",
+            "kc-rest-vs-rpc-choice"
+          ],
+          "est_minutes": 25,
+          "blocks": [
+            {
+              "id": "blk-sd-rpc-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A chat app lets outside developers send messages with `POST /conversations/7/messages`. Inside, every message also goes to a spam-check service: 50,000 calls a second between its own services, often written as a function call, `checkSpam(userId, text)`. Which style suits which caller?"
+              }
+            },
+            {
+              "id": "blk-sd-rpc-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-internal-style",
+                "form": "pick",
+                "prompt_md": "Which style would you pick for the 50,000 internal spam checks a second?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "REST with JSON, like the public API",
+                      "why_md": "It would work, but every call pays for JSON text and HTTP conventions built for outside clients. Internal callers do not need them.",
+                      "misconception": "mc-rpc-rest-everywhere"
+                    },
+                    {
+                      "id": "b",
+                      "md": "A function-call style such as gRPC",
+                      "correct": true,
+                      "why_md": "Compact binary messages and a shared, typed definition suit high-volume calls between services you control."
+                    },
+                    {
+                      "id": "c",
+                      "md": "No difference: both send bytes",
+                      "why_md": "Both do send bytes, but message size, caching and who can call the API differ, and at 50,000 calls a second those differences add up."
+                    }
+                  ]
+                },
+                "explain_md": "Outside developers get REST: plain HTTP any tool understands. Your own services, calling each other 50,000 times a second, get a function-call style with compact binary messages."
+              }
+            },
+            {
+              "id": "blk-sd-rpc-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "**RPC** (remote procedure call) lets a program call a function on another machine as if it were local, like `sendMessage(userId, text)`. **gRPC** is an RPC framework; teams choose it for internal service calls and REST for public APIs."
+              }
+            },
+            {
+              "id": "blk-sd-rpc-one-action-two-styles-01",
+              "block": {
+                "type": "prose",
+                "title": "REST names a thing, RPC names an action",
+                "md": "One action, sending \"Hi\" to conversation 7, written both ways.\n\nREST names a resource, a noun in the URL, and acts on it with an HTTP method. RPC names the action, a verb, and passes arguments, like a local function call."
+              }
+            },
+            {
+              "id": "blk-sd-rpc-one-action-two-styles-02",
+              "block": {
+                "type": "code",
+                "lang": "text",
+                "code": "REST:  POST /conversations/7/messages\n       body: {\"text\": \"Hi\"}\n\nRPC:   sendMessage(conversationId=7, text=\"Hi\")",
+                "caption_md": "The same action. REST: a method on a noun. RPC: a named function with arguments."
+              }
+            },
+            {
+              "id": "blk-sd-rpc-stub-makes-call-look-local-01",
+              "block": {
+                "type": "prose",
+                "title": "A stub makes the call look local",
+                "md": "A **stub** is generated code that stands in for the remote function.\n\n1. Your code calls `sendMessage(7, \"Hi\")` on the client stub.\n2. The stub serialises the arguments (turns them into bytes) and sends them.\n3. The server stub decodes them and calls the real function.\n4. The result returns the same way.\n\nIt reads like a local call, but the network can delay or lose it."
+              }
+            },
+            {
+              "id": "blk-sd-rpc-stub-makes-call-look-local-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-rpc-call-path",
+                "kind": "sequence",
+                "title": "One RPC call, end to end",
+                "alt": "Your code calls the client stub. The stub sends the arguments as bytes across the network to the server stub, which calls the real function. The result goes back through both stubs to your code.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "code",
+                      "label": "Your code"
+                    },
+                    {
+                      "id": "cs",
+                      "label": "Client stub"
+                    },
+                    {
+                      "id": "ss",
+                      "label": "Server stub"
+                    },
+                    {
+                      "id": "fn",
+                      "label": "Real function"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "code",
+                      "to": "cs",
+                      "label": "sendMessage(7, \"Hi\")",
+                      "step": 1
+                    },
+                    {
+                      "from": "cs",
+                      "to": "ss",
+                      "label": "arguments as bytes",
+                      "detail": "Crosses the network: can be lost or slow.",
+                      "step": 2
+                    },
+                    {
+                      "from": "ss",
+                      "to": "fn",
+                      "label": "call with arguments",
+                      "step": 3
+                    },
+                    {
+                      "from": "fn",
+                      "to": "ss",
+                      "kind": "reply",
+                      "label": "result",
+                      "step": 4
+                    },
+                    {
+                      "from": "ss",
+                      "to": "cs",
+                      "kind": "reply",
+                      "label": "result as bytes",
+                      "step": 4
+                    },
+                    {
+                      "from": "cs",
+                      "to": "code",
+                      "kind": "reply",
+                      "label": "return value",
+                      "step": 4
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-rpc-sort-local-remote-failures-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-failures",
+                "form": "sort",
+                "prompt_md": "Your code calls `checkSpam(userId, text)`. Could each problem happen to a local call too, or only to a remote one?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "both",
+                      "label": "Local or remote"
+                    },
+                    {
+                      "id": "remote",
+                      "label": "Only remote"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "It raises an error on empty text",
+                      "bucket": "both",
+                      "why_md": "Bad input fails the same way wherever the function runs."
+                    },
+                    {
+                      "id": "b",
+                      "md": "No reply comes back; the call times out",
+                      "bucket": "remote",
+                      "why_md": "A local call always returns or raises. A remote one can wait on a lost message."
+                    },
+                    {
+                      "id": "c",
+                      "md": "The server crashes mid-call; did it run?",
+                      "bucket": "remote",
+                      "why_md": "Locally, a crash takes your code down too. Remotely, you lose the reply and cannot tell whether the work happened."
+                    },
+                    {
+                      "id": "d",
+                      "md": "A bug returns the wrong answer",
+                      "bucket": "both",
+                      "why_md": "A bug in the function's logic gives a wrong answer in either case."
+                    },
+                    {
+                      "id": "e",
+                      "md": "The server is on another continent: 150 ms",
+                      "bucket": "remote",
+                      "why_md": "A local call never crosses an ocean. A remote one pays a network round trip every time."
+                    },
+                    {
+                      "id": "f",
+                      "md": "The service is down for an upgrade",
+                      "bucket": "remote",
+                      "why_md": "A local function is part of your own program, so it cannot be unavailable separately."
+                    }
+                  ]
+                },
+                "explain_md": "Bad input and bugs fail anywhere. Timeouts, lost replies, unknown outcomes, network delay and a down server exist only because a network sits between caller and function.",
+                "step_title": "Sort what can go wrong"
+              }
+            },
+            {
+              "id": "blk-sd-rpc-grpc-sends-compact-binary-01",
+              "block": {
+                "type": "prose",
+                "title": "gRPC sends compact binary over HTTP/2",
+                "md": "gRPC describes each call and its messages once, in **Protocol Buffers**: a format encoding messages as compact binary, with field numbers instead of names. Tools generate typed stubs for many languages from that file.\n\ngRPC runs over HTTP/2, which carries many calls on one TCP connection and allows streaming: many messages in one call, such as live driver locations. Browsers need a proxy to call it."
+              }
+            },
+            {
+              "id": "blk-sd-rpc-grpc-sends-compact-binary-02",
+              "block": {
+                "type": "code",
+                "lang": "text",
+                "code": "service Messages {\n  rpc SendMessage (SendRequest) returns (SendReply);\n}\n\nmessage SendRequest {\n  int64  conversation_id = 1;\n  string text            = 2;\n}",
+                "caption_md": "A Protocol Buffers definition. The numbers 1 and 2 identify the fields on the wire, so names are never sent."
+              }
+            },
+            {
+              "id": "blk-sd-rpc-public-rest-internal-rpc-01",
+              "block": {
+                "type": "prose",
+                "title": "Public APIs choose REST, internal calls RPC",
+                "md": "REST's strength is uniformity. Any HTTP client knows GET reads, and caches can reuse GET responses. That suits third parties you never meet.\n\nRPC's strength is efficiency and typed contracts. Messages are smaller, and in typed languages such as Go the generated stubs catch a wrong field type at build time. That suits your own busy internal services."
+              }
+            },
+            {
+              "id": "blk-sd-rpc-public-rest-internal-rpc-02",
+              "block": {
+                "type": "compare",
+                "title": "REST or RPC",
+                "columns": [
+                  "",
+                  "REST",
+                  "RPC (gRPC)"
+                ],
+                "rows": [
+                  [
+                    "You name",
+                    "Resources, with HTTP methods",
+                    "Actions, with arguments"
+                  ],
+                  [
+                    "Usual format",
+                    "JSON text",
+                    "Protocol Buffers binary"
+                  ],
+                  [
+                    "Caching",
+                    "GET responses cacheable by standard HTTP caches",
+                    "Not cached by standard HTTP caches"
+                  ],
+                  [
+                    "Browser calls",
+                    "Directly",
+                    "Through a proxy"
+                  ],
+                  [
+                    "Best fit",
+                    "Public APIs for third parties",
+                    "Internal, high-volume service calls"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-rpc-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Your company exposes an API to partners and also has services calling each other heavily. Which style for each, and why?",
+                "points": [
+                  "RPC calls a remote function through a stub; it looks local but can fail or time out.",
+                  "gRPC sends Protocol Buffers binary over HTTP/2, supports streaming, and needs a proxy for browsers.",
+                  "Public APIs choose REST for uniform, cacheable HTTP; internal high-volume calls choose RPC for size and types."
+                ],
+                "pitfall": "Treating an RPC call like a local one. Every remote call needs a timeout and a plan for when no reply comes back."
+              }
+            },
+            {
+              "id": "blk-sd-rpc-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Why a remote call is not a local call",
+                "md": "When a remote call times out, you do not know whether the server did the work. Retrying is safe only if the action is idempotent, meaning repeating it has the same effect. `checkSpam` is; `chargeCard` is not, unless the caller sends a unique request id the server uses to ignore repeats.\n\ngRPC lets each call carry a **deadline**, the time by which the caller gives up, and passes it along to the next service so no one keeps working on an abandoned request. Always set one."
+              }
+            },
+            {
+              "id": "blk-sd-rpc-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The interview angle",
+                "md": "Name the choice and one trade-off for each side: \"REST for the public API, because any client can use it and GETs are cacheable; gRPC between internal services, for smaller messages and typed contracts.\"\n\nPut a number on it when you can. Say a message is 1.2 KB as JSON and 300 bytes as Protocol Buffers (the real ratio depends on the data). At 20,000 calls a second that saves 900 bytes × 20,000 = 18 MB per second, about 144 Mbps.\n\nREST is still fine internally at modest volume; gRPC is not required. Mention streaming when data flows continuously, such as live locations."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
