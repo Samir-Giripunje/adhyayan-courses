@@ -1,4 +1,376 @@
 {
+  "hook": {
+    "md": "Alice's phone holds an open WebSocket to **connection server** 7. Bob's holds one to server 42. The chat app runs hundreds of such servers, and each knows only its own users. Alice sends \"hi\" to Bob. How does server 7 find him?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-find-bob",
+      "form": "pick",
+      "prompt_md": "How should server 7 find Bob?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Send the message to every server",
+            "why_md": "That would mean every server does work for every message. The cost grows with the fleet, so it does not scale.",
+            "misconception": "mc-realtime-broadcast-all"
+          },
+          {
+            "id": "b",
+            "md": "Look Bob up in a shared table of user to server",
+            "why_md": "This is the usual answer: one lookup says Bob is on server 42, and the message goes only there.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "Ask Bob's phone which server it uses",
+            "why_md": "That would mean server 7 can reach Bob's phone. It cannot: it holds only its own users' connections."
+          }
+        ]
+      },
+      "explain_md": "Broadcasting to hundreds of servers wastes work. A shared table answers one question, \"which server holds Bob?\", in one lookup. Server 7 then forwards the message to server 42 only."
+    }
+  },
+  "answer": "A **connection server** holds users' open WebSocket connections. To reach a user on another server, it looks the user up in a **session registry**, a key-value store of user to server, and forwards the message there.",
+  "flow": [
+    {
+      "id": "s-alice-to-bob-four-hops",
+      "kind": "example",
+      "title": "Alice's message to Bob takes four hops",
+      "md": "When Bob connected, server 42 wrote `bob → server 42` into the registry.\n\n1. Alice sends her message to server 7.\n2. Server 7 asks the registry where Bob is. It answers server 42.\n3. Server 7 forwards the message to server 42.\n4. Server 42 writes it to Bob's WebSocket.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-alice-to-bob",
+        "kind": "sequence",
+        "title": "Alice's message to Bob",
+        "alt": "Alice sends a message to server 7. Server 7 asks the session registry where Bob is and gets server 42. Server 7 forwards the message to server 42, which sends it to Bob over his WebSocket.",
+        "spec": {
+          "participants": [
+            {
+              "id": "a",
+              "label": "Alice"
+            },
+            {
+              "id": "s7",
+              "label": "Server 7"
+            },
+            {
+              "id": "r",
+              "label": "Session registry",
+              "sub": "user to server"
+            },
+            {
+              "id": "s42",
+              "label": "Server 42"
+            },
+            {
+              "id": "b",
+              "label": "Bob"
+            }
+          ],
+          "messages": [
+            {
+              "from": "a",
+              "to": "s7",
+              "label": "send hi to Bob",
+              "step": 1
+            },
+            {
+              "from": "s7",
+              "to": "r",
+              "label": "where is Bob?",
+              "step": 2
+            },
+            {
+              "from": "r",
+              "to": "s7",
+              "kind": "reply",
+              "label": "server 42",
+              "step": 2
+            },
+            {
+              "from": "s7",
+              "to": "s42",
+              "label": "forward message",
+              "step": 3
+            },
+            {
+              "from": "s42",
+              "to": "b",
+              "label": "push over WebSocket",
+              "step": 4
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-pub-sub-skips-the-lookup",
+      "kind": "explain",
+      "title": "Pub/sub can replace the lookup",
+      "md": "A second way: when Bob connects, server 42 subscribes to a pub/sub topic for him, such as `user:bob`. Server 7 just publishes to that topic. The broker, which relays messages, hands each one to its subscriber, server 42."
+    },
+    {
+      "id": "s-no-connection-means-save-and-push",
+      "kind": "explain",
+      "title": "No connection: save it and send a push",
+      "md": "If the registry has no entry for Bob, he has no open connection. The server **saves** the message so his app can fetch it when it reconnects. It also sends a **push notification**: an alert the phone's operating system shows even when the app is closed.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-offline-path",
+        "kind": "flow",
+        "title": "Found or not found",
+        "alt": "A message for Bob goes to a registry lookup. If an entry is found, the message is forwarded to his server. If not, it is saved for later and a push notification is sent.",
+        "spec": {
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "m",
+              "label": "Message for Bob"
+            },
+            {
+              "id": "l",
+              "label": "Registry lookup"
+            },
+            {
+              "id": "f",
+              "label": "Forward to server"
+            },
+            {
+              "id": "s",
+              "label": "Save message"
+            },
+            {
+              "id": "p",
+              "label": "Send push"
+            }
+          ],
+          "edges": [
+            {
+              "from": "m",
+              "to": "l"
+            },
+            {
+              "from": "l",
+              "to": "f",
+              "label": "entry found"
+            },
+            {
+              "from": "l",
+              "to": "s",
+              "label": "no entry"
+            },
+            {
+              "from": "s",
+              "to": "p"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-pings-keep-presence-honest",
+      "kind": "explain",
+      "title": "Pings keep presence honest",
+      "md": "**Presence** is whether a user is online, and when they were last seen. Servers note connect and disconnect events. A dropped connection is not always reported, so each app also pings every 30 seconds. After a timeout with no ping, the user counts as offline.",
+      "block": {
+        "type": "callout",
+        "kind": "tip",
+        "title": "Last seen",
+        "md": "Last seen is the time of the latest ping or disconnect."
+      }
+    },
+    {
+      "id": "s-count-the-pings",
+      "kind": "try",
+      "title": "Count the presence writes",
+      "md": "Each ping refreshes the user's presence entry in a store. Suppose 50 million users are online, each pinging every 30 seconds.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-ping-rate",
+        "form": "number",
+        "prompt_md": "About how many pings per second reach the store, in thousands?",
+        "spec": {
+          "min": 0,
+          "max": 3000,
+          "step": 50,
+          "unit": "thousand per second",
+          "start": 500,
+          "answer": 1667,
+          "tolerance": 60
+        },
+        "explain_md": "50,000,000 ÷ 30 s ≈ 1,667,000 per second, about 1.7 million. That is a very large write load, so presence is often kept in a fast store."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "Bob's message reaches server 7. How does it get to Bob if he is on server 42, and if he is offline?",
+    "points": [
+      "A session registry maps each user to their connection server, so the sender's server can forward to it.",
+      "With no open connection, save the message for sync on reconnect and send a push notification.",
+      "Presence comes from connect and disconnect events plus pings with a timeout."
+    ],
+    "pitfall": "Do not trust disconnect events alone. A phone that loses signal may never send one, so the user would look online.",
+    "formula": "pings per second = online users ÷ ping interval (seconds)"
+  },
+  "deeper": [
+    {
+      "title": "A stale registry entry",
+      "md": "If server 42 crashes, `bob → server 42` stays in the registry until it expires or Bob reconnects elsewhere and overwrites it. Giving entries a time to live that pings keep refreshing limits the damage. When a forward to a dead server fails, treat Bob as offline: save the message and send a push."
+    },
+    {
+      "title": "Save every message first",
+      "md": "Many chat apps save each message before trying to deliver it, not only when the recipient is offline. Then a server crash mid-flight loses nothing, and the app can sync from a per-conversation cursor (a marker of the last message seen) after reconnecting."
+    },
+    {
+      "title": "The interview angle",
+      "md": "Expect follow-ups with numbers. A group of 500 members means up to 500 registry lookups per message unless you batch them into one multi-key read. Compare lookup and forward against per-user pub/sub topics: lookup needs a registry write per connect, pub/sub puts load on the broker."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "Who talks to whom, in what order, is what makes the registry lookup clear."
+  },
+  "glossary": [
+    {
+      "term": "connection server",
+      "md": "A server that holds users' open WebSocket connections and sends messages to them."
+    },
+    {
+      "term": "session registry",
+      "md": "A key-value store that maps each user to the connection server holding their connection."
+    },
+    {
+      "term": "presence",
+      "md": "Whether a user is online, and when they were last seen."
+    },
+    {
+      "term": "push notification",
+      "md": "An alert the phone's operating system shows, even when the app is not connected."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-realtime-broadcast-all",
+      "statement": "The sender's server should send every message to all connection servers.",
+      "tags": [
+        "kc-session-registry"
+      ]
+    },
+    {
+      "id": "mc-realtime-offline-lost",
+      "statement": "If the recipient is offline, the message is dropped.",
+      "tags": [
+        "kc-offline-delivery"
+      ]
+    },
+    {
+      "id": "mc-realtime-disconnect-always",
+      "statement": "A disconnect event always arrives, so presence needs no pings.",
+      "tags": [
+        "kc-presence-tracking"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-why-not-broadcast",
+      "beat": "b-lesson",
+      "question": "Why not send every message to all servers?",
+      "match": [
+        "all servers",
+        "broadcast",
+        "every server",
+        "why lookup"
+      ],
+      "answer_md": "Every server would handle every message, though only one holds the recipient. With hundreds of servers that is hundreds of times the work. One lookup avoids it.",
+      "deeper_md": "A registry lookup costs one read per message. Broadcasting costs one send per server.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "One lookup or many sends",
+        "md": "Lookup: 1 read, then 1 forward. Broadcast to 300 servers: 300 sends, and 299 of them are wasted.",
+        "verify": {
+          "id": "q-br-why-not-broadcast",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-session-registry"
+          ],
+          "prompt_md": "There are 300 connection servers. How many servers does a lookup-and-forward send the message to?",
+          "options": [
+            {
+              "id": "a",
+              "md": "1",
+              "correct": true,
+              "why_md": "Right. The lookup names the one server that holds the recipient."
+            },
+            {
+              "id": "b",
+              "md": "300",
+              "correct": false,
+              "why_md": "That is broadcasting. A lookup avoids it by naming one server."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-phone-dies",
+      "beat": "b-lesson",
+      "question": "What if Bob's phone dies without saying goodbye?",
+      "match": [
+        "phone dies",
+        "no disconnect",
+        "lost signal",
+        "timeout"
+      ],
+      "answer_md": "The server may never see a disconnect. It keeps checking for pings. When none arrive within the timeout, it marks Bob offline.",
+      "deeper_md": "TCP connections can sit half-open when a network drops silently, which is why pings matter.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Reading a ping gap",
+        "md": "Pings every 30 s, timeout 60 s. The last ping came at 12:00:00. At 12:00:45 Bob still counts as online. At 12:01:05 he counts as offline.",
+        "verify": {
+          "id": "q-br-phone-dies",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-presence-tracking"
+          ],
+          "prompt_md": "Pings come every 30 s and the timeout is 60 s. The last ping was 45 s ago. Is the user online?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Yes, the timeout has not passed",
+              "correct": true,
+              "why_md": "Right. 45 s is under the 60 s timeout, so one ping may simply be late."
+            },
+            {
+              "id": "b",
+              "md": "No, a ping is overdue",
+              "correct": false,
+              "why_md": "One late ping is not enough. The timeout allows for delays before marking the user offline."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-registry-entry-expiry",
+      "kind": "edge",
+      "title": "Expiring registry entries after a crash",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-presence-fanout",
+      "kind": "mechanism",
+      "title": "Telling friends when presence changes",
+      "level": 3,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-realtime-at-scale",
   "version": 1,
@@ -69,5 +441,312 @@
       "entry": "system-design-interview-problems/design-whatsapp"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-realtime-at-scale/exit-1",
+    "sd-realtime-at-scale/exit-2",
+    "sd-realtime-at-scale/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-realtime-at-scale"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Routing messages to millions of open connections",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Routing messages to millions of open connections",
+          "kcs": [
+            "kc-session-registry",
+            "kc-offline-delivery",
+            "kc-presence-tracking"
+          ],
+          "est_minutes": 25,
+          "blocks": [
+            {
+              "id": "blk-sd-realtime-at-scale-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "Alice's phone holds an open WebSocket to **connection server** 7. Bob's holds one to server 42. The chat app runs hundreds of such servers, and each knows only its own users. Alice sends \"hi\" to Bob. How does server 7 find him?"
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-find-bob",
+                "form": "pick",
+                "prompt_md": "How should server 7 find Bob?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Send the message to every server",
+                      "why_md": "That would mean every server does work for every message. The cost grows with the fleet, so it does not scale.",
+                      "misconception": "mc-realtime-broadcast-all"
+                    },
+                    {
+                      "id": "b",
+                      "md": "Look Bob up in a shared table of user to server",
+                      "why_md": "This is the usual answer: one lookup says Bob is on server 42, and the message goes only there.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Ask Bob's phone which server it uses",
+                      "why_md": "That would mean server 7 can reach Bob's phone. It cannot: it holds only its own users' connections."
+                    }
+                  ]
+                },
+                "explain_md": "Broadcasting to hundreds of servers wastes work. A shared table answers one question, \"which server holds Bob?\", in one lookup. Server 7 then forwards the message to server 42 only."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "A **connection server** holds users' open WebSocket connections. To reach a user on another server, it looks the user up in a **session registry**, a key-value store of user to server, and forwards the message there."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-alice-to-bob-four-hops-01",
+              "block": {
+                "type": "prose",
+                "title": "Alice's message to Bob takes four hops",
+                "md": "When Bob connected, server 42 wrote `bob → server 42` into the registry.\n\n1. Alice sends her message to server 7.\n2. Server 7 asks the registry where Bob is. It answers server 42.\n3. Server 7 forwards the message to server 42.\n4. Server 42 writes it to Bob's WebSocket."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-alice-to-bob-four-hops-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-alice-to-bob",
+                "kind": "sequence",
+                "title": "Alice's message to Bob",
+                "alt": "Alice sends a message to server 7. Server 7 asks the session registry where Bob is and gets server 42. Server 7 forwards the message to server 42, which sends it to Bob over his WebSocket.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "a",
+                      "label": "Alice"
+                    },
+                    {
+                      "id": "s7",
+                      "label": "Server 7"
+                    },
+                    {
+                      "id": "r",
+                      "label": "Session registry",
+                      "sub": "user to server"
+                    },
+                    {
+                      "id": "s42",
+                      "label": "Server 42"
+                    },
+                    {
+                      "id": "b",
+                      "label": "Bob"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "a",
+                      "to": "s7",
+                      "label": "send hi to Bob",
+                      "step": 1
+                    },
+                    {
+                      "from": "s7",
+                      "to": "r",
+                      "label": "where is Bob?",
+                      "step": 2
+                    },
+                    {
+                      "from": "r",
+                      "to": "s7",
+                      "kind": "reply",
+                      "label": "server 42",
+                      "step": 2
+                    },
+                    {
+                      "from": "s7",
+                      "to": "s42",
+                      "label": "forward message",
+                      "step": 3
+                    },
+                    {
+                      "from": "s42",
+                      "to": "b",
+                      "label": "push over WebSocket",
+                      "step": 4
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-pub-sub-skips-the-lookup-01",
+              "block": {
+                "type": "prose",
+                "title": "Pub/sub can replace the lookup",
+                "md": "A second way: when Bob connects, server 42 subscribes to a pub/sub topic for him, such as `user:bob`. Server 7 just publishes to that topic. The broker, which relays messages, hands each one to its subscriber, server 42."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-no-connection-means-save-and-push-01",
+              "block": {
+                "type": "prose",
+                "title": "No connection: save it and send a push",
+                "md": "If the registry has no entry for Bob, he has no open connection. The server **saves** the message so his app can fetch it when it reconnects. It also sends a **push notification**: an alert the phone's operating system shows even when the app is closed."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-no-connection-means-save-and-push-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-offline-path",
+                "kind": "flow",
+                "title": "Found or not found",
+                "alt": "A message for Bob goes to a registry lookup. If an entry is found, the message is forwarded to his server. If not, it is saved for later and a push notification is sent.",
+                "spec": {
+                  "direction": "LR",
+                  "nodes": [
+                    {
+                      "id": "m",
+                      "label": "Message for Bob"
+                    },
+                    {
+                      "id": "l",
+                      "label": "Registry lookup"
+                    },
+                    {
+                      "id": "f",
+                      "label": "Forward to server"
+                    },
+                    {
+                      "id": "s",
+                      "label": "Save message"
+                    },
+                    {
+                      "id": "p",
+                      "label": "Send push"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "m",
+                      "to": "l"
+                    },
+                    {
+                      "from": "l",
+                      "to": "f",
+                      "label": "entry found"
+                    },
+                    {
+                      "from": "l",
+                      "to": "s",
+                      "label": "no entry"
+                    },
+                    {
+                      "from": "s",
+                      "to": "p"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-pings-keep-presence-honest-01",
+              "block": {
+                "type": "prose",
+                "title": "Pings keep presence honest",
+                "md": "**Presence** is whether a user is online, and when they were last seen. Servers note connect and disconnect events. A dropped connection is not always reported, so each app also pings every 30 seconds. After a timeout with no ping, the user counts as offline."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-pings-keep-presence-honest-02",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Last seen",
+                "md": "Last seen is the time of the latest ping or disconnect."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-count-the-pings-01",
+              "block": {
+                "type": "prose",
+                "title": "Count the presence writes",
+                "md": "Each ping refreshes the user's presence entry in a store. Suppose 50 million users are online, each pinging every 30 seconds."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-count-the-pings-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-ping-rate",
+                "form": "number",
+                "prompt_md": "About how many pings per second reach the store, in thousands?",
+                "spec": {
+                  "min": 0,
+                  "max": 3000,
+                  "step": 50,
+                  "unit": "thousand per second",
+                  "start": 500,
+                  "answer": 1667,
+                  "tolerance": 60
+                },
+                "explain_md": "50,000,000 ÷ 30 s ≈ 1,667,000 per second, about 1.7 million. That is a very large write load, so presence is often kept in a fast store."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Bob's message reaches server 7. How does it get to Bob if he is on server 42, and if he is offline?",
+                "points": [
+                  "A session registry maps each user to their connection server, so the sender's server can forward to it.",
+                  "With no open connection, save the message for sync on reconnect and send a push notification.",
+                  "Presence comes from connect and disconnect events plus pings with a timeout."
+                ],
+                "pitfall": "Do not trust disconnect events alone. A phone that loses signal may never send one, so the user would look online.",
+                "formula": "pings per second = online users ÷ ping interval (seconds)"
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "A stale registry entry",
+                "md": "If server 42 crashes, `bob → server 42` stays in the registry until it expires or Bob reconnects elsewhere and overwrites it. Giving entries a time to live that pings keep refreshing limits the damage. When a forward to a dead server fails, treat Bob as offline: save the message and send a push."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Save every message first",
+                "md": "Many chat apps save each message before trying to deliver it, not only when the recipient is offline. Then a server crash mid-flight loses nothing, and the app can sync from a per-conversation cursor (a marker of the last message seen) after reconnecting."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The interview angle",
+                "md": "Expect follow-ups with numbers. A group of 500 members means up to 500 registry lookups per message unless you batch them into one multi-key read. Compare lookup and forward against per-user pub/sub topics: lookup needs a registry write per connect, pub/sub puts load on the broker."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

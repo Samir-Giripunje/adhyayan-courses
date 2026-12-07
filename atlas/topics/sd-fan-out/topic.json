@@ -1,4 +1,456 @@
 {
+  "hook": {
+    "md": "A social network keeps each user's timeline, the list of recent posts they see, ready-made. Every new post is copied into the timeline of each follower. It gets 5,000 posts per second, and each author has 200 followers. How many timeline writes per second is that?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-writes",
+      "form": "number",
+      "prompt_md": "How many timeline writes per second?",
+      "spec": {
+        "min": 0,
+        "max": 2000000,
+        "step": 50000,
+        "unit": "writes per second",
+        "start": 200000,
+        "answer": 1000000,
+        "tolerance": 50000
+      },
+      "explain_md": "Each post is written once per follower: 200 writes. 5,000 posts per second × 200 = 1,000,000 timeline writes per second."
+    }
+  },
+  "answer": "**Fan-out on write** copies each new post into every follower's timeline when it is posted. **Fan-out on read** builds a timeline only when someone opens it, by fetching recent posts from every account they follow.",
+  "flow": [
+    {
+      "id": "s-one-post-becomes-200-writes",
+      "kind": "example",
+      "title": "One post becomes 200 writes",
+      "md": "A user with 200 followers posts.\n\n1. The post goes on a queue.\n2. Workers take it from the queue.\n3. Workers write its id into each follower's timeline: 200 writes.\n4. A follower opens the app and reads their timeline with one lookup.\n\nAt 5,000 posts per second: 5,000 × 200 = 1,000,000 writes per second.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-fan-out-write",
+        "kind": "architecture",
+        "title": "Fan-out on write",
+        "alt": "An author's post goes onto a queue. Workers take it and write its id into the timelines of 200 followers. A follower opening the app reads their own timeline with one lookup.",
+        "spec": {
+          "nodes": [
+            {
+              "id": "a",
+              "type": "user",
+              "label": "Author"
+            },
+            {
+              "id": "q",
+              "type": "queue",
+              "label": "Fan-out queue"
+            },
+            {
+              "id": "w",
+              "type": "service",
+              "label": "Workers"
+            },
+            {
+              "id": "t",
+              "type": "cache",
+              "label": "Follower timelines",
+              "sub": "200 of them"
+            },
+            {
+              "id": "r",
+              "type": "client",
+              "label": "Follower"
+            }
+          ],
+          "edges": [
+            {
+              "from": "a",
+              "to": "q",
+              "label": "new post",
+              "step": 1
+            },
+            {
+              "from": "q",
+              "to": "w",
+              "step": 2
+            },
+            {
+              "from": "w",
+              "to": "t",
+              "label": "200 writes",
+              "step": 3
+            },
+            {
+              "from": "r",
+              "to": "t",
+              "label": "one lookup",
+              "step": 4
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-fan-out-on-read-flips-cost",
+      "kind": "explain",
+      "title": "Fan-out on read flips the cost",
+      "md": "With fan-out on read, a post is written once. The timeline is built when it is opened: fetch the latest posts of each account the user follows, then merge them by time. A user who follows 400 accounts makes 400 fetches per read.",
+      "block": {
+        "type": "compare",
+        "title": "Same network, two designs",
+        "columns": [
+          "",
+          "On write",
+          "On read"
+        ],
+        "rows": [
+          [
+            "Cost per post",
+            "200 timeline writes",
+            "1 write"
+          ],
+          [
+            "Cost per read",
+            "1 lookup",
+            "400 fetches, then a merge"
+          ],
+          [
+            "At 5,000 posts/s",
+            "1,000,000 writes/s",
+            "5,000 writes/s"
+          ],
+          [
+            "At 300,000 reads/s",
+            "300,000 lookups/s",
+            "120 million fetches/s"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-celebrity-post-takes-80-seconds",
+      "kind": "worked",
+      "title": "A celebrity post takes 80 seconds",
+      "md": "Fan-out on write has a weak spot: accounts with huge followings.",
+      "block": {
+        "type": "worked_example",
+        "title": "The celebrity problem",
+        "problem_md": "An account with 80,000,000 followers posts. The cluster can do 1,000,000 timeline writes per second. How long until the last follower has it?",
+        "steps": [
+          {
+            "md": "One timeline write per follower: **80,000,000 writes**.",
+            "why_md": "Fan-out on write costs one write for every follower, however many there are."
+          },
+          {
+            "md": "The cluster does **1,000,000 writes per second**, and other posts queue behind this one."
+          }
+        ],
+        "answer_md": "Time = writes ÷ writes per second."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-celebrity-seconds",
+        "form": "fill",
+        "prompt_md": "Finish the calculation.",
+        "spec": {
+          "text": "The last follower gets the post after about {{1}} seconds.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "80",
+              "numeric": true,
+              "tolerance": 1
+            }
+          ]
+        },
+        "explain_md": "80,000,000 ÷ 1,000,000 = 80 seconds. The burst of writes is the celebrity problem."
+      }
+    },
+    {
+      "id": "s-hybrid-splits-by-follower-count",
+      "kind": "explain",
+      "title": "Hybrid splits accounts by follower count",
+      "md": "**Hybrid fan-out** uses both. Ordinary accounts fan out on write. Accounts above a follower limit, say 1 million, are skipped at write time. When a user opens the timeline, the app reads the ready-made list and merges in the latest posts of the few celebrities they follow."
+    },
+    {
+      "id": "s-sort-the-accounts",
+      "kind": "try",
+      "title": "Sort the accounts",
+      "md": "The hybrid rule here: fan out on write below 1 million followers, on read at or above it.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-accounts",
+        "form": "sort",
+        "prompt_md": "How is each account's post delivered?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "write",
+              "label": "Fan-out on write"
+            },
+            {
+              "id": "read",
+              "label": "Fan-out on read"
+            }
+          ],
+          "items": [
+            {
+              "id": "a",
+              "md": "300 followers",
+              "bucket": "write",
+              "why_md": "Far below 1 million: 300 writes per post is cheap."
+            },
+            {
+              "id": "b",
+              "md": "40 million followers",
+              "bucket": "read",
+              "why_md": "40 million writes per post would flood the cluster."
+            },
+            {
+              "id": "c",
+              "md": "950,000 followers",
+              "bucket": "write",
+              "why_md": "Just under the limit, so it still fans out on write."
+            },
+            {
+              "id": "d",
+              "md": "8 million followers",
+              "bucket": "read",
+              "why_md": "Above the limit: followers fetch its posts when they read."
+            }
+          ]
+        },
+        "explain_md": "The limit moves heavy accounts to read time, so a post costs at most about a million writes."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "Which account needs fan-out on read: 300 followers or 50 million? Why does it save write work?",
+    "points": [
+      "Fan-out on write: one write per follower, so each read is one lookup.",
+      "Fan-out on read: one write per post, but each read fetches from every followee.",
+      "Hybrid: write for ordinary accounts, read for celebrities, merged when the timeline opens."
+    ],
+    "pitfall": "Neither design is free: the cost moves between writes and reads. Choose by follower counts and the read-to-write ratio.",
+    "formula": "timeline writes per second = posts per second × average followers"
+  },
+  "deeper": [
+    {
+      "title": "What unfollowing costs each design",
+      "md": "With fan-out on read, unfollowing is easy: the next read stops fetching from that account. With fan-out on write, the unfollowed account's post ids are already in the timeline. Remove them, or filter them out when the timeline is read. Many designs filter at read time, because deleting from a precomputed list is extra work."
+    },
+    {
+      "title": "Memory for precomputed timelines",
+      "md": "Fan-out on write keeps a list of recent post ids per user. Keep 800 ids of 8 bytes each: 6,400 bytes per user. For 300 million users that is 300,000,000 × 6,400 bytes, about 1.9 TB. It is held in a cache or fast key-value store, so memory is part of the price of cheap reads."
+    },
+    {
+      "title": "Picking the follower limit",
+      "md": "Choose the limit so one post's write burst stays short. At 1,000,000 writes per second, a 1 million follower account takes about 1 second and an 80 million one takes 80 seconds. In an interview, state the limit, show this arithmetic, and say the number is tuned from measured follower counts."
+    }
+  ],
+  "visual_fit": {
+    "kind": "architecture",
+    "why": "Fan-out on write is a path through parts of a system: queue, workers and timelines; an architecture diagram shows where the writes happen."
+  },
+  "glossary": [
+    {
+      "term": "fan-out on write",
+      "md": "Copying each new post into every follower's timeline when it is posted, so reads are one lookup."
+    },
+    {
+      "term": "fan-out on read",
+      "md": "Building a timeline when it is opened, by fetching and merging recent posts from every account the user follows."
+    },
+    {
+      "term": "hybrid fan-out",
+      "md": "Fan-out on write for ordinary accounts and fan-out on read for accounts with millions of followers, merged when the timeline is read."
+    },
+    {
+      "term": "celebrity problem",
+      "md": "The burst of timeline writes when an account with millions of followers posts under fan-out on write."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-fanout-write-always-cheaper",
+      "statement": "Fan-out on write is always the cheaper design because reads become fast.",
+      "tags": [
+        "kc-fan-out-on-write",
+        "kc-hybrid-fan-out"
+      ]
+    },
+    {
+      "id": "mc-fanout-read-free",
+      "statement": "Fan-out on read costs nothing extra because nothing is precomputed.",
+      "tags": [
+        "kc-fan-out-on-read"
+      ]
+    },
+    {
+      "id": "mc-fanout-celebrity-same",
+      "statement": "A post by an account with 80 million followers costs the same to fan out as any other post.",
+      "tags": [
+        "kc-hybrid-fan-out"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-fanout-everyone-write",
+      "beat": "b-lesson",
+      "question": "Why not fan out on write for every account?",
+      "match": [
+        "every account",
+        "everyone",
+        "why not write for all",
+        "celebrities too"
+      ],
+      "answer_md": "One post from an account with 80 million followers means 80 million writes. At 1,000,000 writes per second that takes 80 seconds, and it delays other posts. Hybrid moves those accounts to read time.",
+      "deeper_md": "Reads for a few celebrities are cheap: a user follows only a handful of them.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Writes per post by account size",
+        "md": "300 followers: 300 writes. 950,000 followers: 950,000 writes. 80,000,000 followers: 80,000,000 writes. Cost grows with followers, so only the largest accounts cause a burst.",
+        "verify": {
+          "id": "q-br-fanout-everyone",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-hybrid-fan-out"
+          ],
+          "prompt_md": "Why does hybrid fan-out skip fan-out on write for an account with 50 million followers?",
+          "options": [
+            {
+              "id": "a",
+              "md": "One post would need 50 million timeline writes",
+              "correct": true,
+              "why_md": "Right. Write cost grows with follower count, so huge accounts cause a burst."
+            },
+            {
+              "id": "b",
+              "md": "Its followers never read their timelines",
+              "correct": false,
+              "why_md": "They do read; the issue is the write burst, not the readers."
+            },
+            {
+              "id": "c",
+              "md": "Reads would become slower for everyone",
+              "correct": false,
+              "why_md": "Reads of ordinary accounts stay a single lookup."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-fanout-timeline-store",
+      "beat": "b-lesson",
+      "question": "Where is a ready-made timeline kept?",
+      "match": [
+        "where is the timeline",
+        "timeline stored",
+        "timeline store",
+        "where kept"
+      ],
+      "answer_md": "Usually in a fast store such as a cache or key-value store, keyed by user, holding the ids of recent posts. A read fetches that list, then loads the posts by id.",
+      "deeper_md": "Keeping only ids keeps each entry small: 800 ids of 8 bytes is 6,400 bytes per user.",
+      "bridge": {
+        "kind": "zoom-in",
+        "title": "What one timeline holds",
+        "md": "User 42's timeline: a list of 800 post ids, newest first. A new post by someone they follow is added at the front. Opening the app reads this one list.",
+        "verify": {
+          "id": "q-br-fanout-store",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-fan-out-on-write"
+          ],
+          "prompt_md": "What does fan-out on write put into a follower's timeline?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The id of the new post",
+              "correct": true,
+              "why_md": "Right. A small id keeps the precomputed list compact."
+            },
+            {
+              "id": "b",
+              "md": "A fetch of every followed account",
+              "correct": false,
+              "why_md": "That is fan-out on read, done at read time."
+            },
+            {
+              "id": "c",
+              "md": "Nothing until the follower opens the app",
+              "correct": false,
+              "why_md": "That describes fan-out on read."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-hybrid-read-path",
+      "beat": "b-lesson",
+      "question": "What does a reader do under hybrid fan-out?",
+      "match": [
+        "hybrid read",
+        "what does the reader do",
+        "merge at read",
+        "read path"
+      ],
+      "answer_md": "The app reads the ready-made timeline, which holds posts from ordinary accounts. It also fetches the latest posts of the celebrities the user follows. It merges both lists by time.",
+      "deeper_md": "A user follows few celebrities, so this extra fetch stays small.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Two lists, one timeline",
+        "md": "Ready-made list: posts from ordinary accounts, written when posted. Live fetch: latest posts from 3 followed celebrities, read now. The app merges them newest first.",
+        "verify": {
+          "id": "q-br-fanout-hybrid-read",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-hybrid-fan-out"
+          ],
+          "prompt_md": "Under hybrid fan-out, when are a celebrity's posts added to a follower's view?",
+          "options": [
+            {
+              "id": "a",
+              "md": "When the follower reads the timeline",
+              "correct": true,
+              "why_md": "Right. Celebrity posts are fetched and merged at read time."
+            },
+            {
+              "id": "b",
+              "md": "When the celebrity posts, one write per follower",
+              "correct": false,
+              "why_md": "That is fan-out on write, which hybrid avoids for celebrities."
+            },
+            {
+              "id": "c",
+              "md": "Never, followers must visit the profile",
+              "correct": false,
+              "why_md": "Merging brings those posts into the timeline."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-fanout-limit-tuning",
+      "kind": "math",
+      "title": "Tuning the follower limit from data",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-fanout-ranking",
+      "kind": "adjacent",
+      "title": "Ranking a timeline instead of sorting by time",
+      "level": 3,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-fan-out",
   "version": 1,
@@ -67,5 +519,335 @@
       "entry": "system-design-tradeoffs/push-vs-pull-architecture"
     }
   ],
-  "status": "stub"
+  "mode": "prediction",
+  "exit_ticket": [
+    "sd-fan-out/exit-1",
+    "sd-fan-out/exit-2",
+    "sd-fan-out/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-fan-out"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Fan-out on write vs fan-out on read",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Fan-out on write vs fan-out on read",
+          "kcs": [
+            "kc-fan-out-on-write",
+            "kc-fan-out-on-read",
+            "kc-hybrid-fan-out"
+          ],
+          "est_minutes": 25,
+          "blocks": [
+            {
+              "id": "blk-sd-fan-out-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A social network keeps each user's timeline, the list of recent posts they see, ready-made. Every new post is copied into the timeline of each follower. It gets 5,000 posts per second, and each author has 200 followers. How many timeline writes per second is that?"
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-writes",
+                "form": "number",
+                "prompt_md": "How many timeline writes per second?",
+                "spec": {
+                  "min": 0,
+                  "max": 2000000,
+                  "step": 50000,
+                  "unit": "writes per second",
+                  "start": 200000,
+                  "answer": 1000000,
+                  "tolerance": 50000
+                },
+                "explain_md": "Each post is written once per follower: 200 writes. 5,000 posts per second × 200 = 1,000,000 timeline writes per second."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "**Fan-out on write** copies each new post into every follower's timeline when it is posted. **Fan-out on read** builds a timeline only when someone opens it, by fetching recent posts from every account they follow."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-one-post-becomes-200-writes-01",
+              "block": {
+                "type": "prose",
+                "title": "One post becomes 200 writes",
+                "md": "A user with 200 followers posts.\n\n1. The post goes on a queue.\n2. Workers take it from the queue.\n3. Workers write its id into each follower's timeline: 200 writes.\n4. A follower opens the app and reads their timeline with one lookup.\n\nAt 5,000 posts per second: 5,000 × 200 = 1,000,000 writes per second."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-one-post-becomes-200-writes-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-fan-out-write",
+                "kind": "architecture",
+                "title": "Fan-out on write",
+                "alt": "An author's post goes onto a queue. Workers take it and write its id into the timelines of 200 followers. A follower opening the app reads their own timeline with one lookup.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "a",
+                      "type": "user",
+                      "label": "Author"
+                    },
+                    {
+                      "id": "q",
+                      "type": "queue",
+                      "label": "Fan-out queue"
+                    },
+                    {
+                      "id": "w",
+                      "type": "service",
+                      "label": "Workers"
+                    },
+                    {
+                      "id": "t",
+                      "type": "cache",
+                      "label": "Follower timelines",
+                      "sub": "200 of them"
+                    },
+                    {
+                      "id": "r",
+                      "type": "client",
+                      "label": "Follower"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "a",
+                      "to": "q",
+                      "label": "new post",
+                      "step": 1
+                    },
+                    {
+                      "from": "q",
+                      "to": "w",
+                      "step": 2
+                    },
+                    {
+                      "from": "w",
+                      "to": "t",
+                      "label": "200 writes",
+                      "step": 3
+                    },
+                    {
+                      "from": "r",
+                      "to": "t",
+                      "label": "one lookup",
+                      "step": 4
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-fan-out-on-read-flips-cost-01",
+              "block": {
+                "type": "prose",
+                "title": "Fan-out on read flips the cost",
+                "md": "With fan-out on read, a post is written once. The timeline is built when it is opened: fetch the latest posts of each account the user follows, then merge them by time. A user who follows 400 accounts makes 400 fetches per read."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-fan-out-on-read-flips-cost-02",
+              "block": {
+                "type": "compare",
+                "title": "Same network, two designs",
+                "columns": [
+                  "",
+                  "On write",
+                  "On read"
+                ],
+                "rows": [
+                  [
+                    "Cost per post",
+                    "200 timeline writes",
+                    "1 write"
+                  ],
+                  [
+                    "Cost per read",
+                    "1 lookup",
+                    "400 fetches, then a merge"
+                  ],
+                  [
+                    "At 5,000 posts/s",
+                    "1,000,000 writes/s",
+                    "5,000 writes/s"
+                  ],
+                  [
+                    "At 300,000 reads/s",
+                    "300,000 lookups/s",
+                    "120 million fetches/s"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-celebrity-post-takes-80-seconds-01",
+              "block": {
+                "type": "prose",
+                "title": "A celebrity post takes 80 seconds",
+                "md": "Fan-out on write has a weak spot: accounts with huge followings."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-celebrity-post-takes-80-seconds-02",
+              "block": {
+                "type": "worked_example",
+                "title": "The celebrity problem",
+                "problem_md": "An account with 80,000,000 followers posts. The cluster can do 1,000,000 timeline writes per second. How long until the last follower has it?",
+                "steps": [
+                  {
+                    "md": "One timeline write per follower: **80,000,000 writes**.",
+                    "why_md": "Fan-out on write costs one write for every follower, however many there are."
+                  },
+                  {
+                    "md": "The cluster does **1,000,000 writes per second**, and other posts queue behind this one."
+                  }
+                ],
+                "answer_md": "Time = writes ÷ writes per second."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-celebrity-post-takes-80-seconds-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-celebrity-seconds",
+                "form": "fill",
+                "prompt_md": "Finish the calculation.",
+                "spec": {
+                  "text": "The last follower gets the post after about {{1}} seconds.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "80",
+                      "numeric": true,
+                      "tolerance": 1
+                    }
+                  ]
+                },
+                "explain_md": "80,000,000 ÷ 1,000,000 = 80 seconds. The burst of writes is the celebrity problem."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-hybrid-splits-by-follower-count-01",
+              "block": {
+                "type": "prose",
+                "title": "Hybrid splits accounts by follower count",
+                "md": "**Hybrid fan-out** uses both. Ordinary accounts fan out on write. Accounts above a follower limit, say 1 million, are skipped at write time. When a user opens the timeline, the app reads the ready-made list and merges in the latest posts of the few celebrities they follow."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-sort-the-accounts-01",
+              "block": {
+                "type": "prose",
+                "title": "Sort the accounts",
+                "md": "The hybrid rule here: fan out on write below 1 million followers, on read at or above it."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-sort-the-accounts-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-accounts",
+                "form": "sort",
+                "prompt_md": "How is each account's post delivered?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "write",
+                      "label": "Fan-out on write"
+                    },
+                    {
+                      "id": "read",
+                      "label": "Fan-out on read"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "300 followers",
+                      "bucket": "write",
+                      "why_md": "Far below 1 million: 300 writes per post is cheap."
+                    },
+                    {
+                      "id": "b",
+                      "md": "40 million followers",
+                      "bucket": "read",
+                      "why_md": "40 million writes per post would flood the cluster."
+                    },
+                    {
+                      "id": "c",
+                      "md": "950,000 followers",
+                      "bucket": "write",
+                      "why_md": "Just under the limit, so it still fans out on write."
+                    },
+                    {
+                      "id": "d",
+                      "md": "8 million followers",
+                      "bucket": "read",
+                      "why_md": "Above the limit: followers fetch its posts when they read."
+                    }
+                  ]
+                },
+                "explain_md": "The limit moves heavy accounts to read time, so a post costs at most about a million writes."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Which account needs fan-out on read: 300 followers or 50 million? Why does it save write work?",
+                "points": [
+                  "Fan-out on write: one write per follower, so each read is one lookup.",
+                  "Fan-out on read: one write per post, but each read fetches from every followee.",
+                  "Hybrid: write for ordinary accounts, read for celebrities, merged when the timeline opens."
+                ],
+                "pitfall": "Neither design is free: the cost moves between writes and reads. Choose by follower counts and the read-to-write ratio.",
+                "formula": "timeline writes per second = posts per second × average followers"
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "What unfollowing costs each design",
+                "md": "With fan-out on read, unfollowing is easy: the next read stops fetching from that account. With fan-out on write, the unfollowed account's post ids are already in the timeline. Remove them, or filter them out when the timeline is read. Many designs filter at read time, because deleting from a precomputed list is extra work."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Memory for precomputed timelines",
+                "md": "Fan-out on write keeps a list of recent post ids per user. Keep 800 ids of 8 bytes each: 6,400 bytes per user. For 300 million users that is 300,000,000 × 6,400 bytes, about 1.9 TB. It is held in a cache or fast key-value store, so memory is part of the price of cheap reads."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Picking the follower limit",
+                "md": "Choose the limit so one post's write burst stays short. At 1,000,000 writes per second, a 1 million follower account takes about 1 second and an 80 million one takes 80 seconds. In an interview, state the limit, show this arithmetic, and say the number is tuned from measured follower counts."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

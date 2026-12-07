@@ -1,4 +1,427 @@
 {
+  "hook": {
+    "md": "A chat app has 10 million users online at once, and each browser tab must show a new message the moment it is sent. Long polling would hold one HTTP request open per tab and reissue it after every message. Can one connection stay open and let both sides send whenever they like?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-start",
+      "form": "pick",
+      "prompt_md": "How does a browser open a WebSocket to a server?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "With an ordinary HTTP request that asks to switch protocols",
+            "why_md": "Right: the request goes to the same host and port as a web page, so web servers and proxies already understand how it starts.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "With a separate protocol on its own port, with no HTTP at all",
+            "why_md": "That would mean firewalls and load balancers need new rules for it. A WebSocket reuses the web's ports instead.",
+            "misconception": "mc-ws-separate-protocol"
+          },
+          {
+            "id": "c",
+            "md": "With a UDP packet, because messages must be fast",
+            "why_md": "That would mean no reliable ordered delivery. WebSockets run on TCP, so messages arrive in order.",
+            "misconception": "mc-ws-udp"
+          }
+        ]
+      },
+      "explain_md": "The first message is plain HTTP with an Upgrade header. If the server agrees, the same TCP connection stays open and carries WebSocket messages."
+    }
+  },
+  "answer": "**WebSockets** let a browser and a server share one **persistent connection**: a TCP connection that stays open, so either side can send a message at any time. It starts as an HTTP request that asks to switch protocols.",
+  "flow": [
+    {
+      "id": "s-one-http-request-then-open",
+      "kind": "example",
+      "title": "One HTTP request, then an open line",
+      "md": "A browser connects to a chat server.\n\n1. It sends an HTTP request with the header `Upgrade: websocket`.\n2. The server replies `101 Switching Protocols`. Status 101 means it agrees to change protocol.\n3. The same TCP connection stays open. Either side sends **frames**, small messages, whenever it wants.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-ws-handshake",
+        "kind": "sequence",
+        "title": "Opening a WebSocket",
+        "alt": "The browser sends an HTTP request with an Upgrade header. The server replies 101 Switching Protocols. After that, the browser and the server each send message frames over the same open connection.",
+        "spec": {
+          "participants": [
+            {
+              "id": "b",
+              "label": "Browser"
+            },
+            {
+              "id": "s",
+              "label": "Server"
+            }
+          ],
+          "messages": [
+            {
+              "from": "b",
+              "to": "s",
+              "label": "GET with Upgrade",
+              "step": 1
+            },
+            {
+              "from": "s",
+              "to": "b",
+              "kind": "reply",
+              "label": "101 Switching Protocols",
+              "step": 2
+            },
+            {
+              "from": "b",
+              "to": "s",
+              "label": "message frame",
+              "step": 3
+            },
+            {
+              "from": "s",
+              "to": "b",
+              "label": "message frame",
+              "step": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-connection-lives-on-one-server",
+      "kind": "explain",
+      "title": "Each connection lives on one server",
+      "md": "The server that accepted the connection keeps it open in memory, so that connection exists on that server only. This makes a connection server stateful, unlike the stateless services you met earlier: its open connections are state.\n\nThe load balancer picks a server once, when the connection opens, not for each message. It must also allow connections that stay open for hours.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-ws-fleet",
+        "kind": "architecture",
+        "title": "Connections pinned to servers",
+        "alt": "Browsers connect through a load balancer. The load balancer sends each new connection to one of two connection servers, and each server holds about 50,000 open connections.",
+        "spec": {
+          "nodes": [
+            {
+              "id": "u",
+              "type": "user",
+              "label": "Browsers"
+            },
+            {
+              "id": "lb",
+              "type": "lb",
+              "label": "Load balancer"
+            },
+            {
+              "id": "a",
+              "type": "server",
+              "label": "Server A",
+              "sub": "50,000 open"
+            },
+            {
+              "id": "b",
+              "type": "server",
+              "label": "Server B",
+              "sub": "50,000 open"
+            }
+          ],
+          "edges": [
+            {
+              "from": "u",
+              "to": "lb",
+              "label": "open"
+            },
+            {
+              "from": "lb",
+              "to": "a"
+            },
+            {
+              "from": "lb",
+              "to": "b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-size-by-connections",
+      "kind": "worked",
+      "title": "Size the fleet by open connections",
+      "md": "A server's limit is how many connections it holds, so divide users by that, not by requests per second.",
+      "block": {
+        "type": "worked_example",
+        "title": "10 million users",
+        "problem_md": "10 million users are online, and one server holds 50,000 connections. How many servers are needed with 30% extra for headroom?",
+        "steps": [
+          {
+            "md": "Divide users by connections per server: 10,000,000 ÷ 50,000 = **200 servers**.",
+            "why_md": "Each user holds one connection, so connections per server is the limit."
+          },
+          {
+            "md": "Add 30% extra servers by multiplying the 200 by 1.3."
+          }
+        ],
+        "answer_md": "200 servers hold everyone; the headroom is still to add."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-fleet-size",
+        "form": "fill",
+        "prompt_md": "Finish the sum.",
+        "spec": {
+          "text": "200 × 1.3 = {{1}} servers",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "260",
+              "numeric": true,
+              "tolerance": 0
+            }
+          ]
+        },
+        "explain_md": "200 × 1.3 = 260. Headroom covers uneven spread and servers lost in a failure or deploy."
+      }
+    },
+    {
+      "id": "s-server-dies-what-happens",
+      "kind": "try",
+      "title": "A connection server crashes",
+      "md": "Server A holds 50,000 open connections and its machine fails.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-server-crash",
+        "form": "pick",
+        "prompt_md": "What happens to those 50,000 clients?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "They lose their connections and must reconnect, and the load balancer sends them to other servers",
+              "why_md": "Right: each connection ended on that server. Opening new ones is the only way back.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "The load balancer moves the open connections to Server B without the clients noticing",
+              "why_md": "That would mean a TCP connection can change machines. It cannot: the connection ends at the server that accepted it.",
+              "misconception": "mc-ws-lb-moves-connections"
+            },
+            {
+              "id": "c",
+              "md": "Nothing, because the service is stateless",
+              "why_md": "That would mean open connections carry no state. They do, which is why this server is stateful.",
+              "misconception": "mc-ws-stateless"
+            }
+          ]
+        },
+        "explain_md": "All 50,000 clients reconnect at about the same time, which can overload the survivors. Good clients wait a random delay first."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "Why can't a load balancer spread one WebSocket's messages across several servers, the way it spreads HTTP requests?",
+    "points": [
+      "A WebSocket starts as an HTTP request, then stays open as a two-way connection.",
+      "Each connection lives on one server, so that server holds state.",
+      "Plan capacity by concurrent connections per server, not by QPS."
+    ],
+    "pitfall": "Do not treat a connection server as stateless: if one dies, every client on it drops and reconnects at once."
+  },
+  "deeper": [
+    {
+      "title": "Why not just use long polling?",
+      "md": "Long polling sends a new HTTP request after every message, and each request carries headers, often several hundred bytes (a rough figure). A WebSocket frame adds only a few bytes of header to a message. For one message per second to one client, that gap is small. Across millions of clients sending often, it adds up. Long polling also only lets the server answer a request the client made, so it cannot push at any time."
+    },
+    {
+      "title": "Deploys and reconnect storms",
+      "md": "To deploy a connection server, you drain it: stop sending it new connections and close its old ones gradually. If all 50,000 clients reconnect at once, they hit the other servers together, a reconnect storm. Clients should wait a random delay before retrying. A client also cannot know what it missed while offline, so on reconnecting it should send the id of its last message and ask for anything newer."
+    },
+    {
+      "title": "Interview angle: when to choose WebSockets",
+      "md": "Choose WebSockets when both sides send often and fast: a multiplayer game, chat, collaborative cursors. When only the server pushes and updates are occasional, such as an order status page, polling or long polling is often enough and keeps servers stateless. Say the trade-off aloud: lower delay and fewer bytes, against a stateful fleet that you size by connections."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "The handshake is messages in order between two parties, and a sequence shows the switch from HTTP to open frames."
+  },
+  "glossary": [
+    {
+      "term": "websockets",
+      "md": "A protocol that starts as an HTTP request and then becomes one open two-way TCP connection between a client and a server."
+    },
+    {
+      "term": "persistent connection",
+      "md": "A connection that stays open after the first exchange, so many messages can use it without reconnecting."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-ws-separate-protocol",
+      "statement": "A WebSocket is a separate protocol that does not start with HTTP.",
+      "tags": [
+        "kc-websocket-upgrade"
+      ]
+    },
+    {
+      "id": "mc-ws-udp",
+      "statement": "WebSockets run over UDP.",
+      "tags": [
+        "kc-websocket-upgrade"
+      ]
+    },
+    {
+      "id": "mc-ws-lb-moves-connections",
+      "statement": "A load balancer can move an open WebSocket from a dead server to a healthy one.",
+      "tags": [
+        "kc-websocket-stateful"
+      ]
+    },
+    {
+      "id": "mc-ws-stateless",
+      "statement": "A server holding WebSocket connections is stateless like any web server.",
+      "tags": [
+        "kc-websocket-stateful"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-ws-vs-http-after",
+      "beat": "b-lesson",
+      "question": "After the upgrade, is it still HTTP?",
+      "match": [
+        "still http",
+        "after the upgrade",
+        "after upgrade",
+        "101"
+      ],
+      "answer_md": "No. After the 101 reply the connection carries WebSocket frames, not HTTP requests and responses. It is the same TCP connection, so the connection itself is not new.",
+      "deeper_md": "Only the opening handshake is HTTP. That is why it passes through web ports and proxies that understand HTTP.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "HTTP request vs WebSocket frame",
+        "md": "HTTP: the client asks, the server answers, once per request. WebSocket: after the switch, either side sends a frame whenever it likes.",
+        "verify": {
+          "id": "q-br-ws-after-upgrade",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-websocket-upgrade"
+          ],
+          "prompt_md": "After the server replies 101, who can send a message first?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Either the client or the server",
+              "correct": true,
+              "why_md": "Right. The connection is two-way, so neither side waits for a request."
+            },
+            {
+              "id": "b",
+              "md": "Only the client, as with HTTP",
+              "correct": false,
+              "why_md": "That describes plain HTTP, where the server only answers requests."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-ws-round-robin",
+      "beat": "b-lesson",
+      "question": "Why doesn't round robin per request work for WebSockets?",
+      "match": [
+        "round robin",
+        "per request",
+        "each message",
+        "load balancer"
+      ],
+      "answer_md": "A WebSocket is one long connection, so the load balancer chooses a server once, when it opens. After that, messages follow the connection to the same server.",
+      "deeper_md": "Balance by connection count instead, for example least connections, so new connections go to the emptier servers.",
+      "bridge": {
+        "kind": "zoom-in",
+        "title": "One choice per connection",
+        "md": "HTTP: 1,000 requests means 1,000 server choices. WebSocket: 1,000 connections means 1,000 choices, then each stays put for hours.",
+        "verify": {
+          "id": "q-br-ws-lb-choice",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-websocket-stateful"
+          ],
+          "prompt_md": "A client sends 500 messages on one WebSocket. How many times does the load balancer choose a server for it?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Once, when the connection opens",
+              "correct": true,
+              "why_md": "Right. Every message then travels on that same connection to that same server."
+            },
+            {
+              "id": "b",
+              "md": "500 times, once per message",
+              "correct": false,
+              "why_md": "That is per-request balancing, which would split one connection across servers."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-ws-qps",
+      "beat": "b-lesson",
+      "question": "Why count connections and not requests per second?",
+      "match": [
+        "qps",
+        "connections per server",
+        "why connections",
+        "requests per second"
+      ],
+      "answer_md": "An idle connection sends nothing but still uses memory on its server. So the number held open, not the request rate, sets how many users a server can hold.",
+      "deeper_md": "Message rate still costs CPU, so check it too. Open connections usually come first.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Idle but costly",
+        "md": "50,000 clients who send nothing for a minute make 0 requests per second, yet the server still holds 50,000 connections.",
+        "verify": {
+          "id": "q-br-ws-qps",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-websocket-stateful"
+          ],
+          "prompt_md": "1,000,000 users are connected and idle. Servers hold 50,000 connections each. How many servers hold them, before headroom?",
+          "options": [
+            {
+              "id": "a",
+              "md": "20",
+              "correct": true,
+              "why_md": "Right: 1,000,000 ÷ 50,000 = 20."
+            },
+            {
+              "id": "b",
+              "md": "0, because there is no traffic",
+              "correct": false,
+              "why_md": "Idle connections still sit in server memory, so they still need servers."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-ws-reconnect",
+      "kind": "implementation",
+      "title": "Reconnect logic with missed messages",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-ws-fan-out",
+      "kind": "mechanism",
+      "title": "Reaching a user on another server",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-websockets",
   "version": 1,
@@ -70,5 +493,323 @@
       "entry": "system-design-tradeoffs/long-polling-vs-websockets"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-websockets/exit-1",
+    "sd-websockets/exit-2",
+    "sd-websockets/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-websockets"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "WebSockets and stateful connection servers",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "WebSockets and stateful connection servers",
+          "kcs": [
+            "kc-websocket-upgrade",
+            "kc-websocket-stateful"
+          ],
+          "est_minutes": 17,
+          "blocks": [
+            {
+              "id": "blk-sd-websockets-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A chat app has 10 million users online at once, and each browser tab must show a new message the moment it is sent. Long polling would hold one HTTP request open per tab and reissue it after every message. Can one connection stay open and let both sides send whenever they like?"
+              }
+            },
+            {
+              "id": "blk-sd-websockets-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-start",
+                "form": "pick",
+                "prompt_md": "How does a browser open a WebSocket to a server?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "With an ordinary HTTP request that asks to switch protocols",
+                      "why_md": "Right: the request goes to the same host and port as a web page, so web servers and proxies already understand how it starts.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "With a separate protocol on its own port, with no HTTP at all",
+                      "why_md": "That would mean firewalls and load balancers need new rules for it. A WebSocket reuses the web's ports instead.",
+                      "misconception": "mc-ws-separate-protocol"
+                    },
+                    {
+                      "id": "c",
+                      "md": "With a UDP packet, because messages must be fast",
+                      "why_md": "That would mean no reliable ordered delivery. WebSockets run on TCP, so messages arrive in order.",
+                      "misconception": "mc-ws-udp"
+                    }
+                  ]
+                },
+                "explain_md": "The first message is plain HTTP with an Upgrade header. If the server agrees, the same TCP connection stays open and carries WebSocket messages."
+              }
+            },
+            {
+              "id": "blk-sd-websockets-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "**WebSockets** let a browser and a server share one **persistent connection**: a TCP connection that stays open, so either side can send a message at any time. It starts as an HTTP request that asks to switch protocols."
+              }
+            },
+            {
+              "id": "blk-sd-websockets-one-http-request-then-open-01",
+              "block": {
+                "type": "prose",
+                "title": "One HTTP request, then an open line",
+                "md": "A browser connects to a chat server.\n\n1. It sends an HTTP request with the header `Upgrade: websocket`.\n2. The server replies `101 Switching Protocols`. Status 101 means it agrees to change protocol.\n3. The same TCP connection stays open. Either side sends **frames**, small messages, whenever it wants."
+              }
+            },
+            {
+              "id": "blk-sd-websockets-one-http-request-then-open-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-ws-handshake",
+                "kind": "sequence",
+                "title": "Opening a WebSocket",
+                "alt": "The browser sends an HTTP request with an Upgrade header. The server replies 101 Switching Protocols. After that, the browser and the server each send message frames over the same open connection.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "b",
+                      "label": "Browser"
+                    },
+                    {
+                      "id": "s",
+                      "label": "Server"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "b",
+                      "to": "s",
+                      "label": "GET with Upgrade",
+                      "step": 1
+                    },
+                    {
+                      "from": "s",
+                      "to": "b",
+                      "kind": "reply",
+                      "label": "101 Switching Protocols",
+                      "step": 2
+                    },
+                    {
+                      "from": "b",
+                      "to": "s",
+                      "label": "message frame",
+                      "step": 3
+                    },
+                    {
+                      "from": "s",
+                      "to": "b",
+                      "label": "message frame",
+                      "step": 3
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-websockets-connection-lives-on-one-server-01",
+              "block": {
+                "type": "prose",
+                "title": "Each connection lives on one server",
+                "md": "The server that accepted the connection keeps it open in memory, so that connection exists on that server only. This makes a connection server stateful, unlike the stateless services you met earlier: its open connections are state.\n\nThe load balancer picks a server once, when the connection opens, not for each message. It must also allow connections that stay open for hours."
+              }
+            },
+            {
+              "id": "blk-sd-websockets-connection-lives-on-one-server-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-ws-fleet",
+                "kind": "architecture",
+                "title": "Connections pinned to servers",
+                "alt": "Browsers connect through a load balancer. The load balancer sends each new connection to one of two connection servers, and each server holds about 50,000 open connections.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "u",
+                      "type": "user",
+                      "label": "Browsers"
+                    },
+                    {
+                      "id": "lb",
+                      "type": "lb",
+                      "label": "Load balancer"
+                    },
+                    {
+                      "id": "a",
+                      "type": "server",
+                      "label": "Server A",
+                      "sub": "50,000 open"
+                    },
+                    {
+                      "id": "b",
+                      "type": "server",
+                      "label": "Server B",
+                      "sub": "50,000 open"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "u",
+                      "to": "lb",
+                      "label": "open"
+                    },
+                    {
+                      "from": "lb",
+                      "to": "a"
+                    },
+                    {
+                      "from": "lb",
+                      "to": "b"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-websockets-size-by-connections-01",
+              "block": {
+                "type": "prose",
+                "title": "Size the fleet by open connections",
+                "md": "A server's limit is how many connections it holds, so divide users by that, not by requests per second."
+              }
+            },
+            {
+              "id": "blk-sd-websockets-size-by-connections-02",
+              "block": {
+                "type": "worked_example",
+                "title": "10 million users",
+                "problem_md": "10 million users are online, and one server holds 50,000 connections. How many servers are needed with 30% extra for headroom?",
+                "steps": [
+                  {
+                    "md": "Divide users by connections per server: 10,000,000 ÷ 50,000 = **200 servers**.",
+                    "why_md": "Each user holds one connection, so connections per server is the limit."
+                  },
+                  {
+                    "md": "Add 30% extra servers by multiplying the 200 by 1.3."
+                  }
+                ],
+                "answer_md": "200 servers hold everyone; the headroom is still to add."
+              }
+            },
+            {
+              "id": "blk-sd-websockets-size-by-connections-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-fleet-size",
+                "form": "fill",
+                "prompt_md": "Finish the sum.",
+                "spec": {
+                  "text": "200 × 1.3 = {{1}} servers",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "260",
+                      "numeric": true,
+                      "tolerance": 0
+                    }
+                  ]
+                },
+                "explain_md": "200 × 1.3 = 260. Headroom covers uneven spread and servers lost in a failure or deploy."
+              }
+            },
+            {
+              "id": "blk-sd-websockets-server-dies-what-happens-01",
+              "block": {
+                "type": "prose",
+                "title": "A connection server crashes",
+                "md": "Server A holds 50,000 open connections and its machine fails."
+              }
+            },
+            {
+              "id": "blk-sd-websockets-server-dies-what-happens-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-server-crash",
+                "form": "pick",
+                "prompt_md": "What happens to those 50,000 clients?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "They lose their connections and must reconnect, and the load balancer sends them to other servers",
+                      "why_md": "Right: each connection ended on that server. Opening new ones is the only way back.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "The load balancer moves the open connections to Server B without the clients noticing",
+                      "why_md": "That would mean a TCP connection can change machines. It cannot: the connection ends at the server that accepted it.",
+                      "misconception": "mc-ws-lb-moves-connections"
+                    },
+                    {
+                      "id": "c",
+                      "md": "Nothing, because the service is stateless",
+                      "why_md": "That would mean open connections carry no state. They do, which is why this server is stateful.",
+                      "misconception": "mc-ws-stateless"
+                    }
+                  ]
+                },
+                "explain_md": "All 50,000 clients reconnect at about the same time, which can overload the survivors. Good clients wait a random delay first."
+              }
+            },
+            {
+              "id": "blk-sd-websockets-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Why can't a load balancer spread one WebSocket's messages across several servers, the way it spreads HTTP requests?",
+                "points": [
+                  "A WebSocket starts as an HTTP request, then stays open as a two-way connection.",
+                  "Each connection lives on one server, so that server holds state.",
+                  "Plan capacity by concurrent connections per server, not by QPS."
+                ],
+                "pitfall": "Do not treat a connection server as stateless: if one dies, every client on it drops and reconnects at once."
+              }
+            },
+            {
+              "id": "blk-sd-websockets-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Why not just use long polling?",
+                "md": "Long polling sends a new HTTP request after every message, and each request carries headers, often several hundred bytes (a rough figure). A WebSocket frame adds only a few bytes of header to a message. For one message per second to one client, that gap is small. Across millions of clients sending often, it adds up. Long polling also only lets the server answer a request the client made, so it cannot push at any time."
+              }
+            },
+            {
+              "id": "blk-sd-websockets-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Deploys and reconnect storms",
+                "md": "To deploy a connection server, you drain it: stop sending it new connections and close its old ones gradually. If all 50,000 clients reconnect at once, they hit the other servers together, a reconnect storm. Clients should wait a random delay before retrying. A client also cannot know what it missed while offline, so on reconnecting it should send the id of its last message and ask for anything newer."
+              }
+            },
+            {
+              "id": "blk-sd-websockets-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Interview angle: when to choose WebSockets",
+                "md": "Choose WebSockets when both sides send often and fast: a multiplayer game, chat, collaborative cursors. When only the server pushes and updates are occasional, such as an order status page, polling or long polling is often enough and keeps servers stateless. Say the trade-off aloud: lower delay and fewer bytes, against a stateful fleet that you size by connections."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

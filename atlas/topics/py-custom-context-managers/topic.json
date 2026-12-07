@@ -1,4 +1,273 @@
 {
+  "hook": {
+    "md": "A test script sets a settings dict to `\"mode\": \"test\"`, runs some code, then sets it back. Halfway through, the code raises an error, and the line that sets it back never runs. A `with` statement exists to prevent this. Does the object's cleanup method still run when the block raises?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-cleanup",
+      "form": "pick",
+      "prompt_md": "A `with` block raises ValueError halfway. Does the object's `__exit__` method still run?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Yes, it always runs",
+            "why_md": "`__exit__` is called when the block ends, whether it finished or raised.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "No, the error skips it",
+            "why_md": "That would make `with` no better than plain code, where the cleanup line is skipped by an error.",
+            "misconception": "mc-exit-skipped-on-error"
+          },
+          {
+            "id": "c",
+            "md": "Only if the block catches the error",
+            "why_md": "That would mean `__exit__` waits for a `try` inside the block. It runs either way.",
+            "misconception": "mc-exit-skipped-on-error"
+          }
+        ]
+      },
+      "explain_md": "`with` guarantees the end-of-block call, like a `finally` clause. That is why it is used for files, locks and temporary settings."
+    }
+  },
+  "answer": "A **context manager** is an object with `__enter__` and `__exit__` methods that a `with` statement calls at the start and the end of its block, even when the block raises. You can write one as a class, or with `@contextlib.contextmanager`.",
+  "flow": [
+    {
+      "id": "s-enter-runs-first-exit-last",
+      "kind": "example",
+      "title": "Enter runs first, exit runs last",
+      "md": "`with` calls `__enter__` first and binds its return value to the `as` name. When the block ends, it calls `__exit__`. That method receives the exception's type, value and traceback, all None when nothing was raised.",
+      "block": {
+        "type": "code",
+        "lang": "python",
+        "code": "class Loud:\n    def __enter__(self):\n        print(\"enter\")\n        return \"token\"\n    def __exit__(self, exc_type, exc_value, traceback):\n        print(\"exit\")\n\nwith Loud() as t:\n    print(\"body\", t)",
+        "caption_md": "Prints enter, then body token, then exit."
+      }
+    },
+    {
+      "id": "s-predict-with-error",
+      "kind": "try",
+      "title": "Predict a block that raises",
+      "md": "The block raises ValueError. The `try` outside the `with` catches it.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-print-raise",
+        "form": "output",
+        "prompt_md": "What does this print?",
+        "spec": {
+          "lang": "python",
+          "code": "class Loud:\n    def __enter__(self):\n        print(\"enter\")\n    def __exit__(self, exc_type, exc_value, traceback):\n        print(\"exit\")\n\ntry:\n    with Loud():\n        raise ValueError\nexcept ValueError:\n    print(\"caught\")",
+          "answer": "enter\nexit\ncaught",
+          "options": [
+            "enter\ncaught",
+            "enter\ncaught\nexit",
+            "enter\nexit\ncaught"
+          ]
+        },
+        "explain_md": "The error leaves the block, so `__exit__` runs first and prints exit. Only then does the outer `except` catch it and print caught."
+      }
+    },
+    {
+      "id": "s-exit-return-decides-error",
+      "kind": "explain",
+      "title": "The return value of exit decides the error",
+      "md": "If `__exit__` returns `True`, the exception is suppressed and the program carries on after the block. Returning `None` (no return statement) or `False` lets the exception continue upward. Suppress only an error you expect: `return True` also hides real bugs.",
+      "block": {
+        "type": "code",
+        "lang": "python",
+        "code": "class Quiet:\n    def __enter__(self):\n        return self\n    def __exit__(self, exc_type, exc_value, traceback):\n        return True\n\nwith Quiet():\n    1 / 0\nprint(\"after\")",
+        "caption_md": "Prints after. The ZeroDivisionError disappears."
+      }
+    },
+    {
+      "id": "s-generator-version-with-finally",
+      "kind": "explain",
+      "title": "A generator can be a context manager",
+      "md": "`@contextlib.contextmanager` turns a generator function that yields once into a context manager. Code before `yield` runs on entry, the yielded value goes to `as`, and code after it runs on exit. **contextlib** is the standard-library module holding this helper. Wrap the `yield` in try/finally, so the exit code also runs when the block raises.",
+      "block": {
+        "type": "code",
+        "lang": "python",
+        "code": "from contextlib import contextmanager\n\n@contextmanager\ndef tag(name):\n    print(\"enter\")\n    try:\n        yield name\n    finally:\n        print(\"exit\")\n\nwith tag(\"a\") as x:\n    print(\"body\", x)",
+        "caption_md": "Prints enter, body a, exit."
+      }
+    },
+    {
+      "id": "s-predict-missing-finally",
+      "kind": "try",
+      "title": "Predict the version without finally",
+      "md": "This generator has no try/finally around its `yield`.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-print-nofinally",
+        "form": "output",
+        "prompt_md": "What does this print?",
+        "spec": {
+          "lang": "python",
+          "code": "from contextlib import contextmanager\n@contextmanager\ndef tag():\n    print(\"enter\")\n    yield\n    print(\"exit\")\ntry:\n    with tag():\n        raise ValueError\nexcept ValueError:\n    print(\"caught\")",
+          "answer": "enter\ncaught",
+          "options": [
+            "enter\nexit\ncaught",
+            "enter\ncaught",
+            "enter\nexit"
+          ]
+        },
+        "explain_md": "The error is raised at the `yield`, so the lines after it never run. Without `finally`, exit is not printed. Only enter and caught appear."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A with block raises midway. What runs, what can `__exit__` do about the error, and what must a generator version add?",
+    "points": [
+      "`__enter__` runs first and its return value goes to `as`; `__exit__` runs at the end, even after an error.",
+      "`__exit__` returning True suppresses the exception; None or False lets it propagate.",
+      "A `@contextmanager` generator needs try/finally around `yield` to clean up after an error."
+    ],
+    "pitfall": "Returning True from `__exit__` for every error hides real bugs: the program carries on as if nothing had failed."
+  },
+  "deeper": [
+    {
+      "title": "Class or generator: which to write",
+      "md": "A generator with `@contextmanager` is shorter when setup and cleanup are a few lines, such as a timer or a temporary setting. A class suits a manager that keeps state across several uses, or one that needs to inspect the exception in `__exit__` and decide whether to suppress it. A generator can also handle errors: put `try`, `except` and `finally` around the `yield`. An exception from the block is raised at the `yield`. If the generator catches it and does not raise again, `with` suppresses it."
+    },
+    {
+      "title": "Suppress narrowly",
+      "md": "`__exit__` receives the exception type, so it can suppress only some errors: `return exc_type is KeyError` hides a KeyError and lets everything else through. The standard library ships this idea as `contextlib.suppress(KeyError)`. Prefer a narrow suppression to `return True`, which would also hide a typo that raises NameError."
+    }
+  ],
+  "visual_fit": {
+    "kind": "none",
+    "why": "The lesson is about what code prints in a given order; the code blocks and output turns show that better than a picture."
+  },
+  "glossary": [
+    {
+      "term": "contextlib",
+      "md": "A standard-library module of helpers for context managers. Its `contextmanager` decorator builds one from a generator function."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-exit-skipped-on-error",
+      "statement": "If the block raises, `__exit__` is skipped, so cleanup needs a try/finally inside the block.",
+      "tags": [
+        "kc-enter-exit-protocol"
+      ]
+    },
+    {
+      "id": "mc-exit-true-is-safe",
+      "statement": "Returning True from `__exit__` just means the cleanup went fine, so it is a safe default.",
+      "tags": [
+        "kc-exit-return-suppresses"
+      ]
+    },
+    {
+      "id": "mc-contextmanager-cleanup-automatic",
+      "statement": "Code after `yield` in a `@contextmanager` function always runs, even without try/finally.",
+      "tags": [
+        "kc-contextmanager-decorator"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-cleanup-after-yield-skipped",
+      "beat": "b-lesson",
+      "question": "Why did my code after yield not run when the block raised?",
+      "match": [
+        "after yield",
+        "did not run",
+        "cleanup skipped",
+        "finally"
+      ],
+      "answer_md": "The exception is raised inside your generator, at the `yield` line. Python leaves the function there, so lines below never run. Wrap the `yield` in `try` and put the cleanup in `finally`.",
+      "deeper_md": "A class-based `__exit__` is always called. A generator version needs `finally` to get the same guarantee, because the error travels through the generator itself.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "With and without finally",
+        "md": "Without finally: the error leaves the function at `yield`, so the cleanup line is skipped. With finally: the error still leaves at `yield`, but `finally` runs on the way out.",
+        "verify": {
+          "id": "q-br-cleanup-after-yield",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-contextmanager-decorator"
+          ],
+          "prompt_md": "A generator context manager has `yield` inside `try`, with the cleanup in `finally`. The block raises. Does the cleanup run?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Yes, `finally` runs as the error leaves the generator",
+              "correct": true,
+              "why_md": "Right. `finally` runs whenever the code leaves the try, including by an error."
+            },
+            {
+              "id": "b",
+              "md": "No, cleanup after `yield` never runs on an error",
+              "correct": false,
+              "why_md": "That is true only without try/finally. With `finally`, the cleanup is guaranteed."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-return-true-hid-bug",
+      "beat": "b-lesson",
+      "question": "Why did returning True from __exit__ hide a real bug?",
+      "match": [
+        "return true",
+        "hid the bug",
+        "swallowed",
+        "suppressed"
+      ],
+      "answer_md": "A true return value tells `with` the exception is handled, so the program carries on. `return True` does this for every error, including ones you did not expect. Suppress only the error you mean to.",
+      "deeper_md": "Check the exception type in `__exit__` and return True only for that one. For a bare `return None`, the error continues upward.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "True against None",
+        "md": "`__exit__` returns True: a ZeroDivisionError vanishes and the next line runs. `__exit__` returns None: the same error stops the program with a traceback.",
+        "verify": {
+          "id": "q-br-return-true",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-exit-return-suppresses"
+          ],
+          "prompt_md": "`__exit__` has no return statement and the block raises ValueError. What happens to the error?",
+          "options": [
+            {
+              "id": "a",
+              "md": "It propagates out of the with statement",
+              "correct": true,
+              "why_md": "Right. A None return counts as false, so the exception continues."
+            },
+            {
+              "id": "b",
+              "md": "It is suppressed",
+              "correct": false,
+              "why_md": "That needs `__exit__` to return a true value, such as True."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-contextlib-helpers",
+      "kind": "adjacent",
+      "title": "Other contextlib helpers like suppress and closing",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-exit-exception-args",
+      "kind": "mechanism",
+      "title": "What the three arguments of exit hold",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "py-custom-context-managers",
   "version": 1,
@@ -59,5 +328,219 @@
       "entry": "context-manager/context-manager"
     }
   ],
-  "status": "stub"
+  "mode": "code",
+  "exit_ticket": [
+    "py-custom-context-managers/exit-1",
+    "py-custom-context-managers/exit-2",
+    "py-custom-context-managers/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-py-custom-context-managers"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Writing context managers",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Writing context managers",
+          "kcs": [
+            "kc-enter-exit-protocol",
+            "kc-exit-return-suppresses",
+            "kc-contextmanager-decorator"
+          ],
+          "est_minutes": 7,
+          "blocks": [
+            {
+              "id": "blk-py-custom-context-managers-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A test script sets a settings dict to `\"mode\": \"test\"`, runs some code, then sets it back. Halfway through, the code raises an error, and the line that sets it back never runs. A `with` statement exists to prevent this. Does the object's cleanup method still run when the block raises?"
+              }
+            },
+            {
+              "id": "blk-py-custom-context-managers-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-cleanup",
+                "form": "pick",
+                "prompt_md": "A `with` block raises ValueError halfway. Does the object's `__exit__` method still run?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Yes, it always runs",
+                      "why_md": "`__exit__` is called when the block ends, whether it finished or raised.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "No, the error skips it",
+                      "why_md": "That would make `with` no better than plain code, where the cleanup line is skipped by an error.",
+                      "misconception": "mc-exit-skipped-on-error"
+                    },
+                    {
+                      "id": "c",
+                      "md": "Only if the block catches the error",
+                      "why_md": "That would mean `__exit__` waits for a `try` inside the block. It runs either way.",
+                      "misconception": "mc-exit-skipped-on-error"
+                    }
+                  ]
+                },
+                "explain_md": "`with` guarantees the end-of-block call, like a `finally` clause. That is why it is used for files, locks and temporary settings."
+              }
+            },
+            {
+              "id": "blk-py-custom-context-managers-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "A **context manager** is an object with `__enter__` and `__exit__` methods that a `with` statement calls at the start and the end of its block, even when the block raises. You can write one as a class, or with `@contextlib.contextmanager`."
+              }
+            },
+            {
+              "id": "blk-py-custom-context-managers-enter-runs-first-exit-last-01",
+              "block": {
+                "type": "prose",
+                "title": "Enter runs first, exit runs last",
+                "md": "`with` calls `__enter__` first and binds its return value to the `as` name. When the block ends, it calls `__exit__`. That method receives the exception's type, value and traceback, all None when nothing was raised."
+              }
+            },
+            {
+              "id": "blk-py-custom-context-managers-enter-runs-first-exit-last-02",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "class Loud:\n    def __enter__(self):\n        print(\"enter\")\n        return \"token\"\n    def __exit__(self, exc_type, exc_value, traceback):\n        print(\"exit\")\n\nwith Loud() as t:\n    print(\"body\", t)",
+                "caption_md": "Prints enter, then body token, then exit."
+              }
+            },
+            {
+              "id": "blk-py-custom-context-managers-predict-with-error-01",
+              "block": {
+                "type": "prose",
+                "title": "Predict a block that raises",
+                "md": "The block raises ValueError. The `try` outside the `with` catches it."
+              }
+            },
+            {
+              "id": "blk-py-custom-context-managers-predict-with-error-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-print-raise",
+                "form": "output",
+                "prompt_md": "What does this print?",
+                "spec": {
+                  "lang": "python",
+                  "code": "class Loud:\n    def __enter__(self):\n        print(\"enter\")\n    def __exit__(self, exc_type, exc_value, traceback):\n        print(\"exit\")\n\ntry:\n    with Loud():\n        raise ValueError\nexcept ValueError:\n    print(\"caught\")",
+                  "answer": "enter\nexit\ncaught",
+                  "options": [
+                    "enter\ncaught",
+                    "enter\ncaught\nexit",
+                    "enter\nexit\ncaught"
+                  ]
+                },
+                "explain_md": "The error leaves the block, so `__exit__` runs first and prints exit. Only then does the outer `except` catch it and print caught."
+              }
+            },
+            {
+              "id": "blk-py-custom-context-managers-exit-return-decides-error-01",
+              "block": {
+                "type": "prose",
+                "title": "The return value of exit decides the error",
+                "md": "If `__exit__` returns `True`, the exception is suppressed and the program carries on after the block. Returning `None` (no return statement) or `False` lets the exception continue upward. Suppress only an error you expect: `return True` also hides real bugs."
+              }
+            },
+            {
+              "id": "blk-py-custom-context-managers-exit-return-decides-error-02",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "class Quiet:\n    def __enter__(self):\n        return self\n    def __exit__(self, exc_type, exc_value, traceback):\n        return True\n\nwith Quiet():\n    1 / 0\nprint(\"after\")",
+                "caption_md": "Prints after. The ZeroDivisionError disappears."
+              }
+            },
+            {
+              "id": "blk-py-custom-context-managers-generator-version-with-finally-01",
+              "block": {
+                "type": "prose",
+                "title": "A generator can be a context manager",
+                "md": "`@contextlib.contextmanager` turns a generator function that yields once into a context manager. Code before `yield` runs on entry, the yielded value goes to `as`, and code after it runs on exit. **contextlib** is the standard-library module holding this helper. Wrap the `yield` in try/finally, so the exit code also runs when the block raises."
+              }
+            },
+            {
+              "id": "blk-py-custom-context-managers-generator-version-with-finally-02",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "from contextlib import contextmanager\n\n@contextmanager\ndef tag(name):\n    print(\"enter\")\n    try:\n        yield name\n    finally:\n        print(\"exit\")\n\nwith tag(\"a\") as x:\n    print(\"body\", x)",
+                "caption_md": "Prints enter, body a, exit."
+              }
+            },
+            {
+              "id": "blk-py-custom-context-managers-predict-missing-finally-01",
+              "block": {
+                "type": "prose",
+                "title": "Predict the version without finally",
+                "md": "This generator has no try/finally around its `yield`."
+              }
+            },
+            {
+              "id": "blk-py-custom-context-managers-predict-missing-finally-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-print-nofinally",
+                "form": "output",
+                "prompt_md": "What does this print?",
+                "spec": {
+                  "lang": "python",
+                  "code": "from contextlib import contextmanager\n@contextmanager\ndef tag():\n    print(\"enter\")\n    yield\n    print(\"exit\")\ntry:\n    with tag():\n        raise ValueError\nexcept ValueError:\n    print(\"caught\")",
+                  "answer": "enter\ncaught",
+                  "options": [
+                    "enter\nexit\ncaught",
+                    "enter\ncaught",
+                    "enter\nexit"
+                  ]
+                },
+                "explain_md": "The error is raised at the `yield`, so the lines after it never run. Without `finally`, exit is not printed. Only enter and caught appear."
+              }
+            },
+            {
+              "id": "blk-py-custom-context-managers-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A with block raises midway. What runs, what can `__exit__` do about the error, and what must a generator version add?",
+                "points": [
+                  "`__enter__` runs first and its return value goes to `as`; `__exit__` runs at the end, even after an error.",
+                  "`__exit__` returning True suppresses the exception; None or False lets it propagate.",
+                  "A `@contextmanager` generator needs try/finally around `yield` to clean up after an error."
+                ],
+                "pitfall": "Returning True from `__exit__` for every error hides real bugs: the program carries on as if nothing had failed."
+              }
+            },
+            {
+              "id": "blk-py-custom-context-managers-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Class or generator: which to write",
+                "md": "A generator with `@contextmanager` is shorter when setup and cleanup are a few lines, such as a timer or a temporary setting. A class suits a manager that keeps state across several uses, or one that needs to inspect the exception in `__exit__` and decide whether to suppress it. A generator can also handle errors: put `try`, `except` and `finally` around the `yield`. An exception from the block is raised at the `yield`. If the generator catches it and does not raise again, `with` suppresses it."
+              }
+            },
+            {
+              "id": "blk-py-custom-context-managers-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Suppress narrowly",
+                "md": "`__exit__` receives the exception type, so it can suppress only some errors: `return exc_type is KeyError` hides a KeyError and lets everything else through. The standard library ships this idea as `contextlib.suppress(KeyError)`. Prefer a narrow suppression to `return True`, which would also hide a typo that raises NameError."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
