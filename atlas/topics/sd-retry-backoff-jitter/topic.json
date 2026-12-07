@@ -1,4 +1,476 @@
 {
+  "hook": {
+    "md": "10,000 clients call a payment service. It fails for two seconds, so every client gets an error at once. Each waits, then retries. Which change keeps those retries from hitting the recovered service all at once?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-spread",
+      "form": "pick",
+      "prompt_md": "Which change spreads the retries out?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Double the wait after every failed try",
+            "misconception": "mc-backoff-alone-spreads",
+            "why_md": "That would mean the clients end up at different times. They all double together, so they still retry at the same instants."
+          },
+          {
+            "id": "b",
+            "md": "Add a random amount to each wait",
+            "correct": true,
+            "why_md": "Right. Different random waits give each client its own retry time, so the calls arrive spread out."
+          },
+          {
+            "id": "c",
+            "md": "Let every client try more times",
+            "why_md": "That would mean more calls, not fewer at once. Extra attempts add load to a service that is already struggling."
+          }
+        ]
+      },
+      "explain_md": "Clients that fail together and wait the same time retry together. Doubling changes the time but not the sameness. A random wait gives each client its own time."
+    }
+  },
+  "answer": "A **retry with backoff** waits longer before each new attempt, for example doubling the wait up to a cap. **Jitter** picks a random wait, so clients that failed together do not retry together.",
+  "flow": [
+    {
+      "id": "s-each-retry-waits-longer",
+      "kind": "example",
+      "title": "Each retry waits twice as long",
+      "md": "A service answers 503: it cannot take the request now. Retrying at once adds load, so the client waits, and doubles the wait after each failure up to a cap.\n\nWith a base of 100 ms, a factor of 2 and a cap of 1,000 ms, six attempts wait as the output shows.",
+      "block": {
+        "type": "code",
+        "lang": "python",
+        "code": "def backoff_delays(base_ms, factor, cap_ms, attempts):\n    delays = []\n    delay = base_ms\n    for _ in range(attempts):\n        delays.append(min(delay, cap_ms))\n        delay *= factor\n    return delays\n\nprint(backoff_delays(100, 2, 1000, 6))\n# [100, 200, 400, 800, 1000, 1000]",
+        "caption_md": "The fifth wait would be 1,600 ms, so the cap holds it at 1,000 ms."
+      }
+    },
+    {
+      "id": "s-random-waits-spread-clients",
+      "kind": "explain",
+      "title": "Random waits spread the clients out",
+      "md": "Doubling alone keeps clients in step: 10,000 clients that failed together all wait 1 s and retry together.\n\n**Jitter** fixes it. Each client waits a random time, for example anywhere between 0 and the computed delay. The 10,000 retries now arrive spread across the second.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-retry-load",
+        "kind": "chart",
+        "title": "Retries per 100 ms after one second",
+        "alt": "Bar chart of retry calls in each 100 ms window. Without jitter, all 10,000 retries land in the window from 1.0 to 1.1 seconds. With jitter, about 1,000 land in each of the ten windows from 0 to 1 second.",
+        "spec": {
+          "type": "bar",
+          "x": {
+            "label": "Time window",
+            "categories": [
+              "0.0-0.1",
+              "0.1-0.2",
+              "0.2-0.3",
+              "0.3-0.4",
+              "0.4-0.5",
+              "0.5-0.6",
+              "0.6-0.7",
+              "0.7-0.8",
+              "0.8-0.9",
+              "0.9-1.0",
+              "1.0-1.1"
+            ]
+          },
+          "y": {
+            "label": "Retries",
+            "unit": "calls",
+            "min": 0,
+            "max": 10000
+          },
+          "series": [
+            {
+              "label": "No jitter",
+              "values": [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                10000
+              ]
+            },
+            {
+              "label": "Jitter",
+              "values": [
+                1000,
+                1000,
+                1000,
+                1000,
+                1000,
+                1000,
+                1000,
+                1000,
+                1000,
+                1000,
+                0
+              ]
+            }
+          ]
+        },
+        "caption_md": "With jitter the peak is 1,000 calls per window, ten times lower."
+      }
+    },
+    {
+      "id": "s-retry-only-what-can-succeed",
+      "kind": "explain",
+      "title": "Retry only what can succeed later",
+      "md": "Retry only a **transient** error, one that may pass on its own. A 400 or 404 fails every time.\n\nRetry only idempotent calls, or a POST with an idempotency key: a timeout does not say whether the server applied it. Cap the attempts: unlimited retries cause a **retry storm**, adding load that keeps the service down.",
+      "block": {
+        "type": "compare",
+        "title": "Should the client retry?",
+        "columns": [
+          "Result",
+          "Retry?",
+          "Why"
+        ],
+        "rows": [
+          [
+            "Timeout",
+            "Yes, if safe",
+            "The server may recover soon"
+          ],
+          [
+            "503",
+            "Yes",
+            "Overloaded now, may recover"
+          ],
+          [
+            "429",
+            "Yes, after waiting",
+            "Rate limit, slots free up"
+          ],
+          [
+            "400",
+            "No",
+            "The request itself is wrong"
+          ],
+          [
+            "404",
+            "No",
+            "The resource is not there"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-count-calls-retries-add",
+      "kind": "worked",
+      "title": "Count the calls retries add",
+      "block": {
+        "type": "worked_example",
+        "title": "Three layers, three attempts each",
+        "problem_md": "A calls B, B calls C, C calls the database, which is down. Each of the three makes 3 attempts per call. How many calls reach the database?",
+        "steps": [
+          {
+            "md": "C tries the database 3 times: **3 calls** per call to C.",
+            "why_md": "Every attempt fails, so C uses all of them."
+          },
+          {
+            "md": "B tries C 3 times, each costing 3: 3 × 3 = **9 calls** per call to B."
+          }
+        ],
+        "answer_md": "One call to B costs the database 9 calls."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-fill-layers",
+        "form": "fill",
+        "prompt_md": "Finish it.",
+        "spec": {
+          "text": "A makes 3 attempts at B, so one user request sends {{1}} calls to the database.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "27",
+              "options": [
+                "9",
+                "27",
+                "81"
+              ]
+            }
+          ]
+        },
+        "explain_md": "3 attempts at B × 9 database calls each = 27. Retries multiply down the chain, so retry at one layer."
+      }
+    },
+    {
+      "id": "s-sort-retry-or-not",
+      "kind": "try",
+      "title": "Sort the calls into retry or not",
+      "md": "Should the client retry each failed call?",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-retry",
+        "form": "sort",
+        "prompt_md": "Sort each failed call.",
+        "spec": {
+          "buckets": [
+            {
+              "id": "retry",
+              "label": "Retry"
+            },
+            {
+              "id": "no",
+              "label": "Do not retry"
+            }
+          ],
+          "items": [
+            {
+              "id": "a",
+              "md": "GET /profile times out",
+              "bucket": "retry",
+              "why_md": "A GET is idempotent and a timeout is transient, so retrying is safe."
+            },
+            {
+              "id": "b",
+              "md": "404 for a missing page",
+              "bucket": "no",
+              "why_md": "The page is still missing next time. Retrying only adds load."
+            },
+            {
+              "id": "c",
+              "md": "429 from a rate limiter",
+              "bucket": "retry",
+              "why_md": "The limit resets, so a later attempt can succeed, after a wait."
+            },
+            {
+              "id": "d",
+              "md": "400 for a bad field",
+              "bucket": "no",
+              "why_md": "The request is wrong and stays wrong until it is fixed."
+            },
+            {
+              "id": "e",
+              "md": "POST /payments times out, no key",
+              "bucket": "no",
+              "why_md": "The charge may have been applied. A blind retry could charge twice."
+            },
+            {
+              "id": "f",
+              "md": "POST /payments gets 503, key sent",
+              "bucket": "retry",
+              "why_md": "The idempotency key lets the server spot a repeat, so retrying is safe."
+            }
+          ]
+        },
+        "explain_md": "Retry transient errors on safe calls. A client error or an unkeyed POST should not be retried."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "10,000 clients fail together. What makes their retries land at different times?",
+    "points": [
+      "Backoff doubles each wait up to a cap, giving the service time to recover.",
+      "Jitter randomises each wait so clients that failed together retry at different times.",
+      "Retry only transient errors on safe calls, and cap the attempts."
+    ],
+    "pitfall": "Backoff alone does not spread clients: they all double together. Retries at every layer multiply, so cap the attempts.",
+    "formula": "wait = random(0, min(cap, base × 2ⁿ)), n = failures so far"
+  },
+  "deeper": [
+    {
+      "title": "Other ways to add jitter",
+      "md": "The jitter above is called full jitter: pick uniformly between 0 and the computed delay. Equal jitter keeps half of the delay fixed and randomises the other half, so a client never retries almost at once. Both break up the waves; full jitter spreads retries the widest. Some systems also add a random amount to the first attempt, not only to retries."
+    },
+    {
+      "title": "Let the server say when to retry",
+      "md": "A server that answers 429 or 503 may send a Retry-After header with a wait in seconds or a date. A client that sees it should wait at least that long instead of using its own schedule. Adding jitter on top still helps, because many clients may receive the same header value."
+    },
+    {
+      "title": "What to say in an interview",
+      "md": "Name four things: which errors to retry, why the call must be idempotent or carry a key, backoff with a cap, and jitter. Then add a limit on attempts and say that only one layer should retry, so retries do not multiply."
+    }
+  ],
+  "visual_fit": {
+    "kind": "chart",
+    "why": "A bar chart shows ten thousand retries landing in one window or spread over ten windows, which words cannot show as clearly."
+  },
+  "glossary": [
+    {
+      "term": "retry with backoff",
+      "md": "Trying a failed call again after a wait that grows with each failure, for example 100 ms, 200 ms, 400 ms, up to a cap."
+    },
+    {
+      "term": "jitter",
+      "md": "A random amount in each retry wait, for example uniform between 0 and the computed delay, so clients do not retry in step."
+    },
+    {
+      "term": "retry storm",
+      "md": "A flood of retries that adds load to a struggling service and keeps it from recovering."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-backoff-alone-spreads",
+      "statement": "Exponential backoff alone stops clients from retrying at the same time.",
+      "tags": [
+        "kc-retry-backoff",
+        "kc-retry-jitter"
+      ]
+    },
+    {
+      "id": "mc-retry-everything",
+      "statement": "Any failed call should be retried until it succeeds.",
+      "tags": [
+        "kc-retry-safety"
+      ]
+    },
+    {
+      "id": "mc-retries-add-per-layer",
+      "statement": "Retries at three layers add up (3 + 3 + 3) rather than multiply.",
+      "tags": [
+        "kc-retry-safety"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-retry-fixed-wait",
+      "beat": "b-lesson",
+      "question": "Why not wait a fixed time between retries?",
+      "match": [
+        "fixed wait",
+        "same wait",
+        "constant delay",
+        "why double"
+      ],
+      "answer_md": "A fixed wait keeps hitting a struggling service at the same rate. Doubling gives it more room each time, up to the cap.",
+      "deeper_md": "A fixed wait is fine for a quick blip, but a long outage keeps getting the same pressure.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Fixed against doubling",
+        "md": "Fixed 100 ms: five retries in 500 ms. Doubling from 100 ms: five retries in 100 + 200 + 400 + 800 + 1,600 = 3,100 ms, far less load per second.",
+        "verify": {
+          "id": "q-br-retry-fixed",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-retry-backoff"
+          ],
+          "prompt_md": "A service is overloaded for 5 seconds. Which schedule gives it the most breathing room?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Doubling waits from 100 ms",
+              "correct": true,
+              "why_md": "Right. The waits grow, so later retries arrive less often."
+            },
+            {
+              "id": "b",
+              "md": "A fixed wait of 100 ms",
+              "correct": false,
+              "why_md": "That keeps sending a retry every 100 ms, the same pressure throughout."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-retry-jitter-delay",
+      "beat": "b-lesson",
+      "question": "Does jitter make clients wait longer?",
+      "match": [
+        "jitter longer",
+        "random wait",
+        "full jitter",
+        "wait less"
+      ],
+      "answer_md": "Not on average. With full jitter a client waits between 0 and the computed delay, so on average half of it. The gain is spread, not delay.",
+      "deeper_md": "Equal jitter keeps half of the delay fixed, so it never retries almost at once.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "A jittered wait",
+        "md": "Computed delay 400 ms. With full jitter a client picks a wait anywhere from 0 to 400 ms, for example 130 ms. Ten thousand clients pick different values.",
+        "verify": {
+          "id": "q-br-retry-jitter-range",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-retry-jitter"
+          ],
+          "prompt_md": "The computed delay is 400 ms. Which wait can full jitter give?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Any value from 0 to 400 ms",
+              "correct": true,
+              "why_md": "Right. Full jitter is uniform between 0 and the computed delay."
+            },
+            {
+              "id": "b",
+              "md": "Always exactly 400 ms",
+              "correct": false,
+              "why_md": "That is the plain backoff delay, with no randomness."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-retry-no-key",
+      "beat": "b-lesson",
+      "question": "What if the call is a POST with no idempotency key?",
+      "match": [
+        "post retry",
+        "no key",
+        "payment retry",
+        "duplicate charge"
+      ],
+      "answer_md": "Do not retry it blindly. A timeout does not tell the client whether the server applied the request, so a retry may repeat the effect.",
+      "deeper_md": "Send an idempotency key with the request. The server then recognises a repeat and returns the first result.",
+      "bridge": {
+        "kind": "rewind",
+        "title": "Why a timeout is unclear",
+        "md": "The client sends POST /payments and times out. The server may never have received it, or may have charged the card and the reply was lost. The client cannot tell which.",
+        "verify": {
+          "id": "q-br-retry-post",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-retry-safety"
+          ],
+          "prompt_md": "A POST /payments with no key times out. What is the safe action?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Do not retry until a key makes it safe",
+              "correct": true,
+              "why_md": "Right. Without a key a retry could apply the payment twice."
+            },
+            {
+              "id": "b",
+              "md": "Retry at once, as for any timeout",
+              "correct": false,
+              "why_md": "That would risk charging twice, because the first request may have succeeded."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-retry-budget",
+      "kind": "mechanism",
+      "title": "Limiting retries with a retry budget",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-retry-jitter-math",
+      "kind": "math",
+      "title": "Why full jitter lowers total calls",
+      "level": 3,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-retry-backoff-jitter",
   "version": 1,
@@ -62,5 +534,374 @@
       "entry": "performance-antipatterns/retry-storm"
     }
   ],
-  "status": "stub"
+  "mode": "code",
+  "exit_ticket": [
+    "sd-retry-backoff-jitter/exit-1",
+    "sd-retry-backoff-jitter/exit-2",
+    "sd-retry-backoff-jitter/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-retry-backoff-jitter"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Retries with exponential backoff and jitter",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Retries with exponential backoff and jitter",
+          "kcs": [
+            "kc-retry-backoff",
+            "kc-retry-jitter",
+            "kc-retry-safety"
+          ],
+          "est_minutes": 25,
+          "blocks": [
+            {
+              "id": "blk-sd-retry-backoff-jitter-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "10,000 clients call a payment service. It fails for two seconds, so every client gets an error at once. Each waits, then retries. Which change keeps those retries from hitting the recovered service all at once?"
+              }
+            },
+            {
+              "id": "blk-sd-retry-backoff-jitter-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-spread",
+                "form": "pick",
+                "prompt_md": "Which change spreads the retries out?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Double the wait after every failed try",
+                      "misconception": "mc-backoff-alone-spreads",
+                      "why_md": "That would mean the clients end up at different times. They all double together, so they still retry at the same instants."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Add a random amount to each wait",
+                      "correct": true,
+                      "why_md": "Right. Different random waits give each client its own retry time, so the calls arrive spread out."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Let every client try more times",
+                      "why_md": "That would mean more calls, not fewer at once. Extra attempts add load to a service that is already struggling."
+                    }
+                  ]
+                },
+                "explain_md": "Clients that fail together and wait the same time retry together. Doubling changes the time but not the sameness. A random wait gives each client its own time."
+              }
+            },
+            {
+              "id": "blk-sd-retry-backoff-jitter-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "A **retry with backoff** waits longer before each new attempt, for example doubling the wait up to a cap. **Jitter** picks a random wait, so clients that failed together do not retry together."
+              }
+            },
+            {
+              "id": "blk-sd-retry-backoff-jitter-each-retry-waits-longer-01",
+              "block": {
+                "type": "prose",
+                "title": "Each retry waits twice as long",
+                "md": "A service answers 503: it cannot take the request now. Retrying at once adds load, so the client waits, and doubles the wait after each failure up to a cap.\n\nWith a base of 100 ms, a factor of 2 and a cap of 1,000 ms, six attempts wait as the output shows."
+              }
+            },
+            {
+              "id": "blk-sd-retry-backoff-jitter-each-retry-waits-longer-02",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "def backoff_delays(base_ms, factor, cap_ms, attempts):\n    delays = []\n    delay = base_ms\n    for _ in range(attempts):\n        delays.append(min(delay, cap_ms))\n        delay *= factor\n    return delays\n\nprint(backoff_delays(100, 2, 1000, 6))\n# [100, 200, 400, 800, 1000, 1000]",
+                "caption_md": "The fifth wait would be 1,600 ms, so the cap holds it at 1,000 ms."
+              }
+            },
+            {
+              "id": "blk-sd-retry-backoff-jitter-random-waits-spread-clients-01",
+              "block": {
+                "type": "prose",
+                "title": "Random waits spread the clients out",
+                "md": "Doubling alone keeps clients in step: 10,000 clients that failed together all wait 1 s and retry together.\n\n**Jitter** fixes it. Each client waits a random time, for example anywhere between 0 and the computed delay. The 10,000 retries now arrive spread across the second."
+              }
+            },
+            {
+              "id": "blk-sd-retry-backoff-jitter-random-waits-spread-clients-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-retry-load",
+                "kind": "chart",
+                "title": "Retries per 100 ms after one second",
+                "alt": "Bar chart of retry calls in each 100 ms window. Without jitter, all 10,000 retries land in the window from 1.0 to 1.1 seconds. With jitter, about 1,000 land in each of the ten windows from 0 to 1 second.",
+                "spec": {
+                  "type": "bar",
+                  "x": {
+                    "label": "Time window",
+                    "categories": [
+                      "0.0-0.1",
+                      "0.1-0.2",
+                      "0.2-0.3",
+                      "0.3-0.4",
+                      "0.4-0.5",
+                      "0.5-0.6",
+                      "0.6-0.7",
+                      "0.7-0.8",
+                      "0.8-0.9",
+                      "0.9-1.0",
+                      "1.0-1.1"
+                    ]
+                  },
+                  "y": {
+                    "label": "Retries",
+                    "unit": "calls",
+                    "min": 0,
+                    "max": 10000
+                  },
+                  "series": [
+                    {
+                      "label": "No jitter",
+                      "values": [
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        10000
+                      ]
+                    },
+                    {
+                      "label": "Jitter",
+                      "values": [
+                        1000,
+                        1000,
+                        1000,
+                        1000,
+                        1000,
+                        1000,
+                        1000,
+                        1000,
+                        1000,
+                        1000,
+                        0
+                      ]
+                    }
+                  ]
+                },
+                "caption_md": "With jitter the peak is 1,000 calls per window, ten times lower."
+              }
+            },
+            {
+              "id": "blk-sd-retry-backoff-jitter-retry-only-what-can-succeed-01",
+              "block": {
+                "type": "prose",
+                "title": "Retry only what can succeed later",
+                "md": "Retry only a **transient** error, one that may pass on its own. A 400 or 404 fails every time.\n\nRetry only idempotent calls, or a POST with an idempotency key: a timeout does not say whether the server applied it. Cap the attempts: unlimited retries cause a **retry storm**, adding load that keeps the service down."
+              }
+            },
+            {
+              "id": "blk-sd-retry-backoff-jitter-retry-only-what-can-succeed-02",
+              "block": {
+                "type": "compare",
+                "title": "Should the client retry?",
+                "columns": [
+                  "Result",
+                  "Retry?",
+                  "Why"
+                ],
+                "rows": [
+                  [
+                    "Timeout",
+                    "Yes, if safe",
+                    "The server may recover soon"
+                  ],
+                  [
+                    "503",
+                    "Yes",
+                    "Overloaded now, may recover"
+                  ],
+                  [
+                    "429",
+                    "Yes, after waiting",
+                    "Rate limit, slots free up"
+                  ],
+                  [
+                    "400",
+                    "No",
+                    "The request itself is wrong"
+                  ],
+                  [
+                    "404",
+                    "No",
+                    "The resource is not there"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-retry-backoff-jitter-count-calls-retries-add-02",
+              "block": {
+                "type": "worked_example",
+                "title": "Three layers, three attempts each",
+                "problem_md": "A calls B, B calls C, C calls the database, which is down. Each of the three makes 3 attempts per call. How many calls reach the database?",
+                "steps": [
+                  {
+                    "md": "C tries the database 3 times: **3 calls** per call to C.",
+                    "why_md": "Every attempt fails, so C uses all of them."
+                  },
+                  {
+                    "md": "B tries C 3 times, each costing 3: 3 × 3 = **9 calls** per call to B."
+                  }
+                ],
+                "answer_md": "One call to B costs the database 9 calls.",
+                "step_title": "Count the calls retries add"
+              }
+            },
+            {
+              "id": "blk-sd-retry-backoff-jitter-count-calls-retries-add-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-fill-layers",
+                "form": "fill",
+                "prompt_md": "Finish it.",
+                "spec": {
+                  "text": "A makes 3 attempts at B, so one user request sends {{1}} calls to the database.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "27",
+                      "options": [
+                        "9",
+                        "27",
+                        "81"
+                      ]
+                    }
+                  ]
+                },
+                "explain_md": "3 attempts at B × 9 database calls each = 27. Retries multiply down the chain, so retry at one layer."
+              }
+            },
+            {
+              "id": "blk-sd-retry-backoff-jitter-sort-retry-or-not-01",
+              "block": {
+                "type": "prose",
+                "title": "Sort the calls into retry or not",
+                "md": "Should the client retry each failed call?"
+              }
+            },
+            {
+              "id": "blk-sd-retry-backoff-jitter-sort-retry-or-not-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-retry",
+                "form": "sort",
+                "prompt_md": "Sort each failed call.",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "retry",
+                      "label": "Retry"
+                    },
+                    {
+                      "id": "no",
+                      "label": "Do not retry"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "GET /profile times out",
+                      "bucket": "retry",
+                      "why_md": "A GET is idempotent and a timeout is transient, so retrying is safe."
+                    },
+                    {
+                      "id": "b",
+                      "md": "404 for a missing page",
+                      "bucket": "no",
+                      "why_md": "The page is still missing next time. Retrying only adds load."
+                    },
+                    {
+                      "id": "c",
+                      "md": "429 from a rate limiter",
+                      "bucket": "retry",
+                      "why_md": "The limit resets, so a later attempt can succeed, after a wait."
+                    },
+                    {
+                      "id": "d",
+                      "md": "400 for a bad field",
+                      "bucket": "no",
+                      "why_md": "The request is wrong and stays wrong until it is fixed."
+                    },
+                    {
+                      "id": "e",
+                      "md": "POST /payments times out, no key",
+                      "bucket": "no",
+                      "why_md": "The charge may have been applied. A blind retry could charge twice."
+                    },
+                    {
+                      "id": "f",
+                      "md": "POST /payments gets 503, key sent",
+                      "bucket": "retry",
+                      "why_md": "The idempotency key lets the server spot a repeat, so retrying is safe."
+                    }
+                  ]
+                },
+                "explain_md": "Retry transient errors on safe calls. A client error or an unkeyed POST should not be retried."
+              }
+            },
+            {
+              "id": "blk-sd-retry-backoff-jitter-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "10,000 clients fail together. What makes their retries land at different times?",
+                "points": [
+                  "Backoff doubles each wait up to a cap, giving the service time to recover.",
+                  "Jitter randomises each wait so clients that failed together retry at different times.",
+                  "Retry only transient errors on safe calls, and cap the attempts."
+                ],
+                "pitfall": "Backoff alone does not spread clients: they all double together. Retries at every layer multiply, so cap the attempts.",
+                "formula": "wait = random(0, min(cap, base × 2ⁿ)), n = failures so far"
+              }
+            },
+            {
+              "id": "blk-sd-retry-backoff-jitter-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Other ways to add jitter",
+                "md": "The jitter above is called full jitter: pick uniformly between 0 and the computed delay. Equal jitter keeps half of the delay fixed and randomises the other half, so a client never retries almost at once. Both break up the waves; full jitter spreads retries the widest. Some systems also add a random amount to the first attempt, not only to retries."
+              }
+            },
+            {
+              "id": "blk-sd-retry-backoff-jitter-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Let the server say when to retry",
+                "md": "A server that answers 429 or 503 may send a Retry-After header with a wait in seconds or a date. A client that sees it should wait at least that long instead of using its own schedule. Adding jitter on top still helps, because many clients may receive the same header value."
+              }
+            },
+            {
+              "id": "blk-sd-retry-backoff-jitter-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "What to say in an interview",
+                "md": "Name four things: which errors to retry, why the call must be idempotent or carry a key, backoff with a cap, and jitter. Then add a limit on attempts and say that only one layer should retry, so retries do not multiply."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

@@ -1,4 +1,437 @@
 {
+  "hook": {
+    "md": "A shop's product page calls a reviews service on every request, 100 requests per second. The reviews service is down, and each call waits its 2 second timeout before failing. Each request holds a thread for those 2 seconds. What should the page do?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-skip",
+      "form": "pick",
+      "prompt_md": "The reviews service has failed for a whole minute. What should the page do with the next request?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Call it again and wait the full 2 seconds",
+            "why_md": "That would mean the timeout is enough. Each call would still hold a thread for 2 seconds and almost surely fail.",
+            "misconception": "mc-cb-timeout-enough"
+          },
+          {
+            "id": "b",
+            "md": "Skip the call and answer without reviews",
+            "correct": true,
+            "why_md": "Skipping saves the thread and the page still works without reviews."
+          },
+          {
+            "id": "c",
+            "md": "Hold the request until reviews come back",
+            "why_md": "That would mean waiting on a dead service, which holds the thread for as long as the outage lasts."
+          }
+        ]
+      },
+      "explain_md": "Waiting costs 100 requests per second × 2 seconds = 200 threads held, for answers that nearly all fail. Skipping the call frees those threads."
+    }
+  },
+  "answer": "A **circuit breaker** guards a call and counts failures; once too many happen, it opens and later calls fail at once, without reaching the dependency. The caller then returns a **fallback**, a stand-in answer such as saved data.",
+  "flow": [
+    {
+      "id": "s-failing-fast-frees-threads",
+      "kind": "example",
+      "title": "Failing fast frees the threads",
+      "md": "Same page, same dead service. Without a breaker, each call holds a thread for 2 seconds: 100 per second × 2 s = 200 threads busy, and the page itself can start to fail. With the breaker open, each call fails at once and holds a thread for almost no time. The dead service also stops receiving the calls, which gives it room to recover.",
+      "block": {
+        "type": "compare",
+        "title": "Dead reviews service, 100 calls per second",
+        "columns": [
+          "",
+          "No breaker",
+          "Breaker open"
+        ],
+        "rows": [
+          [
+            "Time per call",
+            "2 s, then fails",
+            "Fails at once"
+          ],
+          [
+            "Threads busy",
+            "About 200",
+            "Close to 0"
+          ],
+          [
+            "Calls reaching service",
+            "100 per second",
+            "None"
+          ],
+          [
+            "Page answer",
+            "Slow or failing",
+            "Fast, with a fallback"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-three-states",
+      "kind": "explain",
+      "title": "A breaker moves between three states",
+      "md": "The breaker is always in one state.\n\n1. Closed: calls pass through and failures are counted. Past a threshold, it opens.\n2. Open: calls fail at once. After a cool-down, it goes half-open.\n3. Half-open: the **half-open state** lets a few trial calls through. If they succeed, it closes. If one fails, it opens again.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-breaker-states",
+        "kind": "flow",
+        "title": "The three breaker states",
+        "alt": "Closed goes to open when there are too many failures. Open goes to half-open when the cool-down ends. Half-open goes back to closed if the trial calls succeed, or back to open if a trial call fails.",
+        "spec": {
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "c",
+              "label": "Closed",
+              "sub": "calls pass"
+            },
+            {
+              "id": "o",
+              "label": "Open",
+              "sub": "calls fail at once"
+            },
+            {
+              "id": "h",
+              "label": "Half-open",
+              "sub": "few trial calls"
+            }
+          ],
+          "edges": [
+            {
+              "from": "c",
+              "to": "o",
+              "label": "too many failures",
+              "step": 1
+            },
+            {
+              "from": "o",
+              "to": "h",
+              "label": "cool-down ends",
+              "step": 2
+            },
+            {
+              "from": "h",
+              "to": "c",
+              "label": "trial calls succeed",
+              "step": 3
+            },
+            {
+              "from": "h",
+              "to": "o",
+              "label": "a trial fails",
+              "step": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-sort-the-calls",
+      "kind": "try",
+      "title": "Sort the calls by what happens",
+      "md": "A breaker opens after 3 failures in a row, at 2 s. Its cool-down is 30 s. The first trial call succeeds. Calls then arrive at these times.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-calls",
+        "form": "sort",
+        "prompt_md": "Where does each call go?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "reach",
+              "label": "Reaches the service"
+            },
+            {
+              "id": "fast",
+              "label": "Fails at once"
+            }
+          ],
+          "items": [
+            {
+              "id": "t5",
+              "md": "Call at 5 s",
+              "bucket": "fast",
+              "why_md": "The breaker opened at 2 s, so it is still open and the call fails at once."
+            },
+            {
+              "id": "t25",
+              "md": "Call at 25 s",
+              "bucket": "fast",
+              "why_md": "The cool-down lasts until 32 s, so the breaker is still open."
+            },
+            {
+              "id": "t33",
+              "md": "Call at 33 s",
+              "bucket": "reach",
+              "why_md": "The cool-down ended at 32 s, so this is a trial call that reaches the service."
+            },
+            {
+              "id": "t40",
+              "md": "Call at 40 s",
+              "bucket": "reach",
+              "why_md": "The trial succeeded, so the breaker closed and calls pass again."
+            }
+          ]
+        },
+        "explain_md": "The breaker opened at 2 s and went half-open at 2 + 30 = 32 s. The trial at 33 s succeeded, so it closed. Only calls while it was open fail at once."
+      }
+    },
+    {
+      "id": "s-return-a-fallback",
+      "kind": "explain",
+      "title": "While open, return a fallback",
+      "md": "Failing fast does not mean showing an error. For the reviews, the page can return reviews saved an hour ago, an empty list, or the page without a reviews section. Where nothing safe can stand in, such as charging a card, a clear error is the right answer."
+    },
+    {
+      "id": "s-choose-the-fallback",
+      "kind": "try",
+      "title": "Choose the fallback",
+      "md": "The reviews breaker is open on a product page. The page still has the price, photos and an add-to-basket button.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-pick-fallback",
+        "form": "pick",
+        "prompt_md": "Which response fits best?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Show an error page for the whole product",
+              "why_md": "That would mean an open breaker can only return an error. The rest of the page works, so most of it should still show.",
+              "misconception": "mc-cb-error-only"
+            },
+            {
+              "id": "b",
+              "md": "Show the product with a note that reviews are unavailable",
+              "correct": true,
+              "why_md": "The key parts of the page work, and the fast answer keeps threads free."
+            },
+            {
+              "id": "c",
+              "md": "Show an empty page until the reviews service answers",
+              "why_md": "That waits on the dead service, and the breaker was opened to avoid exactly that."
+            }
+          ]
+        },
+        "explain_md": "Reviews are optional, so the page can answer fast without them. Saved reviews would also fit. An error is for calls with no safe substitute."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A service is down for five minutes. What should the caller do after the first few failures, and why?",
+    "points": [
+      "Closed passes calls, open fails them at once, and half-open lets a few trial calls decide.",
+      "Failing fast frees threads and gives the dependency room to recover.",
+      "While open, return a fallback such as saved data where the product allows it."
+    ],
+    "pitfall": "A breaker is not a longer timeout. A timeout limits one call; a breaker stops making calls after many fail."
+  },
+  "deeper": [
+    {
+      "title": "How a breaker decides to open",
+      "md": "The simplest rule counts failures in a row, as in this lesson. Many libraries instead watch a share of recent calls, such as 50% failures over the last 20 calls, and wait for a minimum number of calls before judging. A call that times out counts as a failure, so the breaker builds on the timeouts you already set."
+    },
+    {
+      "title": "Retries, breakers and where they sit",
+      "md": "A retry usually sits outside the breaker, so each attempt passes through it. When the breaker is open, the retry fails at once and adds no load, which helps avoid a retry storm. A breaker per host shuts out one bad instance only. A breaker per service shuts out every instance when it opens."
+    }
+  ],
+  "visual_fit": {
+    "kind": "flow",
+    "why": "The three states and what moves a breaker between them are a path with labelled moves, which a flow diagram shows."
+  },
+  "glossary": [
+    {
+      "term": "circuit breaker",
+      "md": "A guard around a remote call that counts failures and, past a threshold, makes later calls fail at once."
+    },
+    {
+      "term": "half-open state",
+      "md": "The breaker state after a cool-down, where a few trial calls decide whether to close or reopen."
+    },
+    {
+      "term": "fallback",
+      "md": "A stand-in answer, such as saved data or a default, returned when the real call cannot run."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-cb-timeout-enough",
+      "statement": "A timeout alone protects the caller, so a breaker adds nothing.",
+      "tags": [
+        "kc-cb-purpose"
+      ]
+    },
+    {
+      "id": "mc-cb-error-only",
+      "statement": "While a breaker is open, the caller can only return an error.",
+      "tags": [
+        "kc-cb-fallback"
+      ]
+    },
+    {
+      "id": "mc-cb-open-stays",
+      "statement": "Once a breaker opens, it stays open until someone resets it.",
+      "tags": [
+        "kc-cb-states"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-cb-vs-timeout",
+      "beat": "b-lesson",
+      "question": "Why do I need a breaker if I already have a timeout?",
+      "match": [
+        "already have a timeout",
+        "timeout enough",
+        "breaker vs timeout",
+        "why a breaker"
+      ],
+      "answer_md": "A timeout stops one call from waiting forever, but every call still waits the full timeout. At 50 calls per second and a 2 second timeout, about 100 threads stay stuck. An open breaker stops making the calls, so those threads stay free.",
+      "deeper_md": "The two work together: the timeout decides when a call counts as failed, and the breaker decides when to stop trying.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Timeout alone and with a breaker",
+        "md": "Timeout only: each call waits 2 s, then fails. Timeout plus open breaker: each call fails at once, because the call is never made.",
+        "verify": {
+          "id": "q-br-cb-vs-timeout",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-cb-purpose"
+          ],
+          "prompt_md": "A dead service gets 50 calls per second. Each call has a 2 second timeout and there is no breaker. About how many threads are stuck?",
+          "options": [
+            {
+              "id": "a",
+              "md": "About 100",
+              "correct": true,
+              "why_md": "Right. 50 per second × 2 seconds = 100 threads held."
+            },
+            {
+              "id": "b",
+              "md": "About 2",
+              "correct": false,
+              "why_md": "That is the timeout in seconds, not the number of threads held."
+            },
+            {
+              "id": "c",
+              "md": "About 52",
+              "correct": false,
+              "why_md": "That adds the two numbers. Threads held is the rate times the wait."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-cb-recover",
+      "beat": "b-lesson",
+      "question": "How does the breaker know the service is back?",
+      "match": [
+        "know the service is back",
+        "how does it close",
+        "half-open",
+        "trial call"
+      ],
+      "answer_md": "It does not know. After the cool-down it lets a few trial calls through. If they succeed, it closes. If one fails, it opens again for another cool-down.",
+      "deeper_md": "The cool-down gives the dependency time to recover before it is tested.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "One cool-down",
+        "md": "Open at 2 s, cool-down 30 s. At 32 s it goes half-open. A trial call at 33 s succeeds, so it closes. Had it failed, the breaker would open again.",
+        "verify": {
+          "id": "q-br-cb-recover",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-cb-states"
+          ],
+          "prompt_md": "A breaker's cool-down has just ended. What happens next?",
+          "options": [
+            {
+              "id": "a",
+              "md": "It stays open until someone resets it",
+              "correct": false,
+              "why_md": "That is a common belief, but the breaker moves on by itself after the cool-down."
+            },
+            {
+              "id": "b",
+              "md": "A few trial calls pass through and their result decides",
+              "correct": true,
+              "why_md": "Right. This is the half-open state."
+            },
+            {
+              "id": "c",
+              "md": "It closes at once without testing",
+              "correct": false,
+              "why_md": "Closing without a test could send full traffic to a service that is still down."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-cb-no-fallback",
+      "beat": "b-lesson",
+      "question": "What if there is no sensible fallback?",
+      "match": [
+        "no fallback",
+        "nothing to return",
+        "what if no fallback"
+      ],
+      "answer_md": "Return a clear error, and return it fast. The caller still frees its threads and the dependency still gets room to recover. A fallback is a bonus where the product allows it.",
+      "deeper_md": "Charging a card is an example: a made-up answer would be wrong, so an error is right.",
+      "bridge": {
+        "kind": "zoom-in",
+        "title": "Error versus fallback",
+        "md": "Reviews down: show the page without them. Payment down: show a clear error. Both return fast, and neither holds a thread.",
+        "verify": {
+          "id": "q-br-cb-no-fallback",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-cb-fallback"
+          ],
+          "prompt_md": "A payment breaker is open. Which response fits?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Pretend the payment worked",
+              "correct": false,
+              "why_md": "That would give the customer a false result."
+            },
+            {
+              "id": "b",
+              "md": "Return a clear error at once",
+              "correct": true,
+              "why_md": "Right. No safe stand-in exists, and failing fast still saves threads."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-cb-failure-rate",
+      "kind": "mechanism",
+      "title": "Failure rate over a window",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-cb-per-host",
+      "kind": "edge",
+      "title": "One breaker per host or per service",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-circuit-breaker",
   "version": 1,
@@ -66,5 +499,320 @@
       "entry": "high-availability/circuit-breaker"
     }
   ],
-  "status": "stub"
+  "mode": "code",
+  "exit_ticket": [
+    "sd-circuit-breaker/exit-1",
+    "sd-circuit-breaker/exit-2",
+    "sd-circuit-breaker/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-circuit-breaker"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Circuit breakers: failing fast",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Circuit breakers: failing fast",
+          "kcs": [
+            "kc-cb-states",
+            "kc-cb-purpose",
+            "kc-cb-fallback"
+          ],
+          "est_minutes": 25,
+          "blocks": [
+            {
+              "id": "blk-sd-circuit-breaker-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A shop's product page calls a reviews service on every request, 100 requests per second. The reviews service is down, and each call waits its 2 second timeout before failing. Each request holds a thread for those 2 seconds. What should the page do?"
+              }
+            },
+            {
+              "id": "blk-sd-circuit-breaker-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-skip",
+                "form": "pick",
+                "prompt_md": "The reviews service has failed for a whole minute. What should the page do with the next request?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Call it again and wait the full 2 seconds",
+                      "why_md": "That would mean the timeout is enough. Each call would still hold a thread for 2 seconds and almost surely fail.",
+                      "misconception": "mc-cb-timeout-enough"
+                    },
+                    {
+                      "id": "b",
+                      "md": "Skip the call and answer without reviews",
+                      "correct": true,
+                      "why_md": "Skipping saves the thread and the page still works without reviews."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Hold the request until reviews come back",
+                      "why_md": "That would mean waiting on a dead service, which holds the thread for as long as the outage lasts."
+                    }
+                  ]
+                },
+                "explain_md": "Waiting costs 100 requests per second × 2 seconds = 200 threads held, for answers that nearly all fail. Skipping the call frees those threads."
+              }
+            },
+            {
+              "id": "blk-sd-circuit-breaker-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "A **circuit breaker** guards a call and counts failures; once too many happen, it opens and later calls fail at once, without reaching the dependency. The caller then returns a **fallback**, a stand-in answer such as saved data."
+              }
+            },
+            {
+              "id": "blk-sd-circuit-breaker-failing-fast-frees-threads-01",
+              "block": {
+                "type": "prose",
+                "title": "Failing fast frees the threads",
+                "md": "Same page, same dead service. Without a breaker, each call holds a thread for 2 seconds: 100 per second × 2 s = 200 threads busy, and the page itself can start to fail. With the breaker open, each call fails at once and holds a thread for almost no time. The dead service also stops receiving the calls, which gives it room to recover."
+              }
+            },
+            {
+              "id": "blk-sd-circuit-breaker-failing-fast-frees-threads-02",
+              "block": {
+                "type": "compare",
+                "title": "Dead reviews service, 100 calls per second",
+                "columns": [
+                  "",
+                  "No breaker",
+                  "Breaker open"
+                ],
+                "rows": [
+                  [
+                    "Time per call",
+                    "2 s, then fails",
+                    "Fails at once"
+                  ],
+                  [
+                    "Threads busy",
+                    "About 200",
+                    "Close to 0"
+                  ],
+                  [
+                    "Calls reaching service",
+                    "100 per second",
+                    "None"
+                  ],
+                  [
+                    "Page answer",
+                    "Slow or failing",
+                    "Fast, with a fallback"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-circuit-breaker-three-states-01",
+              "block": {
+                "type": "prose",
+                "title": "A breaker moves between three states",
+                "md": "The breaker is always in one state.\n\n1. Closed: calls pass through and failures are counted. Past a threshold, it opens.\n2. Open: calls fail at once. After a cool-down, it goes half-open.\n3. Half-open: the **half-open state** lets a few trial calls through. If they succeed, it closes. If one fails, it opens again."
+              }
+            },
+            {
+              "id": "blk-sd-circuit-breaker-three-states-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-breaker-states",
+                "kind": "flow",
+                "title": "The three breaker states",
+                "alt": "Closed goes to open when there are too many failures. Open goes to half-open when the cool-down ends. Half-open goes back to closed if the trial calls succeed, or back to open if a trial call fails.",
+                "spec": {
+                  "direction": "LR",
+                  "nodes": [
+                    {
+                      "id": "c",
+                      "label": "Closed",
+                      "sub": "calls pass"
+                    },
+                    {
+                      "id": "o",
+                      "label": "Open",
+                      "sub": "calls fail at once"
+                    },
+                    {
+                      "id": "h",
+                      "label": "Half-open",
+                      "sub": "few trial calls"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "c",
+                      "to": "o",
+                      "label": "too many failures",
+                      "step": 1
+                    },
+                    {
+                      "from": "o",
+                      "to": "h",
+                      "label": "cool-down ends",
+                      "step": 2
+                    },
+                    {
+                      "from": "h",
+                      "to": "c",
+                      "label": "trial calls succeed",
+                      "step": 3
+                    },
+                    {
+                      "from": "h",
+                      "to": "o",
+                      "label": "a trial fails",
+                      "step": 3
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-circuit-breaker-sort-the-calls-01",
+              "block": {
+                "type": "prose",
+                "title": "Sort the calls by what happens",
+                "md": "A breaker opens after 3 failures in a row, at 2 s. Its cool-down is 30 s. The first trial call succeeds. Calls then arrive at these times."
+              }
+            },
+            {
+              "id": "blk-sd-circuit-breaker-sort-the-calls-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-calls",
+                "form": "sort",
+                "prompt_md": "Where does each call go?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "reach",
+                      "label": "Reaches the service"
+                    },
+                    {
+                      "id": "fast",
+                      "label": "Fails at once"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "t5",
+                      "md": "Call at 5 s",
+                      "bucket": "fast",
+                      "why_md": "The breaker opened at 2 s, so it is still open and the call fails at once."
+                    },
+                    {
+                      "id": "t25",
+                      "md": "Call at 25 s",
+                      "bucket": "fast",
+                      "why_md": "The cool-down lasts until 32 s, so the breaker is still open."
+                    },
+                    {
+                      "id": "t33",
+                      "md": "Call at 33 s",
+                      "bucket": "reach",
+                      "why_md": "The cool-down ended at 32 s, so this is a trial call that reaches the service."
+                    },
+                    {
+                      "id": "t40",
+                      "md": "Call at 40 s",
+                      "bucket": "reach",
+                      "why_md": "The trial succeeded, so the breaker closed and calls pass again."
+                    }
+                  ]
+                },
+                "explain_md": "The breaker opened at 2 s and went half-open at 2 + 30 = 32 s. The trial at 33 s succeeded, so it closed. Only calls while it was open fail at once."
+              }
+            },
+            {
+              "id": "blk-sd-circuit-breaker-return-a-fallback-01",
+              "block": {
+                "type": "prose",
+                "title": "While open, return a fallback",
+                "md": "Failing fast does not mean showing an error. For the reviews, the page can return reviews saved an hour ago, an empty list, or the page without a reviews section. Where nothing safe can stand in, such as charging a card, a clear error is the right answer."
+              }
+            },
+            {
+              "id": "blk-sd-circuit-breaker-choose-the-fallback-01",
+              "block": {
+                "type": "prose",
+                "title": "Choose the fallback",
+                "md": "The reviews breaker is open on a product page. The page still has the price, photos and an add-to-basket button."
+              }
+            },
+            {
+              "id": "blk-sd-circuit-breaker-choose-the-fallback-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-pick-fallback",
+                "form": "pick",
+                "prompt_md": "Which response fits best?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Show an error page for the whole product",
+                      "why_md": "That would mean an open breaker can only return an error. The rest of the page works, so most of it should still show.",
+                      "misconception": "mc-cb-error-only"
+                    },
+                    {
+                      "id": "b",
+                      "md": "Show the product with a note that reviews are unavailable",
+                      "correct": true,
+                      "why_md": "The key parts of the page work, and the fast answer keeps threads free."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Show an empty page until the reviews service answers",
+                      "why_md": "That waits on the dead service, and the breaker was opened to avoid exactly that."
+                    }
+                  ]
+                },
+                "explain_md": "Reviews are optional, so the page can answer fast without them. Saved reviews would also fit. An error is for calls with no safe substitute."
+              }
+            },
+            {
+              "id": "blk-sd-circuit-breaker-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A service is down for five minutes. What should the caller do after the first few failures, and why?",
+                "points": [
+                  "Closed passes calls, open fails them at once, and half-open lets a few trial calls decide.",
+                  "Failing fast frees threads and gives the dependency room to recover.",
+                  "While open, return a fallback such as saved data where the product allows it."
+                ],
+                "pitfall": "A breaker is not a longer timeout. A timeout limits one call; a breaker stops making calls after many fail."
+              }
+            },
+            {
+              "id": "blk-sd-circuit-breaker-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "How a breaker decides to open",
+                "md": "The simplest rule counts failures in a row, as in this lesson. Many libraries instead watch a share of recent calls, such as 50% failures over the last 20 calls, and wait for a minimum number of calls before judging. A call that times out counts as a failure, so the breaker builds on the timeouts you already set."
+              }
+            },
+            {
+              "id": "blk-sd-circuit-breaker-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Retries, breakers and where they sit",
+                "md": "A retry usually sits outside the breaker, so each attempt passes through it. When the breaker is open, the retry fails at once and adds no load, which helps avoid a retry storm. A breaker per host shuts out one bad instance only. A breaker per service shuts out every instance when it opens."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

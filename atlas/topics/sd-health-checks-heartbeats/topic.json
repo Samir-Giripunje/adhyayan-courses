@@ -1,4 +1,379 @@
 {
+  "hook": {
+    "md": "A load balancer shares requests across three servers. Server 2 crashes, but the balancer keeps sending it one request in three, and those requests fail. How can the balancer find out within seconds that Server 2 is dead?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-detect",
+      "form": "pick",
+      "prompt_md": "How should the balancer find out?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Wait until users report errors",
+            "why_md": "Users would report only after many requests had already failed, which is the problem to avoid."
+          },
+          {
+            "id": "b",
+            "md": "Ask each server every few seconds if it works",
+            "why_md": "A regular small request gets an answer from a healthy server and none from a dead one.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "Restart every server once an hour",
+            "why_md": "That would not find a crash for up to an hour, and restarts would cut healthy servers off."
+          }
+        ]
+      },
+      "explain_md": "The balancer sends each server a small request on a timer. A server that stops answering is dead or in trouble, and the balancer can stop using it."
+    }
+  },
+  "answer": "A **health check** is a request a load balancer sends each backend on a timer to test it, and a **heartbeat** is a signal a node sends on a timer to show it is up. Both power **failure detection**.",
+  "flow": [
+    {
+      "id": "s-three-failed-checks",
+      "kind": "example",
+      "title": "Three failed checks remove a server",
+      "md": "A load balancer checks Server 2 every 5 seconds. It removes a server from its backend pool after 3 failed checks in a row. Server 2 crashes just after a passing check.\n\n1. 0 s: the check passes, then the server crashes.\n2. 5 s and 10 s: both checks fail, so that is two failures.\n3. 15 s: the third check fails and the balancer removes the server.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-three-failed-checks",
+        "kind": "sequence",
+        "title": "Server 2 crashes after a check",
+        "alt": "The load balancer checks Server 2 at 0 seconds and gets OK. The server then crashes. Checks at 5, 10 and 15 seconds get no reply. After the third failure the balancer removes the server from the pool.",
+        "spec": {
+          "participants": [
+            {
+              "id": "lb",
+              "label": "Load balancer",
+              "sub": "checks every 5 s"
+            },
+            {
+              "id": "s",
+              "label": "Server 2"
+            }
+          ],
+          "messages": [
+            {
+              "from": "lb",
+              "to": "s",
+              "label": "check at 0 s",
+              "step": 1
+            },
+            {
+              "from": "s",
+              "to": "lb",
+              "label": "OK",
+              "step": 1,
+              "kind": "reply"
+            },
+            {
+              "from": "s",
+              "kind": "note",
+              "label": "Server 2 crashes",
+              "step": 1
+            },
+            {
+              "from": "lb",
+              "to": "s",
+              "label": "check at 5 s",
+              "step": 2
+            },
+            {
+              "from": "lb",
+              "kind": "note",
+              "label": "No reply: failure 1",
+              "step": 2
+            },
+            {
+              "from": "lb",
+              "to": "s",
+              "label": "check at 10 s",
+              "step": 2
+            },
+            {
+              "from": "lb",
+              "kind": "note",
+              "label": "No reply: failure 2",
+              "step": 2
+            },
+            {
+              "from": "lb",
+              "to": "s",
+              "label": "check at 15 s",
+              "step": 3
+            },
+            {
+              "from": "lb",
+              "kind": "note",
+              "label": "Failure 3: removed from pool",
+              "step": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-wait-for-n-failures",
+      "kind": "explain",
+      "title": "Wait for several failures, then several passes",
+      "md": "One failed check can be a short slow moment, so the balancer waits for N failures in a row before it removes a server. Here N is 3.\n\nA server that comes back is added again only after it passes again, often several checks in a row. That keeps a flapping server out of the pool.\n\nThe longest wait before removal is N × the interval: 3 × 5 s = 15 s."
+    },
+    {
+      "id": "s-longest-wait",
+      "kind": "try",
+      "title": "Find the longest wait",
+      "md": "Checks run every 10 seconds, and 2 failures in a row remove a server. A server crashes just after a passing check.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-longest-wait",
+        "form": "number",
+        "prompt_md": "What is the longest time it could still receive traffic, in seconds?",
+        "spec": {
+          "min": 0,
+          "max": 60,
+          "step": 5,
+          "unit": "s",
+          "start": 40,
+          "answer": 20
+        },
+        "explain_md": "The failed checks come at 10 s and 20 s, and the second one removes the server. That is 2 × 10 s = 20 s."
+      }
+    },
+    {
+      "id": "s-short-timeouts-false-alarms",
+      "kind": "explain",
+      "title": "A short timeout finds failures fast but misfires",
+      "md": "With heartbeats, each node tells the monitor it is alive every 2 seconds. If none arrives within the **timeout**, the monitor declares the node dead.\n\nA short timeout finds a real crash sooner. But a slow network, or a pause while a program cleans up memory (a garbage collection pause), can delay heartbeats. A healthy node is then declared dead: a false alarm.",
+      "block": {
+        "type": "compare",
+        "title": "Short or long heartbeat timeout",
+        "columns": [
+          "Timeout",
+          "Real crash found",
+          "False alarms"
+        ],
+        "rows": [
+          [
+            "Short, 3 s",
+            "Within about 3 s",
+            "More often"
+          ],
+          [
+            "Long, 30 s",
+            "Within about 30 s",
+            "Less often"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-sort-events",
+      "kind": "try",
+      "title": "Sort the events by outcome",
+      "md": "Heartbeats come every 2 seconds, and the timeout is 5 seconds.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-events",
+        "form": "sort",
+        "prompt_md": "Was the monitor's call right or a false alarm?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "right",
+              "label": "Right call"
+            },
+            {
+              "id": "false",
+              "label": "False alarm"
+            }
+          ],
+          "items": [
+            {
+              "id": "a",
+              "md": "A server loses power and stays off.",
+              "bucket": "right",
+              "why_md": "Heartbeats stop for good, so declaring it dead is correct."
+            },
+            {
+              "id": "b",
+              "md": "A server pauses for 8 s, then carries on.",
+              "bucket": "false",
+              "why_md": "Eight seconds is over the 5 s timeout, yet the server was alive."
+            },
+            {
+              "id": "c",
+              "md": "A server pauses for 1 s, then carries on.",
+              "bucket": "right",
+              "why_md": "The next heartbeat arrives within 5 s, so the monitor correctly leaves it alone."
+            },
+            {
+              "id": "d",
+              "md": "The network drops all packets for 6 s.",
+              "bucket": "false",
+              "why_md": "No heartbeat arrives for 6 s, so the monitor declares a live node dead."
+            }
+          ]
+        },
+        "explain_md": "Only gaps longer than 5 s trigger a declaration. A long gap caused by a pause or the network is a false alarm."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "Why does a balancer wait for several failed checks, and what does a short heartbeat timeout cost?",
+    "points": [
+      "A balancer removes a backend after N failed checks in a row, and adds it back after it passes again.",
+      "The longest wait before removal is N × the check interval.",
+      "A short heartbeat timeout finds crashes faster but declares slow, healthy nodes dead more often."
+    ],
+    "pitfall": "Declared dead does not mean crashed. From the outside, a slow network or a long pause looks like a crash.",
+    "formula": "longest wait = failures needed × check interval"
+  },
+  "deeper": [
+    {
+      "title": "Shallow and deep health checks",
+      "md": "A shallow check asks only whether the server process answers. A deep check also calls a dependency such as the database. If a deep check fails whenever the database blips, every backend fails the check together, and the balancer may remove all of them at once. That can turn a short database blip into a full outage. A common choice is a shallow check for the pool and a separate deep check for alerts."
+    },
+    {
+      "title": "Heartbeats at scale",
+      "md": "Say 10,000 servers each send a heartbeat every 5 seconds. The monitor receives 10,000 ÷ 5 = 2,000 heartbeats per second. A longer interval lowers that load but makes detection slower. Choose the interval and the timeout together: a timeout of several intervals lets one lost heartbeat pass without a false alarm."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "The order of checks and failures over time shows when the balancer removes a server."
+  },
+  "glossary": [
+    {
+      "term": "health check",
+      "md": "A small request a load balancer sends each backend on a timer to see whether it works."
+    },
+    {
+      "term": "heartbeat",
+      "md": "A signal a node sends on a timer to show it is alive. A monitor that stops receiving it can declare the node dead."
+    },
+    {
+      "term": "failure detection",
+      "md": "Finding out that a node has failed, using missed health checks or missed heartbeats."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-one-failure-evicts",
+      "statement": "A load balancer removes a backend after its first failed health check.",
+      "tags": [
+        "kc-health-check-lb"
+      ]
+    },
+    {
+      "id": "mc-short-timeout-always-better",
+      "statement": "A shorter heartbeat timeout is always better because it finds failures sooner.",
+      "tags": [
+        "kc-heartbeat-timeout"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-why-not-one-failure",
+      "beat": "b-lesson",
+      "question": "Why not remove a server after one failed check?",
+      "match": [
+        "one failed check",
+        "first failure",
+        "why wait",
+        "single failure"
+      ],
+      "answer_md": "One failed check can be a brief slowdown on a healthy server. Removing it would shrink the pool for no reason. Waiting for N failures in a row gives time to tell a blip from a real failure.",
+      "deeper_md": "The cost of waiting is more failed requests: N × the interval in the worst case.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "One failure or three",
+        "md": "With checks every 5 s, removing after one failure acts within 5 s but reacts to any blip. Removing after three takes up to 15 s but ignores a single blip.",
+        "verify": {
+          "id": "q-br-one-vs-three",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-health-check-lb"
+          ],
+          "prompt_md": "A healthy server misses one check because of a short slowdown. The rule is 3 failures in a row. What happens?",
+          "options": [
+            {
+              "id": "a",
+              "md": "It stays in the pool",
+              "correct": true,
+              "why_md": "Right. One failure is not 3 in a row, and the next pass resets the count."
+            },
+            {
+              "id": "b",
+              "md": "It is removed at once",
+              "correct": false,
+              "why_md": "That is the rule for 1 failure, not 3 in a row."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-check-vs-heartbeat",
+      "beat": "b-lesson",
+      "question": "What is the difference between a health check and a heartbeat?",
+      "match": [
+        "difference",
+        "health check vs heartbeat",
+        "who sends",
+        "which one"
+      ],
+      "answer_md": "The direction. In a health check, the monitor asks the backend. In a heartbeat, the node tells the monitor it is alive. Either way, silence is what signals a possible failure.",
+      "deeper_md": "A load balancer usually asks. A cluster of nodes reporting to a registry usually uses heartbeats.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Who starts the message",
+        "md": "Health check: the load balancer sends a request, and the server answers. Heartbeat: the server sends a signal on its own, and the monitor listens.",
+        "verify": {
+          "id": "q-br-check-heartbeat",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-heartbeat-timeout"
+          ],
+          "prompt_md": "Which one starts with the node sending a signal on a timer?",
+          "options": [
+            {
+              "id": "a",
+              "md": "A heartbeat",
+              "correct": true,
+              "why_md": "Right. The node reports in without being asked."
+            },
+            {
+              "id": "b",
+              "md": "A health check",
+              "correct": false,
+              "why_md": "In a health check, the load balancer sends the request."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-heartbeat-gossip",
+      "kind": "mechanism",
+      "title": "How large clusters share heartbeats",
+      "level": 3,
+      "status": "stub"
+    },
+    {
+      "id": "dt-health-endpoint-design",
+      "kind": "implementation",
+      "title": "What a health endpoint should check",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-health-checks-heartbeats",
   "version": 1,
@@ -52,5 +427,320 @@
       "entry": "distributed-system-and-microservices/heartbeats"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-health-checks-heartbeats/exit-1",
+    "sd-health-checks-heartbeats/exit-2",
+    "sd-health-checks-heartbeats/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-health-checks-heartbeats"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Health checks and heartbeats",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Health checks and heartbeats",
+          "kcs": [
+            "kc-health-check-lb",
+            "kc-heartbeat-timeout"
+          ],
+          "est_minutes": 17,
+          "blocks": [
+            {
+              "id": "blk-sd-health-checks-heartbeats-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A load balancer shares requests across three servers. Server 2 crashes, but the balancer keeps sending it one request in three, and those requests fail. How can the balancer find out within seconds that Server 2 is dead?"
+              }
+            },
+            {
+              "id": "blk-sd-health-checks-heartbeats-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-detect",
+                "form": "pick",
+                "prompt_md": "How should the balancer find out?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Wait until users report errors",
+                      "why_md": "Users would report only after many requests had already failed, which is the problem to avoid."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Ask each server every few seconds if it works",
+                      "why_md": "A regular small request gets an answer from a healthy server and none from a dead one.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Restart every server once an hour",
+                      "why_md": "That would not find a crash for up to an hour, and restarts would cut healthy servers off."
+                    }
+                  ]
+                },
+                "explain_md": "The balancer sends each server a small request on a timer. A server that stops answering is dead or in trouble, and the balancer can stop using it."
+              }
+            },
+            {
+              "id": "blk-sd-health-checks-heartbeats-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "A **health check** is a request a load balancer sends each backend on a timer to test it, and a **heartbeat** is a signal a node sends on a timer to show it is up. Both power **failure detection**."
+              }
+            },
+            {
+              "id": "blk-sd-health-checks-heartbeats-three-failed-checks-01",
+              "block": {
+                "type": "prose",
+                "title": "Three failed checks remove a server",
+                "md": "A load balancer checks Server 2 every 5 seconds. It removes a server from its backend pool after 3 failed checks in a row. Server 2 crashes just after a passing check.\n\n1. 0 s: the check passes, then the server crashes.\n2. 5 s and 10 s: both checks fail, so that is two failures.\n3. 15 s: the third check fails and the balancer removes the server."
+              }
+            },
+            {
+              "id": "blk-sd-health-checks-heartbeats-three-failed-checks-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-three-failed-checks",
+                "kind": "sequence",
+                "title": "Server 2 crashes after a check",
+                "alt": "The load balancer checks Server 2 at 0 seconds and gets OK. The server then crashes. Checks at 5, 10 and 15 seconds get no reply. After the third failure the balancer removes the server from the pool.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "lb",
+                      "label": "Load balancer",
+                      "sub": "checks every 5 s"
+                    },
+                    {
+                      "id": "s",
+                      "label": "Server 2"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "lb",
+                      "to": "s",
+                      "label": "check at 0 s",
+                      "step": 1
+                    },
+                    {
+                      "from": "s",
+                      "to": "lb",
+                      "label": "OK",
+                      "step": 1,
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "s",
+                      "kind": "note",
+                      "label": "Server 2 crashes",
+                      "step": 1
+                    },
+                    {
+                      "from": "lb",
+                      "to": "s",
+                      "label": "check at 5 s",
+                      "step": 2
+                    },
+                    {
+                      "from": "lb",
+                      "kind": "note",
+                      "label": "No reply: failure 1",
+                      "step": 2
+                    },
+                    {
+                      "from": "lb",
+                      "to": "s",
+                      "label": "check at 10 s",
+                      "step": 2
+                    },
+                    {
+                      "from": "lb",
+                      "kind": "note",
+                      "label": "No reply: failure 2",
+                      "step": 2
+                    },
+                    {
+                      "from": "lb",
+                      "to": "s",
+                      "label": "check at 15 s",
+                      "step": 3
+                    },
+                    {
+                      "from": "lb",
+                      "kind": "note",
+                      "label": "Failure 3: removed from pool",
+                      "step": 3
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-health-checks-heartbeats-wait-for-n-failures-01",
+              "block": {
+                "type": "prose",
+                "title": "Wait for several failures, then several passes",
+                "md": "One failed check can be a short slow moment, so the balancer waits for N failures in a row before it removes a server. Here N is 3.\n\nA server that comes back is added again only after it passes again, often several checks in a row. That keeps a flapping server out of the pool.\n\nThe longest wait before removal is N × the interval: 3 × 5 s = 15 s."
+              }
+            },
+            {
+              "id": "blk-sd-health-checks-heartbeats-longest-wait-01",
+              "block": {
+                "type": "prose",
+                "title": "Find the longest wait",
+                "md": "Checks run every 10 seconds, and 2 failures in a row remove a server. A server crashes just after a passing check."
+              }
+            },
+            {
+              "id": "blk-sd-health-checks-heartbeats-longest-wait-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-longest-wait",
+                "form": "number",
+                "prompt_md": "What is the longest time it could still receive traffic, in seconds?",
+                "spec": {
+                  "min": 0,
+                  "max": 60,
+                  "step": 5,
+                  "unit": "s",
+                  "start": 40,
+                  "answer": 20
+                },
+                "explain_md": "The failed checks come at 10 s and 20 s, and the second one removes the server. That is 2 × 10 s = 20 s."
+              }
+            },
+            {
+              "id": "blk-sd-health-checks-heartbeats-short-timeouts-false-alarms-01",
+              "block": {
+                "type": "prose",
+                "title": "A short timeout finds failures fast but misfires",
+                "md": "With heartbeats, each node tells the monitor it is alive every 2 seconds. If none arrives within the **timeout**, the monitor declares the node dead.\n\nA short timeout finds a real crash sooner. But a slow network, or a pause while a program cleans up memory (a garbage collection pause), can delay heartbeats. A healthy node is then declared dead: a false alarm."
+              }
+            },
+            {
+              "id": "blk-sd-health-checks-heartbeats-short-timeouts-false-alarms-02",
+              "block": {
+                "type": "compare",
+                "title": "Short or long heartbeat timeout",
+                "columns": [
+                  "Timeout",
+                  "Real crash found",
+                  "False alarms"
+                ],
+                "rows": [
+                  [
+                    "Short, 3 s",
+                    "Within about 3 s",
+                    "More often"
+                  ],
+                  [
+                    "Long, 30 s",
+                    "Within about 30 s",
+                    "Less often"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-health-checks-heartbeats-sort-events-01",
+              "block": {
+                "type": "prose",
+                "title": "Sort the events by outcome",
+                "md": "Heartbeats come every 2 seconds, and the timeout is 5 seconds."
+              }
+            },
+            {
+              "id": "blk-sd-health-checks-heartbeats-sort-events-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-events",
+                "form": "sort",
+                "prompt_md": "Was the monitor's call right or a false alarm?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "right",
+                      "label": "Right call"
+                    },
+                    {
+                      "id": "false",
+                      "label": "False alarm"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "A server loses power and stays off.",
+                      "bucket": "right",
+                      "why_md": "Heartbeats stop for good, so declaring it dead is correct."
+                    },
+                    {
+                      "id": "b",
+                      "md": "A server pauses for 8 s, then carries on.",
+                      "bucket": "false",
+                      "why_md": "Eight seconds is over the 5 s timeout, yet the server was alive."
+                    },
+                    {
+                      "id": "c",
+                      "md": "A server pauses for 1 s, then carries on.",
+                      "bucket": "right",
+                      "why_md": "The next heartbeat arrives within 5 s, so the monitor correctly leaves it alone."
+                    },
+                    {
+                      "id": "d",
+                      "md": "The network drops all packets for 6 s.",
+                      "bucket": "false",
+                      "why_md": "No heartbeat arrives for 6 s, so the monitor declares a live node dead."
+                    }
+                  ]
+                },
+                "explain_md": "Only gaps longer than 5 s trigger a declaration. A long gap caused by a pause or the network is a false alarm."
+              }
+            },
+            {
+              "id": "blk-sd-health-checks-heartbeats-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Why does a balancer wait for several failed checks, and what does a short heartbeat timeout cost?",
+                "points": [
+                  "A balancer removes a backend after N failed checks in a row, and adds it back after it passes again.",
+                  "The longest wait before removal is N × the check interval.",
+                  "A short heartbeat timeout finds crashes faster but declares slow, healthy nodes dead more often."
+                ],
+                "pitfall": "Declared dead does not mean crashed. From the outside, a slow network or a long pause looks like a crash.",
+                "formula": "longest wait = failures needed × check interval"
+              }
+            },
+            {
+              "id": "blk-sd-health-checks-heartbeats-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Shallow and deep health checks",
+                "md": "A shallow check asks only whether the server process answers. A deep check also calls a dependency such as the database. If a deep check fails whenever the database blips, every backend fails the check together, and the balancer may remove all of them at once. That can turn a short database blip into a full outage. A common choice is a shallow check for the pool and a separate deep check for alerts."
+              }
+            },
+            {
+              "id": "blk-sd-health-checks-heartbeats-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Heartbeats at scale",
+                "md": "Say 10,000 servers each send a heartbeat every 5 seconds. The monitor receives 10,000 ÷ 5 = 2,000 heartbeats per second. A longer interval lowers that load but makes detection slower. Choose the interval and the timeout together: a timeout of several intervals lets one lost heartbeat pass without a false alarm."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

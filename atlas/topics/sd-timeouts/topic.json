@@ -1,4 +1,333 @@
 {
+  "hook": {
+    "md": "A web server handles each request on one of its 200 worker threads, and a thread is busy until its request finishes. Each request calls a recommendations service. That service hangs and never answers. 50 requests per second keep arriving. How many seconds until no thread is free?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-pool",
+      "form": "number",
+      "prompt_md": "Seconds until all 200 threads are busy?",
+      "spec": {
+        "min": 0,
+        "max": 20,
+        "step": 1,
+        "unit": "s",
+        "start": 10,
+        "answer": 4,
+        "tolerance": 0
+      },
+      "explain_md": "Each second, 50 new requests each take a thread, and none come back. 200 threads ÷ 50 per second = 4 seconds."
+    }
+  },
+  "answer": "A **timeout** is a limit on how long a caller waits for a remote call before giving up. Without one, a hung service ties up threads until the caller fails too, a **cascading failure**.",
+  "flow": [
+    {
+      "id": "s-hung-call-fills-pool",
+      "kind": "example",
+      "title": "A hung call fills the thread pool",
+      "md": "Every request that calls the hung service keeps its thread. The server starts with 200 free threads and loses 50 each second. After 4 seconds all 200 are busy, and every new request has to wait.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-busy-threads",
+        "kind": "chart",
+        "title": "Busy threads with no timeout",
+        "alt": "Busy threads against time. With no timeout, the count rises by 50 each second: 50 at 1 second, 100 at 2, 150 at 3, and 200 at 4 seconds, where it stays full.",
+        "spec": {
+          "type": "line",
+          "x": {
+            "label": "Time",
+            "unit": "s",
+            "min": 0,
+            "max": 6
+          },
+          "y": {
+            "label": "Busy threads",
+            "unit": "threads",
+            "min": 0,
+            "max": 220
+          },
+          "series": [
+            {
+              "label": "Busy threads",
+              "points": [
+                [
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  50
+                ],
+                [
+                  2,
+                  100
+                ],
+                [
+                  3,
+                  150
+                ],
+                [
+                  4,
+                  200
+                ],
+                [
+                  6,
+                  200
+                ]
+              ]
+            }
+          ],
+          "annotations": [
+            {
+              "x": 4,
+              "y": 200,
+              "label": "Pool full at 4 s"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-failure-spreads-upstream",
+      "kind": "explain",
+      "title": "The failure spreads to the callers above",
+      "md": "With no free thread, the server cannot answer anything, not even pages that skip the recommendations service. Whoever calls this server now waits on it too, and their threads fill up. One slow dependency spreads trouble up the chain.\n\nA timeout breaks the chain. After the limit, the call gives up and the thread is free again."
+    },
+    {
+      "id": "s-busy-threads-with-timeout",
+      "kind": "try",
+      "title": "Count the busy threads with a timeout",
+      "md": "The service still hangs, but each call now gives up after 0.2 seconds. Requests still arrive at 50 per second.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-busy-with-timeout",
+        "form": "number",
+        "prompt_md": "About how many threads are busy at any moment?",
+        "spec": {
+          "min": 0,
+          "max": 200,
+          "step": 5,
+          "unit": "threads",
+          "start": 100,
+          "answer": 10
+        },
+        "explain_md": "Each request holds a thread for 0.2 s, and 50 start every second. 50 × 0.2 = 10 threads busy, far below 200."
+      }
+    },
+    {
+      "id": "s-timeout-above-p99",
+      "kind": "explain",
+      "title": "Set it a little above the dependency's p99",
+      "md": "The **p99** of a service is the time that 99 out of 100 calls beat. If it is 120 ms, a timeout of 150 ms cuts off fewer than 1 healthy call in 100.\n\nThe timeout must also fit inside the caller's own deadline. A page that must answer in 500 ms and makes 3 calls in a row has room for 3 × 150 ms = 450 ms, leaving 50 ms to fall back.",
+      "block": {
+        "type": "compare",
+        "title": "Timeout choices for a 120 ms p99",
+        "columns": [
+          "Timeout",
+          "What happens"
+        ],
+        "rows": [
+          [
+            "Below p99, such as 80 ms",
+            "More than 1 in 100 healthy calls are cut off"
+          ],
+          [
+            "A little above, 150 ms",
+            "Dead calls free their thread quickly"
+          ],
+          [
+            "Far above, 30 seconds",
+            "A hung call holds a thread for 30 seconds"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-pick-timeout-for-deadline",
+      "kind": "try",
+      "title": "Pick a timeout that fits the deadline",
+      "md": "A page must answer within 400 ms. It makes 2 calls in a row, and each dependency has a p99 of 100 ms.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-pick-timeout",
+        "form": "pick",
+        "prompt_md": "Which timeout should each call use?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "60 ms",
+              "why_md": "Below the p99, so more than 1 healthy call in 100 would time out.",
+              "misconception": "mc-timeout-below-p99"
+            },
+            {
+              "id": "b",
+              "md": "120 ms",
+              "why_md": "Just above the 100 ms p99. Two calls take at most 240 ms, leaving 160 ms of the deadline.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "250 ms",
+              "why_md": "Two calls could take 500 ms, over the 400 ms deadline, so the page would be late.",
+              "misconception": "mc-timeout-long-safe"
+            }
+          ]
+        },
+        "explain_md": "The timeout should sit a little above the p99 and, added up over the calls in a row, stay below 400 ms."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "Why can a hung dependency take down a service that never crashed itself?",
+    "points": [
+      "A call with no timeout holds a thread until the dependency answers, so a hung dependency fills the pool.",
+      "A timeout frees the thread after a set wait: busy threads ≈ requests per second × wait.",
+      "Set it a little above the dependency's p99 and under the caller's deadline."
+    ],
+    "pitfall": "A long default such as 30 seconds is almost no timeout: threads still pile up long before it fires.",
+    "formula": "busy threads ≈ requests per second × seconds each call holds a thread"
+  },
+  "deeper": [
+    {
+      "title": "A timeout does not say what happened",
+      "md": "When a call times out, the caller only knows it got no answer in time. The dependency may have finished the work, partly finished it, or never started. For a read, asking again is safe. For a write, such as charging a card, asking again could do the work twice. A retry of a write needs an idempotency key so that a repeat is recognised."
+    },
+    {
+      "title": "Passing the deadline down",
+      "md": "A deadline can travel with the request. Say the page has 400 ms and the first service spends 380 ms. When it calls the next service, only 20 ms remain. A good next service sees that and fails fast, or returns a fallback, instead of starting a call that takes 150 ms. Each service then uses the smaller of its own timeout and the time left."
+    }
+  ],
+  "visual_fit": {
+    "kind": "chart",
+    "why": "A chart shows busy threads climbing to the pool limit at 4 seconds, which prose cannot show as clearly."
+  },
+  "glossary": [
+    {
+      "term": "timeout",
+      "md": "A limit on how long a caller waits for a remote call. After it, the call is given up and its thread is freed."
+    },
+    {
+      "term": "cascading failure",
+      "md": "A failure that spreads: one slow or failed dependency exhausts its callers, which then fail their own callers."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-timeout-long-safe",
+      "statement": "A long timeout is safe because the call will finish eventually.",
+      "tags": [
+        "kc-timeout-needed",
+        "kc-timeout-setting"
+      ]
+    },
+    {
+      "id": "mc-timeout-below-p99",
+      "statement": "A tighter timeout is always better, even below the dependency's p99.",
+      "tags": [
+        "kc-timeout-setting"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-why-not-wait-longer",
+      "beat": "b-lesson",
+      "question": "Why not wait longer so the call can succeed?",
+      "match": [
+        "wait longer",
+        "longer timeout",
+        "why give up",
+        "eventually"
+      ],
+      "answer_md": "A hung service may never answer. Waiting longer only holds the thread longer, so the pool fills faster than it frees. A timeout above p99 already lets nearly every healthy call finish.",
+      "deeper_md": "Healthy calls finish within the p99. Calls that take far longer are rarely worth the thread they hold.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Threads held by a long wait",
+        "md": "At 50 requests per second, a 10 s wait holds 50 × 10 = 500 threads, more than a pool of 200. A 0.2 s wait holds 50 × 0.2 = 10.",
+        "verify": {
+          "id": "q-br-long-wait",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-timeout-needed"
+          ],
+          "prompt_md": "At 20 requests per second, each call waits 5 seconds. How many threads are busy?",
+          "options": [
+            {
+              "id": "a",
+              "md": "100",
+              "correct": true,
+              "why_md": "Right. 20 × 5 = 100 threads."
+            },
+            {
+              "id": "b",
+              "md": "25",
+              "correct": false,
+              "why_md": "That divides 20 by 5 instead of multiplying."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-after-timeout",
+      "beat": "b-lesson",
+      "question": "What does the caller do when a timeout fires?",
+      "match": [
+        "timeout fires",
+        "after the timeout",
+        "what happens next",
+        "timed out"
+      ],
+      "answer_md": "It gets an error and decides what to do: return a fallback such as saved data, show a clear message, or try again. The timeout only frees the thread and gives control back.",
+      "deeper_md": "Later topics cover retries and fallbacks in detail.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Waiting versus giving up",
+        "md": "Without a timeout, the caller is stuck and can do nothing. With one, it gets control back after 150 ms and can answer the user with something.",
+        "verify": {
+          "id": "q-br-after-timeout",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-timeout-needed"
+          ],
+          "prompt_md": "What does a timeout give back to the caller?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Control and a free thread, to respond or fall back",
+              "correct": true,
+              "why_md": "Right. The caller can now decide what to do."
+            },
+            {
+              "id": "b",
+              "md": "The result of the call",
+              "correct": false,
+              "why_md": "A timeout means the call produced no result in time."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-timeout-deadline-propagation",
+      "kind": "mechanism",
+      "title": "How a deadline travels between services",
+      "level": 3,
+      "status": "stub"
+    },
+    {
+      "id": "dt-timeout-connect-vs-read",
+      "kind": "implementation",
+      "title": "Connect timeouts and read timeouts",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-timeouts",
   "version": 1,
@@ -52,5 +381,277 @@
       "entry": "performance-antipatterns/synchronous-i-o"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-timeouts/exit-1",
+    "sd-timeouts/exit-2",
+    "sd-timeouts/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-timeouts"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Timeouts and cascading failures",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Timeouts and cascading failures",
+          "kcs": [
+            "kc-timeout-needed",
+            "kc-timeout-setting"
+          ],
+          "est_minutes": 15,
+          "blocks": [
+            {
+              "id": "blk-sd-timeouts-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A web server handles each request on one of its 200 worker threads, and a thread is busy until its request finishes. Each request calls a recommendations service. That service hangs and never answers. 50 requests per second keep arriving. How many seconds until no thread is free?"
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-pool",
+                "form": "number",
+                "prompt_md": "Seconds until all 200 threads are busy?",
+                "spec": {
+                  "min": 0,
+                  "max": 20,
+                  "step": 1,
+                  "unit": "s",
+                  "start": 10,
+                  "answer": 4,
+                  "tolerance": 0
+                },
+                "explain_md": "Each second, 50 new requests each take a thread, and none come back. 200 threads ÷ 50 per second = 4 seconds."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "A **timeout** is a limit on how long a caller waits for a remote call before giving up. Without one, a hung service ties up threads until the caller fails too, a **cascading failure**."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-hung-call-fills-pool-01",
+              "block": {
+                "type": "prose",
+                "title": "A hung call fills the thread pool",
+                "md": "Every request that calls the hung service keeps its thread. The server starts with 200 free threads and loses 50 each second. After 4 seconds all 200 are busy, and every new request has to wait."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-hung-call-fills-pool-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-busy-threads",
+                "kind": "chart",
+                "title": "Busy threads with no timeout",
+                "alt": "Busy threads against time. With no timeout, the count rises by 50 each second: 50 at 1 second, 100 at 2, 150 at 3, and 200 at 4 seconds, where it stays full.",
+                "spec": {
+                  "type": "line",
+                  "x": {
+                    "label": "Time",
+                    "unit": "s",
+                    "min": 0,
+                    "max": 6
+                  },
+                  "y": {
+                    "label": "Busy threads",
+                    "unit": "threads",
+                    "min": 0,
+                    "max": 220
+                  },
+                  "series": [
+                    {
+                      "label": "Busy threads",
+                      "points": [
+                        [
+                          0,
+                          0
+                        ],
+                        [
+                          1,
+                          50
+                        ],
+                        [
+                          2,
+                          100
+                        ],
+                        [
+                          3,
+                          150
+                        ],
+                        [
+                          4,
+                          200
+                        ],
+                        [
+                          6,
+                          200
+                        ]
+                      ]
+                    }
+                  ],
+                  "annotations": [
+                    {
+                      "x": 4,
+                      "y": 200,
+                      "label": "Pool full at 4 s"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-failure-spreads-upstream-01",
+              "block": {
+                "type": "prose",
+                "title": "The failure spreads to the callers above",
+                "md": "With no free thread, the server cannot answer anything, not even pages that skip the recommendations service. Whoever calls this server now waits on it too, and their threads fill up. One slow dependency spreads trouble up the chain.\n\nA timeout breaks the chain. After the limit, the call gives up and the thread is free again."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-busy-threads-with-timeout-01",
+              "block": {
+                "type": "prose",
+                "title": "Count the busy threads with a timeout",
+                "md": "The service still hangs, but each call now gives up after 0.2 seconds. Requests still arrive at 50 per second."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-busy-threads-with-timeout-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-busy-with-timeout",
+                "form": "number",
+                "prompt_md": "About how many threads are busy at any moment?",
+                "spec": {
+                  "min": 0,
+                  "max": 200,
+                  "step": 5,
+                  "unit": "threads",
+                  "start": 100,
+                  "answer": 10
+                },
+                "explain_md": "Each request holds a thread for 0.2 s, and 50 start every second. 50 × 0.2 = 10 threads busy, far below 200."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-timeout-above-p99-01",
+              "block": {
+                "type": "prose",
+                "title": "Set it a little above the dependency's p99",
+                "md": "The **p99** of a service is the time that 99 out of 100 calls beat. If it is 120 ms, a timeout of 150 ms cuts off fewer than 1 healthy call in 100.\n\nThe timeout must also fit inside the caller's own deadline. A page that must answer in 500 ms and makes 3 calls in a row has room for 3 × 150 ms = 450 ms, leaving 50 ms to fall back."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-timeout-above-p99-02",
+              "block": {
+                "type": "compare",
+                "title": "Timeout choices for a 120 ms p99",
+                "columns": [
+                  "Timeout",
+                  "What happens"
+                ],
+                "rows": [
+                  [
+                    "Below p99, such as 80 ms",
+                    "More than 1 in 100 healthy calls are cut off"
+                  ],
+                  [
+                    "A little above, 150 ms",
+                    "Dead calls free their thread quickly"
+                  ],
+                  [
+                    "Far above, 30 seconds",
+                    "A hung call holds a thread for 30 seconds"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-pick-timeout-for-deadline-01",
+              "block": {
+                "type": "prose",
+                "title": "Pick a timeout that fits the deadline",
+                "md": "A page must answer within 400 ms. It makes 2 calls in a row, and each dependency has a p99 of 100 ms."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-pick-timeout-for-deadline-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-pick-timeout",
+                "form": "pick",
+                "prompt_md": "Which timeout should each call use?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "60 ms",
+                      "why_md": "Below the p99, so more than 1 healthy call in 100 would time out.",
+                      "misconception": "mc-timeout-below-p99"
+                    },
+                    {
+                      "id": "b",
+                      "md": "120 ms",
+                      "why_md": "Just above the 100 ms p99. Two calls take at most 240 ms, leaving 160 ms of the deadline.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "250 ms",
+                      "why_md": "Two calls could take 500 ms, over the 400 ms deadline, so the page would be late.",
+                      "misconception": "mc-timeout-long-safe"
+                    }
+                  ]
+                },
+                "explain_md": "The timeout should sit a little above the p99 and, added up over the calls in a row, stay below 400 ms."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Why can a hung dependency take down a service that never crashed itself?",
+                "points": [
+                  "A call with no timeout holds a thread until the dependency answers, so a hung dependency fills the pool.",
+                  "A timeout frees the thread after a set wait: busy threads ≈ requests per second × wait.",
+                  "Set it a little above the dependency's p99 and under the caller's deadline."
+                ],
+                "pitfall": "A long default such as 30 seconds is almost no timeout: threads still pile up long before it fires.",
+                "formula": "busy threads ≈ requests per second × seconds each call holds a thread"
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "A timeout does not say what happened",
+                "md": "When a call times out, the caller only knows it got no answer in time. The dependency may have finished the work, partly finished it, or never started. For a read, asking again is safe. For a write, such as charging a card, asking again could do the work twice. A retry of a write needs an idempotency key so that a repeat is recognised."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Passing the deadline down",
+                "md": "A deadline can travel with the request. Say the page has 400 ms and the first service spends 380 ms. When it calls the next service, only 20 ms remain. A good next service sees that and fails fast, or returns a fallback, instead of starting a call that takes 150 ms. Each service then uses the smaller of its own timeout and the time left."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

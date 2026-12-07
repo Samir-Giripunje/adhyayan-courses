@@ -1,4 +1,429 @@
 {
+  "hook": {
+    "md": "A shop's order runs in three services, each with its own database: reserve stock, charge the card, create the order. The card is charged, then creating the order fails. No single database transaction covers all three services, so nothing rolls the charge back automatically. What should happen to the charge?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-charge",
+      "form": "pick",
+      "prompt_md": "What should the shop do about the charge?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Leave it: the customer was charged, so the order stands",
+            "why_md": "That would mean the customer pays for nothing. The order was never created, so the charge has no purchase behind it."
+          },
+          {
+            "id": "b",
+            "md": "Run a new step that refunds the charge",
+            "correct": true,
+            "why_md": "Right. The charge really happened, so a new refund transaction is what undoes it."
+          },
+          {
+            "id": "c",
+            "md": "Delete the payment record and say nothing",
+            "misconception": "mc-compensation-is-rollback",
+            "why_md": "That would mean erasing the row returns the money. The card was really charged, so deleting a row leaves the customer out of pocket."
+          }
+        ]
+      },
+      "explain_md": "A step that already committed cannot be rolled back. The way to undo it is a second, opposite transaction, here a refund."
+    }
+  },
+  "answer": "A **saga** splits a distributed transaction into a chain of local transactions. When a later step fails, a **compensating transaction** undoes each earlier step, for example a refund for a card charge.",
+  "flow": [
+    {
+      "id": "s-failed-order-runs-compensations",
+      "kind": "example",
+      "title": "A failed order runs its compensations backwards",
+      "md": "A local transaction is an ordinary transaction inside one service's database. Each saga step is one, paired with a compensation that undoes its effect.\n\n1. Reserve stock. Compensation: release the stock.\n2. Charge the card. Compensation: refund.\n3. Create the order. This step fails.\n4. Run the compensations in reverse order: refund, then release the stock.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-saga-compensate",
+        "kind": "flow",
+        "title": "An order saga that fails at step three",
+        "alt": "Three steps run in order: reserve stock, charge card, create order. The third step fails, so a refund runs, followed by releasing the stock.",
+        "spec": {
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "r",
+              "label": "Reserve stock",
+              "step": 1
+            },
+            {
+              "id": "c",
+              "label": "Charge card",
+              "step": 2
+            },
+            {
+              "id": "o",
+              "label": "Create order",
+              "sub": "fails",
+              "step": 3
+            },
+            {
+              "id": "f",
+              "label": "Refund",
+              "step": 4
+            },
+            {
+              "id": "rs",
+              "label": "Release stock",
+              "step": 4
+            }
+          ],
+          "edges": [
+            {
+              "from": "r",
+              "to": "c",
+              "label": "ok",
+              "step": 2
+            },
+            {
+              "from": "c",
+              "to": "o",
+              "label": "ok",
+              "step": 3
+            },
+            {
+              "from": "o",
+              "to": "f",
+              "label": "failed",
+              "dashed": true,
+              "step": 4
+            },
+            {
+              "from": "f",
+              "to": "rs",
+              "dashed": true,
+              "step": 4
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-pick-compensation-for-email",
+      "kind": "try",
+      "title": "Choose a compensation for an email",
+      "md": "A saga's second step sent a confirmation email. A later step then failed.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-pick-email-comp",
+        "form": "pick",
+        "prompt_md": "Which compensation fits the email step?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Unsend the email",
+              "misconception": "mc-compensation-is-rollback",
+              "why_md": "That would mean a sent email can be pulled back. It cannot: the customer already has it."
+            },
+            {
+              "id": "b",
+              "md": "Send a cancellation email",
+              "correct": true,
+              "why_md": "Right. A compensation is a new action that undoes the effect in meaning: the customer is told the order is cancelled."
+            },
+            {
+              "id": "c",
+              "md": "Do nothing, since an email is not a database change",
+              "why_md": "That would leave the customer believing an order exists that does not. The effect on the customer still needs undoing."
+            }
+          ]
+        },
+        "explain_md": "A compensation does not turn back time. It makes a new change that cancels the old one in meaning: a refund for a charge, a cancellation notice for an email."
+      }
+    },
+    {
+      "id": "s-who-decides-the-next-step",
+      "kind": "explain",
+      "title": "Who decides the next step",
+      "md": "In an **orchestrated** saga a central orchestrator tells each service what to do next. In a choreographed saga there is no controller: each service reacts to an event from the previous step and publishes its own. Orchestration keeps the flow in one place. Choreography has no central part, but the flow is spread across services.",
+      "block": {
+        "type": "compare",
+        "title": "Orchestration and choreography",
+        "columns": [
+          "",
+          "Orchestration",
+          "Choreography"
+        ],
+        "rows": [
+          [
+            "Who decides the next step",
+            "A central orchestrator",
+            "Each service, reacting to events"
+          ],
+          [
+            "What starts a step",
+            "A command from the orchestrator",
+            "An event from the previous step"
+          ],
+          [
+            "Where the flow is written",
+            "One place",
+            "Spread across the services"
+          ],
+          [
+            "Easy to follow end to end",
+            "Yes",
+            "Harder"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-no-locks-so-halfway-states-show",
+      "kind": "explain",
+      "title": "No locks, so halfway states are visible",
+      "md": "Unlike two-phase commit, a saga holds no locks across its steps. While it runs, other requests can see the middle state: stock reserved, card not yet charged.\n\nA saga also repeats work. A step or compensation may be retried after a timeout, so each must be idempotent, for example by carrying an idempotency key."
+    },
+    {
+      "id": "s-what-a-second-customer-sees",
+      "kind": "try",
+      "title": "What a second customer sees",
+      "md": "A saga has reserved the last chair but has not charged the card yet.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-pick-halfway",
+        "form": "pick",
+        "prompt_md": "A second customer looks at that chair. What do they see?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "The stock already reduced, though it may be released later",
+              "correct": true,
+              "why_md": "Right. The reservation is committed and visible, since the saga holds no lock. The compensation may release it later."
+            },
+            {
+              "id": "b",
+              "md": "Nothing new: the first order locks the chair until it finishes",
+              "misconception": "mc-saga-holds-locks",
+              "why_md": "That would mean the saga holds locks across steps. That is two-phase commit, not a saga."
+            },
+            {
+              "id": "c",
+              "md": "An error, because the chair is mid-transaction",
+              "why_md": "That would mean other requests are blocked. A saga blocks no one, so the reader sees the committed reservation."
+            }
+          ]
+        },
+        "explain_md": "Each step commits on its own, so its effect is visible at once. Designs show a pending state, such as a reserved item, to cover the gap."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A saga's third step fails after two steps succeeded. Which actions run, and in what order?",
+    "points": [
+      "A saga is local transactions, each with a compensation that undoes its effect with a new action.",
+      "Orchestration: a central controller directs the steps. Choreography: services react to each other's events.",
+      "A saga holds no locks, so others see halfway states, and its steps must be idempotent."
+    ],
+    "pitfall": "A compensation is not a rollback. The earlier step really committed, so you undo its effect with a new transaction."
+  },
+  "deeper": [
+    {
+      "title": "When a compensation itself fails",
+      "md": "A compensation must not be left undone, or the system stays inconsistent. Because compensations are idempotent, the saga retries a failed one, with backoff and a limit. If it keeps failing, the saga parks the order for a person to fix, for example in a dead-letter queue, and raises an alert."
+    },
+    {
+      "title": "Publishing each step's event reliably",
+      "md": "A step must save its local change and tell the next step. If it saves, then crashes before publishing, the saga stalls. A transactional outbox fixes this: the event is written in the same local transaction as the change, and a separate process publishes it later. The next step may receive the event more than once, so it must be idempotent."
+    },
+    {
+      "title": "Saga or two-phase commit in an interview",
+      "md": "Two-phase commit gives atomicity and isolation across a few tightly coupled databases, at the cost of locks and blocking. A saga gives up isolation but holds no locks across services, so it suits long-running business flows. Name the trade: with a saga you design for visible halfway states, such as a pending status, and write a compensation for every step."
+    }
+  ],
+  "visual_fit": {
+    "kind": "flow",
+    "why": "A flow diagram shows the steps running forward and the compensations running back, in order."
+  },
+  "glossary": [
+    {
+      "term": "saga",
+      "md": "A distributed transaction split into a sequence of local transactions, each with a compensating transaction for when a later step fails."
+    },
+    {
+      "term": "compensating transaction",
+      "md": "A new transaction that undoes the effect of an earlier committed step, such as a refund for a charge."
+    },
+    {
+      "term": "orchestration",
+      "md": "A saga style where a central orchestrator tells each service what to do next."
+    },
+    {
+      "term": "choreography",
+      "md": "A saga style with no central controller: each service reacts to events from the previous step."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-compensation-is-rollback",
+      "statement": "A compensating transaction rolls the earlier step back as if it never happened.",
+      "tags": [
+        "kc-saga-def"
+      ]
+    },
+    {
+      "id": "mc-saga-holds-locks",
+      "statement": "A saga holds locks across its steps, like two-phase commit, so nobody sees halfway states.",
+      "tags": [
+        "kc-saga-isolation"
+      ]
+    },
+    {
+      "id": "mc-choreography-has-no-flow",
+      "statement": "In a choreographed saga there is no defined order of steps because there is no controller.",
+      "tags": [
+        "kc-saga-orch-chor"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-saga-vs-2pc",
+      "beat": "b-lesson",
+      "question": "Why not just use two-phase commit across the services?",
+      "match": [
+        "why not 2pc",
+        "two-phase commit instead",
+        "use 2pc",
+        "why saga"
+      ],
+      "answer_md": "Two-phase commit holds locks until every participant commits, and blocks if its coordinator fails. A saga holds no locks across services, so it suits long-running flows.",
+      "deeper_md": "Two-phase commit suits a few tightly coupled databases that need all-or-nothing and can accept the locking.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Locks against compensation",
+        "md": "Two-phase commit: stock row locked from prepare to commit. Saga: stock reserved and committed at once; if the order fails, a release step undoes it.",
+        "verify": {
+          "id": "q-br-saga-vs-2pc",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-saga-isolation"
+          ],
+          "prompt_md": "Which one holds locks on every service until all steps are done?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Two-phase commit",
+              "correct": true,
+              "why_md": "Right. Participants keep their locks until the commit or abort."
+            },
+            {
+              "id": "b",
+              "md": "A saga",
+              "correct": false,
+              "why_md": "A saga commits each step on its own and holds no locks across steps."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-saga-orch-pick",
+      "beat": "b-lesson",
+      "question": "How do I choose between orchestration and choreography?",
+      "match": [
+        "which to choose",
+        "orchestrator or events",
+        "orchestration vs choreography",
+        "pick one"
+      ],
+      "answer_md": "Use orchestration when the flow has many steps or branches and you want to see it in one place. Choreography fits a few steps where services already react to events.",
+      "deeper_md": "Choreography has no central part to fail, but with many steps it is hard to see the whole flow.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Six steps, who tracks them",
+        "md": "A six-step travel booking: book flight, hotel, car, pay, send tickets, notify. An orchestrator holds the six steps and the order of compensations in one place. With events, that order is spread across six services.",
+        "verify": {
+          "id": "q-br-saga-orch-pick",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-saga-orch-chor"
+          ],
+          "prompt_md": "A saga has eight steps with branches. Which style keeps the flow easiest to follow?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Orchestration",
+              "correct": true,
+              "why_md": "Right. The whole flow lives in the orchestrator."
+            },
+            {
+              "id": "b",
+              "md": "Choreography",
+              "correct": false,
+              "why_md": "The flow is then spread across services, which gets harder to follow as steps grow."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-saga-idempotent",
+      "beat": "b-lesson",
+      "question": "Why must saga steps be idempotent?",
+      "match": [
+        "idempotent steps",
+        "retried",
+        "step twice",
+        "duplicate step"
+      ],
+      "answer_md": "A step or compensation may be retried after a timeout, so the same request can arrive twice. If running it twice charged the card twice, the saga would be wrong.",
+      "deeper_md": "An idempotency key lets the service recognise a repeat and return the first result instead of acting again.",
+      "bridge": {
+        "kind": "rewind",
+        "title": "A refund sent twice",
+        "md": "The refund call times out. The saga cannot tell if it ran, so it retries. Without idempotency the customer is refunded twice. With an idempotency key the second call changes nothing.",
+        "verify": {
+          "id": "q-br-saga-idempotent",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-saga-isolation"
+          ],
+          "prompt_md": "A refund step is retried after a timeout. What makes the retry safe?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The refund is idempotent, for example it carries an idempotency key",
+              "correct": true,
+              "why_md": "Right. A repeat is recognised and does not refund again."
+            },
+            {
+              "id": "b",
+              "md": "The saga holds a lock on the payment",
+              "correct": false,
+              "why_md": "A saga holds no locks across steps. Idempotency is what makes a retry safe."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-saga-states",
+      "kind": "mechanism",
+      "title": "Tracking a saga's state and recovering after a crash",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-saga-isolation-countermeasures",
+      "kind": "edge",
+      "title": "Living with missing isolation: pending states and semantic locks",
+      "level": 3,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-sagas",
   "version": 1,
@@ -73,5 +498,324 @@
       "entry": "messaging/choreography"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-sagas/exit-1",
+    "sd-sagas/exit-2",
+    "sd-sagas/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-sagas"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Sagas and compensating transactions",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Sagas and compensating transactions",
+          "kcs": [
+            "kc-saga-def",
+            "kc-saga-orch-chor",
+            "kc-saga-isolation"
+          ],
+          "est_minutes": 25,
+          "blocks": [
+            {
+              "id": "blk-sd-sagas-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A shop's order runs in three services, each with its own database: reserve stock, charge the card, create the order. The card is charged, then creating the order fails. No single database transaction covers all three services, so nothing rolls the charge back automatically. What should happen to the charge?"
+              }
+            },
+            {
+              "id": "blk-sd-sagas-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-charge",
+                "form": "pick",
+                "prompt_md": "What should the shop do about the charge?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Leave it: the customer was charged, so the order stands",
+                      "why_md": "That would mean the customer pays for nothing. The order was never created, so the charge has no purchase behind it."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Run a new step that refunds the charge",
+                      "correct": true,
+                      "why_md": "Right. The charge really happened, so a new refund transaction is what undoes it."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Delete the payment record and say nothing",
+                      "misconception": "mc-compensation-is-rollback",
+                      "why_md": "That would mean erasing the row returns the money. The card was really charged, so deleting a row leaves the customer out of pocket."
+                    }
+                  ]
+                },
+                "explain_md": "A step that already committed cannot be rolled back. The way to undo it is a second, opposite transaction, here a refund."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "A **saga** splits a distributed transaction into a chain of local transactions. When a later step fails, a **compensating transaction** undoes each earlier step, for example a refund for a card charge."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-failed-order-runs-compensations-01",
+              "block": {
+                "type": "prose",
+                "title": "A failed order runs its compensations backwards",
+                "md": "A local transaction is an ordinary transaction inside one service's database. Each saga step is one, paired with a compensation that undoes its effect.\n\n1. Reserve stock. Compensation: release the stock.\n2. Charge the card. Compensation: refund.\n3. Create the order. This step fails.\n4. Run the compensations in reverse order: refund, then release the stock."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-failed-order-runs-compensations-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-saga-compensate",
+                "kind": "flow",
+                "title": "An order saga that fails at step three",
+                "alt": "Three steps run in order: reserve stock, charge card, create order. The third step fails, so a refund runs, followed by releasing the stock.",
+                "spec": {
+                  "direction": "LR",
+                  "nodes": [
+                    {
+                      "id": "r",
+                      "label": "Reserve stock",
+                      "step": 1
+                    },
+                    {
+                      "id": "c",
+                      "label": "Charge card",
+                      "step": 2
+                    },
+                    {
+                      "id": "o",
+                      "label": "Create order",
+                      "sub": "fails",
+                      "step": 3
+                    },
+                    {
+                      "id": "f",
+                      "label": "Refund",
+                      "step": 4
+                    },
+                    {
+                      "id": "rs",
+                      "label": "Release stock",
+                      "step": 4
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "r",
+                      "to": "c",
+                      "label": "ok",
+                      "step": 2
+                    },
+                    {
+                      "from": "c",
+                      "to": "o",
+                      "label": "ok",
+                      "step": 3
+                    },
+                    {
+                      "from": "o",
+                      "to": "f",
+                      "label": "failed",
+                      "dashed": true,
+                      "step": 4
+                    },
+                    {
+                      "from": "f",
+                      "to": "rs",
+                      "dashed": true,
+                      "step": 4
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-sagas-pick-compensation-for-email-01",
+              "block": {
+                "type": "prose",
+                "title": "Choose a compensation for an email",
+                "md": "A saga's second step sent a confirmation email. A later step then failed."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-pick-compensation-for-email-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-pick-email-comp",
+                "form": "pick",
+                "prompt_md": "Which compensation fits the email step?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Unsend the email",
+                      "misconception": "mc-compensation-is-rollback",
+                      "why_md": "That would mean a sent email can be pulled back. It cannot: the customer already has it."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Send a cancellation email",
+                      "correct": true,
+                      "why_md": "Right. A compensation is a new action that undoes the effect in meaning: the customer is told the order is cancelled."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Do nothing, since an email is not a database change",
+                      "why_md": "That would leave the customer believing an order exists that does not. The effect on the customer still needs undoing."
+                    }
+                  ]
+                },
+                "explain_md": "A compensation does not turn back time. It makes a new change that cancels the old one in meaning: a refund for a charge, a cancellation notice for an email."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-who-decides-the-next-step-01",
+              "block": {
+                "type": "prose",
+                "title": "Who decides the next step",
+                "md": "In an **orchestrated** saga a central orchestrator tells each service what to do next. In a choreographed saga there is no controller: each service reacts to an event from the previous step and publishes its own. Orchestration keeps the flow in one place. Choreography has no central part, but the flow is spread across services."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-who-decides-the-next-step-02",
+              "block": {
+                "type": "compare",
+                "title": "Orchestration and choreography",
+                "columns": [
+                  "",
+                  "Orchestration",
+                  "Choreography"
+                ],
+                "rows": [
+                  [
+                    "Who decides the next step",
+                    "A central orchestrator",
+                    "Each service, reacting to events"
+                  ],
+                  [
+                    "What starts a step",
+                    "A command from the orchestrator",
+                    "An event from the previous step"
+                  ],
+                  [
+                    "Where the flow is written",
+                    "One place",
+                    "Spread across the services"
+                  ],
+                  [
+                    "Easy to follow end to end",
+                    "Yes",
+                    "Harder"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-sagas-no-locks-so-halfway-states-show-01",
+              "block": {
+                "type": "prose",
+                "title": "No locks, so halfway states are visible",
+                "md": "Unlike two-phase commit, a saga holds no locks across its steps. While it runs, other requests can see the middle state: stock reserved, card not yet charged.\n\nA saga also repeats work. A step or compensation may be retried after a timeout, so each must be idempotent, for example by carrying an idempotency key."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-what-a-second-customer-sees-01",
+              "block": {
+                "type": "prose",
+                "title": "What a second customer sees",
+                "md": "A saga has reserved the last chair but has not charged the card yet."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-what-a-second-customer-sees-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-pick-halfway",
+                "form": "pick",
+                "prompt_md": "A second customer looks at that chair. What do they see?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The stock already reduced, though it may be released later",
+                      "correct": true,
+                      "why_md": "Right. The reservation is committed and visible, since the saga holds no lock. The compensation may release it later."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Nothing new: the first order locks the chair until it finishes",
+                      "misconception": "mc-saga-holds-locks",
+                      "why_md": "That would mean the saga holds locks across steps. That is two-phase commit, not a saga."
+                    },
+                    {
+                      "id": "c",
+                      "md": "An error, because the chair is mid-transaction",
+                      "why_md": "That would mean other requests are blocked. A saga blocks no one, so the reader sees the committed reservation."
+                    }
+                  ]
+                },
+                "explain_md": "Each step commits on its own, so its effect is visible at once. Designs show a pending state, such as a reserved item, to cover the gap."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A saga's third step fails after two steps succeeded. Which actions run, and in what order?",
+                "points": [
+                  "A saga is local transactions, each with a compensation that undoes its effect with a new action.",
+                  "Orchestration: a central controller directs the steps. Choreography: services react to each other's events.",
+                  "A saga holds no locks, so others see halfway states, and its steps must be idempotent."
+                ],
+                "pitfall": "A compensation is not a rollback. The earlier step really committed, so you undo its effect with a new transaction."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "When a compensation itself fails",
+                "md": "A compensation must not be left undone, or the system stays inconsistent. Because compensations are idempotent, the saga retries a failed one, with backoff and a limit. If it keeps failing, the saga parks the order for a person to fix, for example in a dead-letter queue, and raises an alert."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Publishing each step's event reliably",
+                "md": "A step must save its local change and tell the next step. If it saves, then crashes before publishing, the saga stalls. A transactional outbox fixes this: the event is written in the same local transaction as the change, and a separate process publishes it later. The next step may receive the event more than once, so it must be idempotent."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Saga or two-phase commit in an interview",
+                "md": "Two-phase commit gives atomicity and isolation across a few tightly coupled databases, at the cost of locks and blocking. A saga gives up isolation but holds no locks across services, so it suits long-running business flows. Name the trade: with a saga you design for visible halfway states, such as a pending status, and write a compensation for every step."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

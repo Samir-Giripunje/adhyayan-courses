@@ -1,4 +1,483 @@
 {
+  "hook": {
+    "md": "A gateway checks each request's login token, then forwards it to the orders service. Asha is logged in and owns order 1001. She requests order 1002, which belongs to someone else. Her token is valid.",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-orders-response",
+      "form": "pick",
+      "prompt_md": "What should the orders service do with this request?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Return order 1002",
+            "why_md": "That would mean a valid token is permission for everything. Any logged-in user could read every order by changing the number.",
+            "misconception": "mc-gateway-checks-enough"
+          },
+          {
+            "id": "b",
+            "md": "Refuse with 403",
+            "why_md": "The caller is known, but this order is not hers. Denying a known caller is a 403.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "Refuse with 401",
+            "why_md": "A 401 means the caller could not be identified. Asha was identified; the token is valid.",
+            "misconception": "mc-401-403-swap"
+          }
+        ]
+      },
+      "explain_md": "The token proves who Asha is, not what she may open. The orders service owns the data, so it must check that order 1002 is hers."
+    }
+  },
+  "answer": "**Authentication** proves who is calling, and **authorization** decides whether that caller may do this action on this one resource. Encryption and abuse limits protect the same requests.",
+  "flow": [
+    {
+      "id": "s-valid-token-not-permission",
+      "kind": "example",
+      "title": "A valid token is not permission",
+      "md": "Asha sends `GET /orders/1002` with her **access token**: a signed string that says who she is and when it expires.\n\n1. The gateway checks the signature, the expiry and the audience (the service the token is for). A bad token gets 401.\n2. It forwards the request with Asha's verified identity.\n3. The orders service sees that Ben owns order 1002, so it answers 403.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-token-then-owner",
+        "kind": "sequence",
+        "title": "Asha asks for Ben's order",
+        "alt": "Asha's request and token reach the gateway, which checks the token and passes her identity to the orders service. The orders service sees the order belongs to Ben and answers 403, which comes back to Asha.",
+        "spec": {
+          "participants": [
+            {
+              "id": "c",
+              "label": "Asha"
+            },
+            {
+              "id": "g",
+              "label": "Gateway"
+            },
+            {
+              "id": "o",
+              "label": "Orders service"
+            }
+          ],
+          "messages": [
+            {
+              "from": "c",
+              "to": "g",
+              "label": "request + token",
+              "step": 1
+            },
+            {
+              "from": "g",
+              "to": "g",
+              "kind": "note",
+              "label": "signature, expiry, audience",
+              "step": 1
+            },
+            {
+              "from": "g",
+              "to": "o",
+              "label": "request + identity",
+              "step": 2
+            },
+            {
+              "from": "o",
+              "to": "o",
+              "kind": "note",
+              "label": "Ben owns 1002",
+              "step": 3
+            },
+            {
+              "from": "o",
+              "to": "g",
+              "kind": "reply",
+              "label": "403",
+              "step": 3
+            },
+            {
+              "from": "g",
+              "to": "c",
+              "kind": "reply",
+              "label": "403",
+              "step": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-gateway-says-who-owner-decides",
+      "kind": "explain",
+      "title": "The gateway says who; the owner decides",
+      "md": "Authentication is knowing who the caller is. It is checked once, at the gateway. Authorization is deciding whether that caller may do this action on this resource. Only the service that owns the data knows who owns order 1002, so only it can check.\n\nSkip that check, and any logged-in user can read every order."
+    },
+    {
+      "id": "s-sort-401-403",
+      "kind": "try",
+      "title": "Sort the five failed requests",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-401-403",
+        "form": "sort",
+        "prompt_md": "Which status does each failed request get?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "401",
+              "label": "401"
+            },
+            {
+              "id": "403",
+              "label": "403"
+            }
+          ],
+          "items": [
+            {
+              "id": "a",
+              "md": "The token expired yesterday",
+              "bucket": "401",
+              "why_md": "An expired token no longer proves who the caller is, so authentication fails."
+            },
+            {
+              "id": "b",
+              "md": "No token at all",
+              "bucket": "401",
+              "why_md": "Without a token the caller is unknown, so authentication fails."
+            },
+            {
+              "id": "c",
+              "md": "A valid token, asking for another user's file",
+              "bucket": "403",
+              "why_md": "The caller is known, but the file is not theirs, so authorization fails."
+            },
+            {
+              "id": "d",
+              "md": "A valid token of a normal user, calling an admin-only action",
+              "bucket": "403",
+              "why_md": "The caller is known and is not allowed this action, so authorization fails."
+            },
+            {
+              "id": "e",
+              "md": "The token was edited, so its signature fails",
+              "bucket": "401",
+              "why_md": "A bad signature means the token cannot be trusted, so the caller is not established."
+            }
+          ]
+        },
+        "explain_md": "401: the gateway could not establish who is calling. 403: the caller is known but not allowed."
+      }
+    },
+    {
+      "id": "s-encrypt-limit-least-privilege",
+      "kind": "explain",
+      "title": "Encrypt every hop and limit the damage",
+      "md": "Three more controls guard the same request.\n\n1. Encrypt in transit. Use TLS from the client to the edge, and TLS or mTLS between services. If TLS ends at the load balancer, the next hop is plain unless you re-encrypt it.\n2. Limit abuse. Rate limit per user or per key, and validate input before using it.\n3. **Least privilege** means each service holds only the access its job needs.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-controls-on-path",
+        "kind": "architecture",
+        "title": "Where each control sits",
+        "alt": "A client sends a request over TLS to the gateway, which rate limits and validates it. The gateway forwards it over TLS or mTLS to the orders service. The orders service reaches its database with a credential that only covers orders.",
+        "spec": {
+          "nodes": [
+            {
+              "id": "c",
+              "type": "client",
+              "label": "Client"
+            },
+            {
+              "id": "g",
+              "type": "service",
+              "label": "Gateway",
+              "sub": "rate limit, validate",
+              "step": 2
+            },
+            {
+              "id": "o",
+              "type": "service",
+              "label": "Orders service"
+            },
+            {
+              "id": "d",
+              "type": "db",
+              "label": "Orders database",
+              "sub": "orders-only login"
+            }
+          ],
+          "edges": [
+            {
+              "from": "c",
+              "to": "g",
+              "label": "TLS",
+              "step": 1
+            },
+            {
+              "from": "g",
+              "to": "o",
+              "label": "TLS or mTLS",
+              "step": 1
+            },
+            {
+              "from": "o",
+              "to": "d",
+              "label": "limited credential",
+              "step": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-fix-the-leaky-worker",
+      "kind": "try",
+      "title": "Fix the worker's credentials",
+      "turn": {
+        "type": "turn",
+        "id": "tn-worker-credentials",
+        "form": "pick",
+        "prompt_md": "A worker only sends emails, but holds the database admin password. If it leaks, what is the best fix?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Give it a login that can only read the one table it needs",
+              "why_md": "The leaked login can now do very little. Each service gets only the access its job needs.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "Rate limit the worker",
+              "why_md": "That slows requests, but a leaked admin password still lets an attacker do anything.",
+              "misconception": "mc-rate-limit-is-privilege"
+            },
+            {
+              "id": "c",
+              "md": "Encrypt the worker's traffic with mTLS",
+              "why_md": "That protects data in transit. The leaked password still works for anyone who holds it."
+            },
+            {
+              "id": "d",
+              "md": "Move the admin password to the gateway",
+              "why_md": "That shifts the powerful secret to another place that does not need it."
+            }
+          ]
+        },
+        "explain_md": "Least privilege shrinks what a leak can do. Rate limits and encryption help, but neither removes the admin power."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "The token is valid. Why must the orders service still check access?",
+    "points": [
+      "Authentication says who is calling; authorization says what they may do to this resource.",
+      "The gateway checks the token once (401 if bad); the owning service decides access (403).",
+      "Encrypt every hop, rate limit each caller, and give each service only the access it needs."
+    ],
+    "pitfall": "A valid token at the gateway is not permission. If the owning service skips its check, any logged-in user can read other users' data."
+  },
+  "deeper": [
+    {
+      "title": "What an access token carries",
+      "md": "A common format is the JWT. It holds the user id, an expiry time and the audience, signed by the login service. The gateway checks the signature with the login service's public key, so it needs no database call per request. A signed token is hard to cancel before it expires, so lifetimes are kept short."
+    },
+    {
+      "title": "Interview angle: say where each check lives",
+      "md": "For a URL shortener, walk the request path aloud. TLS at the edge. The gateway checks the token and the per-key rate limit. The service checks that the caller owns the link before editing or deleting it. The database login can touch only the links table."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "The order of the checks and who answers 403 is steps over time; a sequence shows the gateway passing on and the owner refusing."
+  },
+  "glossary": [
+    {
+      "term": "authentication",
+      "md": "Establishing who the caller is, for example by checking a signed token. Failure gets 401."
+    },
+    {
+      "term": "authorization",
+      "md": "Deciding whether a known caller may do this action on this specific resource. Failure gets 403."
+    },
+    {
+      "term": "access token",
+      "md": "A signed string, issued after login, that states who the caller is, when it expires and which service it is for."
+    },
+    {
+      "term": "least privilege",
+      "md": "Giving each service or user only the access its job needs, so a leaked credential can do little."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-gateway-checks-enough",
+      "statement": "If the gateway validated the token, internal services need no authorization check.",
+      "tags": [
+        "kc-authn-vs-authz",
+        "kc-token-at-ingress"
+      ]
+    },
+    {
+      "id": "mc-401-403-swap",
+      "statement": "A known user who is denied access gets 401.",
+      "tags": [
+        "kc-token-at-ingress"
+      ]
+    },
+    {
+      "id": "mc-tls-lb-covers-all",
+      "statement": "TLS ending at the load balancer encrypts the whole path to the database.",
+      "tags": [
+        "kc-transport-and-abuse"
+      ]
+    },
+    {
+      "id": "mc-rate-limit-is-privilege",
+      "statement": "Rate limiting a service limits what a leaked credential can do.",
+      "tags": [
+        "kc-transport-and-abuse"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-security-401-or-403",
+      "beat": "b-lesson",
+      "question": "Is it 401 or 403 when a known user is denied?",
+      "match": [
+        "401 or 403",
+        "unauthorized",
+        "forbidden",
+        "which status"
+      ],
+      "answer_md": "403. A 401 means the caller could not be identified: no token, an expired token or a bad signature. A 403 means the caller is known but not allowed this action.",
+      "deeper_md": "The name 401 Unauthorized is misleading: it is about authentication, not authorization.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Unknown caller or known caller",
+        "md": "No token: who is this? 401. Valid token, someone else's file: I know you, and no. 403.",
+        "verify": {
+          "id": "q-br-security-401-403",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-token-at-ingress"
+          ],
+          "prompt_md": "A valid token asks to delete a file it does not own. Which status?",
+          "options": [
+            {
+              "id": "a",
+              "md": "403",
+              "correct": true,
+              "why_md": "Right. The caller is known; this action is not allowed."
+            },
+            {
+              "id": "b",
+              "md": "401",
+              "correct": false,
+              "why_md": "That would mean the caller is unknown, but the token was valid."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-security-check-twice",
+      "beat": "b-lesson",
+      "question": "The gateway already checked the token. Why check again?",
+      "match": [
+        "check again",
+        "check twice",
+        "gateway already",
+        "duplicate check"
+      ],
+      "answer_md": "The gateway checks who you are. It does not know who owns order 1002; only the orders service does. That check is authorization, and it belongs where the data lives.",
+      "deeper_md": "Services may also be reached by other paths, such as other internal services, that skip the gateway.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Who knows what",
+        "md": "Gateway knows: the token is valid and belongs to Asha. Orders service knows: order 1002 belongs to Ben. Only the second fact decides the answer.",
+        "verify": {
+          "id": "q-br-security-check-twice",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-authn-vs-authz"
+          ],
+          "prompt_md": "Which service can tell that order 1002 belongs to Ben?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The orders service, which owns the data",
+              "correct": true,
+              "why_md": "Right. Ownership is stored with the data, so that service decides."
+            },
+            {
+              "id": "b",
+              "md": "The gateway, which checked the token",
+              "correct": false,
+              "why_md": "The token says who Asha is. It does not say who owns each order."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-security-tls-lb",
+      "beat": "b-lesson",
+      "question": "If TLS ends at the load balancer, is traffic to the app servers encrypted?",
+      "match": [
+        "tls ends",
+        "terminates at the load balancer",
+        "encrypted to app servers",
+        "behind the load balancer"
+      ],
+      "answer_md": "Not unless you re-encrypt it. After TLS termination the load balancer forwards plain HTTP unless it opens a new TLS connection to the backend. A payments system should use TLS or mTLS on that hop.",
+      "deeper_md": "Inside a private network the hop is harder to reach, but not safe from every attacker.",
+      "bridge": {
+        "kind": "zoom-in",
+        "title": "Two hops, two answers",
+        "md": "Client to load balancer: TLS, encrypted. Load balancer to app server: plain HTTP unless re-encrypted.",
+        "verify": {
+          "id": "q-br-security-tls-lb",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-transport-and-abuse"
+          ],
+          "prompt_md": "TLS ends at the load balancer, which sends plain HTTP onward. Is the hop to the app server encrypted?",
+          "options": [
+            {
+              "id": "a",
+              "md": "No, unless it is re-encrypted",
+              "correct": true,
+              "why_md": "Right. Termination decrypts the traffic at the load balancer."
+            },
+            {
+              "id": "b",
+              "md": "Yes, the client's TLS covers it",
+              "correct": false,
+              "why_md": "The client's TLS connection ended at the load balancer."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-security-token-revocation",
+      "kind": "implementation",
+      "title": "Cancelling a token before it expires",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-security-oauth-flows",
+      "kind": "adjacent",
+      "title": "How a login service issues tokens",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-security-overview",
   "version": 1,
@@ -71,5 +550,349 @@
       "entry": "mtls/why-use-mtls"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-security-overview"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Security overview: authn, authz, encryption, abuse",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Security overview: authn, authz, encryption, abuse",
+          "kcs": [
+            "kc-authn-vs-authz",
+            "kc-token-at-ingress",
+            "kc-transport-and-abuse"
+          ],
+          "est_minutes": 25,
+          "blocks": [
+            {
+              "id": "blk-sd-security-overview-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A gateway checks each request's login token, then forwards it to the orders service. Asha is logged in and owns order 1001. She requests order 1002, which belongs to someone else. Her token is valid."
+              }
+            },
+            {
+              "id": "blk-sd-security-overview-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-orders-response",
+                "form": "pick",
+                "prompt_md": "What should the orders service do with this request?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Return order 1002",
+                      "why_md": "That would mean a valid token is permission for everything. Any logged-in user could read every order by changing the number.",
+                      "misconception": "mc-gateway-checks-enough"
+                    },
+                    {
+                      "id": "b",
+                      "md": "Refuse with 403",
+                      "why_md": "The caller is known, but this order is not hers. Denying a known caller is a 403.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Refuse with 401",
+                      "why_md": "A 401 means the caller could not be identified. Asha was identified; the token is valid.",
+                      "misconception": "mc-401-403-swap"
+                    }
+                  ]
+                },
+                "explain_md": "The token proves who Asha is, not what she may open. The orders service owns the data, so it must check that order 1002 is hers."
+              }
+            },
+            {
+              "id": "blk-sd-security-overview-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "**Authentication** proves who is calling, and **authorization** decides whether that caller may do this action on this one resource. Encryption and abuse limits protect the same requests."
+              }
+            },
+            {
+              "id": "blk-sd-security-overview-valid-token-not-permission-01",
+              "block": {
+                "type": "prose",
+                "title": "A valid token is not permission",
+                "md": "Asha sends `GET /orders/1002` with her **access token**: a signed string that says who she is and when it expires.\n\n1. The gateway checks the signature, the expiry and the audience (the service the token is for). A bad token gets 401.\n2. It forwards the request with Asha's verified identity.\n3. The orders service sees that Ben owns order 1002, so it answers 403."
+              }
+            },
+            {
+              "id": "blk-sd-security-overview-valid-token-not-permission-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-token-then-owner",
+                "kind": "sequence",
+                "title": "Asha asks for Ben's order",
+                "alt": "Asha's request and token reach the gateway, which checks the token and passes her identity to the orders service. The orders service sees the order belongs to Ben and answers 403, which comes back to Asha.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "c",
+                      "label": "Asha"
+                    },
+                    {
+                      "id": "g",
+                      "label": "Gateway"
+                    },
+                    {
+                      "id": "o",
+                      "label": "Orders service"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "c",
+                      "to": "g",
+                      "label": "request + token",
+                      "step": 1
+                    },
+                    {
+                      "from": "g",
+                      "to": "g",
+                      "kind": "note",
+                      "label": "signature, expiry, audience",
+                      "step": 1
+                    },
+                    {
+                      "from": "g",
+                      "to": "o",
+                      "label": "request + identity",
+                      "step": 2
+                    },
+                    {
+                      "from": "o",
+                      "to": "o",
+                      "kind": "note",
+                      "label": "Ben owns 1002",
+                      "step": 3
+                    },
+                    {
+                      "from": "o",
+                      "to": "g",
+                      "kind": "reply",
+                      "label": "403",
+                      "step": 3
+                    },
+                    {
+                      "from": "g",
+                      "to": "c",
+                      "kind": "reply",
+                      "label": "403",
+                      "step": 3
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-security-overview-gateway-says-who-owner-decides-01",
+              "block": {
+                "type": "prose",
+                "title": "The gateway says who; the owner decides",
+                "md": "Authentication is knowing who the caller is. It is checked once, at the gateway. Authorization is deciding whether that caller may do this action on this resource. Only the service that owns the data knows who owns order 1002, so only it can check.\n\nSkip that check, and any logged-in user can read every order."
+              }
+            },
+            {
+              "id": "blk-sd-security-overview-sort-401-403-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-401-403",
+                "form": "sort",
+                "prompt_md": "Which status does each failed request get?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "401",
+                      "label": "401"
+                    },
+                    {
+                      "id": "403",
+                      "label": "403"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "a",
+                      "md": "The token expired yesterday",
+                      "bucket": "401",
+                      "why_md": "An expired token no longer proves who the caller is, so authentication fails."
+                    },
+                    {
+                      "id": "b",
+                      "md": "No token at all",
+                      "bucket": "401",
+                      "why_md": "Without a token the caller is unknown, so authentication fails."
+                    },
+                    {
+                      "id": "c",
+                      "md": "A valid token, asking for another user's file",
+                      "bucket": "403",
+                      "why_md": "The caller is known, but the file is not theirs, so authorization fails."
+                    },
+                    {
+                      "id": "d",
+                      "md": "A valid token of a normal user, calling an admin-only action",
+                      "bucket": "403",
+                      "why_md": "The caller is known and is not allowed this action, so authorization fails."
+                    },
+                    {
+                      "id": "e",
+                      "md": "The token was edited, so its signature fails",
+                      "bucket": "401",
+                      "why_md": "A bad signature means the token cannot be trusted, so the caller is not established."
+                    }
+                  ]
+                },
+                "explain_md": "401: the gateway could not establish who is calling. 403: the caller is known but not allowed.",
+                "step_title": "Sort the five failed requests"
+              }
+            },
+            {
+              "id": "blk-sd-security-overview-encrypt-limit-least-privilege-01",
+              "block": {
+                "type": "prose",
+                "title": "Encrypt every hop and limit the damage",
+                "md": "Three more controls guard the same request.\n\n1. Encrypt in transit. Use TLS from the client to the edge, and TLS or mTLS between services. If TLS ends at the load balancer, the next hop is plain unless you re-encrypt it.\n2. Limit abuse. Rate limit per user or per key, and validate input before using it.\n3. **Least privilege** means each service holds only the access its job needs."
+              }
+            },
+            {
+              "id": "blk-sd-security-overview-encrypt-limit-least-privilege-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-controls-on-path",
+                "kind": "architecture",
+                "title": "Where each control sits",
+                "alt": "A client sends a request over TLS to the gateway, which rate limits and validates it. The gateway forwards it over TLS or mTLS to the orders service. The orders service reaches its database with a credential that only covers orders.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "c",
+                      "type": "client",
+                      "label": "Client"
+                    },
+                    {
+                      "id": "g",
+                      "type": "service",
+                      "label": "Gateway",
+                      "sub": "rate limit, validate",
+                      "step": 2
+                    },
+                    {
+                      "id": "o",
+                      "type": "service",
+                      "label": "Orders service"
+                    },
+                    {
+                      "id": "d",
+                      "type": "db",
+                      "label": "Orders database",
+                      "sub": "orders-only login"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "c",
+                      "to": "g",
+                      "label": "TLS",
+                      "step": 1
+                    },
+                    {
+                      "from": "g",
+                      "to": "o",
+                      "label": "TLS or mTLS",
+                      "step": 1
+                    },
+                    {
+                      "from": "o",
+                      "to": "d",
+                      "label": "limited credential",
+                      "step": 3
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-security-overview-fix-the-leaky-worker-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-worker-credentials",
+                "form": "pick",
+                "prompt_md": "A worker only sends emails, but holds the database admin password. If it leaks, what is the best fix?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Give it a login that can only read the one table it needs",
+                      "why_md": "The leaked login can now do very little. Each service gets only the access its job needs.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Rate limit the worker",
+                      "why_md": "That slows requests, but a leaked admin password still lets an attacker do anything.",
+                      "misconception": "mc-rate-limit-is-privilege"
+                    },
+                    {
+                      "id": "c",
+                      "md": "Encrypt the worker's traffic with mTLS",
+                      "why_md": "That protects data in transit. The leaked password still works for anyone who holds it."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Move the admin password to the gateway",
+                      "why_md": "That shifts the powerful secret to another place that does not need it."
+                    }
+                  ]
+                },
+                "explain_md": "Least privilege shrinks what a leak can do. Rate limits and encryption help, but neither removes the admin power.",
+                "step_title": "Fix the worker's credentials"
+              }
+            },
+            {
+              "id": "blk-sd-security-overview-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "The token is valid. Why must the orders service still check access?",
+                "points": [
+                  "Authentication says who is calling; authorization says what they may do to this resource.",
+                  "The gateway checks the token once (401 if bad); the owning service decides access (403).",
+                  "Encrypt every hop, rate limit each caller, and give each service only the access it needs."
+                ],
+                "pitfall": "A valid token at the gateway is not permission. If the owning service skips its check, any logged-in user can read other users' data."
+              }
+            },
+            {
+              "id": "blk-sd-security-overview-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "What an access token carries",
+                "md": "A common format is the JWT. It holds the user id, an expiry time and the audience, signed by the login service. The gateway checks the signature with the login service's public key, so it needs no database call per request. A signed token is hard to cancel before it expires, so lifetimes are kept short."
+              }
+            },
+            {
+              "id": "blk-sd-security-overview-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Interview angle: say where each check lives",
+                "md": "For a URL shortener, walk the request path aloud. TLS at the edge. The gateway checks the token and the per-key rate limit. The service checks that the caller owns the link before editing or deleting it. The database login can touch only the links table."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

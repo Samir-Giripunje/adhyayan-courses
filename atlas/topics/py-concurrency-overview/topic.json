@@ -1,4 +1,446 @@
 {
+  "hook": {
+    "md": "A script downloads 8 web pages one after another. Each download spends 0.5 seconds waiting for the server, so the run takes 4 seconds. Now the script starts 4 downloads at a time, in separate threads. How long should the run take?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-time",
+      "form": "number",
+      "prompt_md": "About how many seconds will 8 downloads take with 4 at a time?",
+      "spec": {
+        "min": 0,
+        "max": 4,
+        "step": 0.25,
+        "unit": "s",
+        "start": 4,
+        "answer": 1,
+        "tolerance": 0.25
+      },
+      "explain_md": "Four downloads wait together, so 8 downloads take 2 rounds. 2 rounds × 0.5 s = 1 second, instead of 8 × 0.5 s = 4 seconds."
+    }
+  },
+  "answer": "**Concurrency** is making progress on several tasks at overlapping times. A **thread** is one line of work inside a program, and the **global interpreter lock** lets only one thread run Python code at a time.",
+  "flow": [
+    {
+      "id": "s-threads-overlap-the-waiting",
+      "kind": "example",
+      "title": "Threads overlap the waiting",
+      "md": "A **thread pool** runs a function in several worker threads at once. `pool.map(f, items)` calls `f` on every item and gives the results back in the order of the items. Here each call waits 0.5 seconds, as a download would, so 8 calls on 4 workers take 2 rounds: about 1 second.",
+      "block": {
+        "type": "code",
+        "lang": "python",
+        "code": "import time\nfrom concurrent.futures import ThreadPoolExecutor\n\ndef fetch(n):\n    time.sleep(0.5)  # stands for waiting on a server\n    return n * 10\n\nwith ThreadPoolExecutor(max_workers=4) as pool:\n    print(list(pool.map(fetch, [1, 2, 3, 4, 5, 6, 7, 8])))",
+        "caption_md": "Prints [10, 20, 30, 40, 50, 60, 70, 80] after about 1 second."
+      }
+    },
+    {
+      "id": "s-predict-the-result-order",
+      "kind": "try",
+      "title": "Predict the result order",
+      "md": "Item 1 sleeps 1 second and the others 0.1 seconds. Two workers share the items, and each call prints when it finishes.",
+      "block": {
+        "type": "code",
+        "lang": "python",
+        "code": "import time\nfrom concurrent.futures import ThreadPoolExecutor\n\ndef fetch(n):\n    time.sleep(1.0 if n == 1 else 0.1)\n    print('done', n)\n    return n\n\nwith ThreadPoolExecutor(max_workers=2) as pool:\n    print(list(pool.map(fetch, [1, 2, 3])))",
+        "caption_md": "The calls finish in the order 2, 3, 1."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-map-order",
+        "form": "pick",
+        "prompt_md": "What does the final `print` show?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "[2, 3, 1]",
+              "why_md": "That would mean map returns results in the order the calls finish, but it follows the order of the items.",
+              "misconception": "mc-conc-map-finish-order"
+            },
+            {
+              "id": "b",
+              "md": "[1, 2, 3]",
+              "correct": true,
+              "why_md": "map keeps the order of the input items, even though item 1 finished last."
+            },
+            {
+              "id": "c",
+              "md": "[3, 2, 1]",
+              "why_md": "Nothing reverses the order. The results follow the items: 1, 2, 3."
+            }
+          ]
+        },
+        "explain_md": "Item 1 finished last, but map yields results in input order, so the list is [1, 2, 3]. The 'done' lines show finish order: 2, 3, 1."
+      }
+    },
+    {
+      "id": "s-the-lock-limits-computing",
+      "kind": "explain",
+      "title": "The lock lets threads overlap only waiting",
+      "md": "The global interpreter lock (GIL) lets one thread run Python code at a time. A thread that is waiting gives up its turn, so waits overlap. A thread that is computing keeps its turn, so 4 threads of pure-Python arithmetic take about as long as 1. This holds in the default CPython build.",
+      "block": {
+        "type": "compare",
+        "title": "Which work do threads speed up?",
+        "columns": [
+          "Kind of work",
+          "Example",
+          "Threads help?"
+        ],
+        "rows": [
+          [
+            "I/O-bound: mostly waiting",
+            "Downloading a page",
+            "Yes, waits overlap"
+          ],
+          [
+            "CPU-bound: mostly computing",
+            "A long pure-Python loop",
+            "No, one runs at a time"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "s-processes-use-several-cores",
+      "kind": "explain",
+      "title": "Processes run Python on several cores",
+      "md": "A **process** is a separate running copy of Python with its own interpreter and its own lock. `ProcessPoolExecutor` runs work in several processes, so CPU-bound work can use several cores. Arguments and results are sent between processes as pickled bytes, so they must be picklable. A lambda is not; a function defined at module level is.",
+      "block": {
+        "type": "code",
+        "lang": "python",
+        "code": "from concurrent.futures import ProcessPoolExecutor\n\ndef square(n):\n    return n * n\n\nif __name__ == '__main__':\n    with ProcessPoolExecutor(max_workers=4) as pool:\n        print(list(pool.map(square, [1, 2, 3, 4])))",
+        "caption_md": "Prints [1, 4, 9, 16]. The guard keeps each new process from starting the pool again."
+      }
+    },
+    {
+      "id": "s-shared-counter-loses-updates",
+      "kind": "worked",
+      "title": "A shared counter loses updates",
+      "md": "Two threads each run `count += 1` on a shared `count` that starts at 5. A `threading.Lock` makes threads take turns on a block of code.",
+      "block": {
+        "type": "worked_example",
+        "title": "Two threads, one counter",
+        "problem_md": "Both threads add 1 at nearly the same moment. What is `count` afterwards?",
+        "steps": [
+          {
+            "md": "`count += 1` is three moves: read `count`, add 1, write the result back. It is not one indivisible step.",
+            "why_md": "A thread can be paused between any two of these moves."
+          },
+          {
+            "md": "Thread A reads 5. Before A writes, thread B also reads 5.",
+            "why_md": "Neither has written yet, so both see the old value."
+          },
+          {
+            "md": "Each thread adds 1 to the 5 it read and writes its result back.",
+            "why_md": "Both results come from the same old value."
+          },
+          {
+            "md": "With `with lock:` around the update, B waits until A has written. Then B reads the new value."
+          }
+        ],
+        "answer_md": "Without the lock, both threads overlap in the middle of the update."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-fill-counter",
+        "form": "fill",
+        "prompt_md": "Finish the sentence.",
+        "spec": {
+          "text": "Without the lock, `count` ends at {{1}}. With the lock, it ends at {{2}}.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "6",
+              "options": [
+                "6",
+                "7",
+                "5"
+              ]
+            },
+            {
+              "id": "2",
+              "answer": "7",
+              "options": [
+                "6",
+                "7",
+                "10"
+              ]
+            }
+          ]
+        },
+        "explain_md": "Without the lock both threads write 5 + 1 = 6, so one update is lost. With the lock they take turns: 5 → 6 → 7."
+      }
+    },
+    {
+      "id": "s-threads-or-processes",
+      "kind": "try",
+      "title": "Threads or processes?",
+      "md": "Each task is either mostly waiting or mostly computing in pure Python.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-tasks",
+        "form": "sort",
+        "prompt_md": "Which tool fits each task?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "threads",
+              "label": "Threads"
+            },
+            {
+              "id": "procs",
+              "label": "Processes"
+            }
+          ],
+          "items": [
+            {
+              "id": "t1",
+              "md": "Download 50 files from a server",
+              "bucket": "threads",
+              "why_md": "Almost all the time is spent waiting, so threads overlap the waits."
+            },
+            {
+              "id": "t2",
+              "md": "Ask 20 slow web services for data",
+              "bucket": "threads",
+              "why_md": "The time is spent waiting for replies, which threads overlap."
+            },
+            {
+              "id": "t3",
+              "md": "Resize 1,000 images in pure Python",
+              "bucket": "procs",
+              "why_md": "The time is computing, and the GIL stops threads from sharing it."
+            },
+            {
+              "id": "t4",
+              "md": "Run a long simulation for 8 parameter sets",
+              "bucket": "procs",
+              "why_md": "Pure-Python computing needs separate processes to use several cores."
+            },
+            {
+              "id": "t5",
+              "md": "Wait for 100 database replies",
+              "bucket": "threads",
+              "why_md": "Waiting for replies is I/O-bound, so threads help."
+            },
+            {
+              "id": "t6",
+              "md": "Count primes below 10 million in pure Python",
+              "bucket": "procs",
+              "why_md": "This is CPU-bound, so only separate processes run it on several cores."
+            }
+          ]
+        },
+        "explain_md": "Waiting work gains from threads because waits overlap. Computing work needs processes, because each process has its own interpreter and lock."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A task is slow. How do you decide between threads and processes?",
+    "points": [
+      "Threads overlap waiting, so they speed up I/O-bound work, not pure-Python computing.",
+      "Processes have separate interpreters, so CPU-bound work can use several cores. Arguments and results must be picklable.",
+      "`map` returns results in input order. `count += 1` on shared data can lose updates unless a `Lock` guards it."
+    ],
+    "pitfall": "More threads do not speed up pure-Python computing. Match the tool to the work: threads for waiting, processes for computing."
+  },
+  "deeper": [
+    {
+      "title": "What the GIL rule does not cover",
+      "md": "The rule is about pure-Python code in the default CPython build. Some extension code, such as parts of NumPy, releases the lock while it works, so threads can help with some computing inside it. Recent Python versions also offer an optional build without the GIL. Check which build and library you use before assuming either way."
+    },
+    {
+      "title": "Processes are not free",
+      "md": "Starting a process takes time, and every argument and result is pickled and copied between processes. For tiny tasks, that cost can be larger than the work, so a process pool can be slower than a plain loop. Processes pay off when each task computes for a noticeable time, such as a second."
+    }
+  ],
+  "visual_fit": {
+    "kind": "compare",
+    "why": "The split between waiting work and computing work is a short contrast, which a small table shows."
+  },
+  "glossary": [
+    {
+      "term": "concurrency",
+      "md": "Making progress on several tasks at overlapping times, for example by waiting for several servers at once."
+    },
+    {
+      "term": "thread",
+      "md": "One line of work inside a program. Threads in the same program share its data."
+    },
+    {
+      "term": "global interpreter lock",
+      "md": "The GIL: a lock in the default CPython build that lets only one thread run Python code at a time."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-conc-threads-speed-cpu",
+      "statement": "More threads make any Python program faster.",
+      "tags": [
+        "kc-gil-io-vs-cpu"
+      ]
+    },
+    {
+      "id": "mc-conc-map-finish-order",
+      "statement": "executor.map returns results in the order the tasks finish.",
+      "tags": [
+        "kc-executor-map-order"
+      ]
+    },
+    {
+      "id": "mc-conc-increment-atomic",
+      "statement": "count += 1 is one indivisible step, so threads cannot disturb each other.",
+      "tags": [
+        "kc-race-condition-lock"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-conc-why-gil",
+      "beat": "b-lesson",
+      "question": "Why does Python have a GIL at all?",
+      "match": [
+        "why a gil",
+        "why does python have",
+        "gil exist",
+        "purpose of the gil"
+      ],
+      "answer_md": "It keeps the memory management of CPython simple and safe by letting one thread run Python code at a time. The cost is that threads cannot run Python code in parallel.",
+      "deeper_md": "Some libraries release the lock while they do heavy work.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Waiting and computing",
+        "md": "A thread that waits for a server gives the lock to another thread. A thread that computes holds it. That is why threads help with waiting but not with computing.",
+        "verify": {
+          "id": "q-br-conc-gil",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-gil-io-vs-cpu"
+          ],
+          "prompt_md": "A pure-Python loop takes 4 seconds. About how long do 4 threads take to run 4 copies of it?",
+          "options": [
+            {
+              "id": "a",
+              "md": "About 1 second",
+              "correct": false,
+              "why_md": "That would need 4 threads to compute at once, which the GIL does not allow."
+            },
+            {
+              "id": "b",
+              "md": "About 16 seconds",
+              "correct": true,
+              "why_md": "Right. The threads take turns, so the 4 copies run one after another: 4 × 4 s."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-conc-more-threads",
+      "beat": "b-lesson",
+      "question": "Would 100 threads make 8 downloads faster than 4 threads?",
+      "match": [
+        "more threads",
+        "100 threads",
+        "how many threads",
+        "number of workers"
+      ],
+      "answer_md": "Only up to a point. With 8 workers all 8 downloads wait together, so the run takes about 0.5 seconds. Workers beyond 8 have nothing to do.",
+      "deeper_md": "Each thread also uses some memory, so a huge pool has a cost.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Rounds of waiting",
+        "md": "10 downloads of 0.2 seconds on 5 workers take 2 rounds: 2 × 0.2 = 0.4 seconds. On 10 workers they take 1 round: 0.2 seconds.",
+        "verify": {
+          "id": "q-br-conc-rounds",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-gil-io-vs-cpu"
+          ],
+          "prompt_md": "12 downloads wait 0.5 seconds each, on 4 worker threads. About how long is the run?",
+          "options": [
+            {
+              "id": "a",
+              "md": "About 1.5 seconds",
+              "correct": true,
+              "why_md": "Right. 12 ÷ 4 = 3 rounds of 0.5 s."
+            },
+            {
+              "id": "b",
+              "md": "About 0.5 seconds",
+              "correct": false,
+              "why_md": "That needs 12 workers, so every download could wait together."
+            },
+            {
+              "id": "c",
+              "md": "About 6 seconds",
+              "correct": false,
+              "why_md": "That is every download one after another: 12 × 0.5 s."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-conc-lambda-pickle",
+      "beat": "b-lesson",
+      "question": "Why can't I pass a lambda to a process pool?",
+      "match": [
+        "lambda",
+        "pickle",
+        "picklable",
+        "process pool error"
+      ],
+      "answer_md": "A process pool sends the function to another process as pickled bytes. A lambda has no importable name, so pickling it fails. Use a function defined with `def` at module level.",
+      "deeper_md": "Pickling a function stores its name, and the other process looks it up.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Named and unnamed functions",
+        "md": "`def square(n)` at module level has a name the other process can find. `lambda n: n * n` has none, so it fails to pickle.",
+        "verify": {
+          "id": "q-br-conc-pickle",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-processes-for-cpu"
+          ],
+          "prompt_md": "Which can be given to `ProcessPoolExecutor().map`?",
+          "options": [
+            {
+              "id": "a",
+              "md": "`lambda n: n * n`",
+              "correct": false,
+              "why_md": "A lambda cannot be pickled, so the pool raises an error."
+            },
+            {
+              "id": "b",
+              "md": "`square`, defined with `def` at module level",
+              "correct": true,
+              "why_md": "Right. It has a name the other process can find."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-conc-free-threaded",
+      "kind": "frontier",
+      "title": "Python without the GIL",
+      "level": 3,
+      "status": "stub"
+    },
+    {
+      "id": "dt-conc-as-completed",
+      "kind": "implementation",
+      "title": "Getting results as they finish",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "py-concurrency-overview",
   "version": 1,
@@ -67,5 +509,350 @@
       "entry": "concurrency/multiprocessing"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "py-concurrency-overview/exit-1",
+    "py-concurrency-overview/exit-2",
+    "py-concurrency-overview/exit-3",
+    "py-concurrency-overview/exit-4"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-py-concurrency-overview"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Concurrency: threads, processes and the GIL",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Concurrency: threads, processes and the GIL",
+          "kcs": [
+            "kc-gil-io-vs-cpu",
+            "kc-processes-for-cpu",
+            "kc-executor-map-order",
+            "kc-race-condition-lock"
+          ],
+          "est_minutes": 10,
+          "blocks": [
+            {
+              "id": "blk-py-concurrency-overview-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A script downloads 8 web pages one after another. Each download spends 0.5 seconds waiting for the server, so the run takes 4 seconds. Now the script starts 4 downloads at a time, in separate threads. How long should the run take?"
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-time",
+                "form": "number",
+                "prompt_md": "About how many seconds will 8 downloads take with 4 at a time?",
+                "spec": {
+                  "min": 0,
+                  "max": 4,
+                  "step": 0.25,
+                  "unit": "s",
+                  "start": 4,
+                  "answer": 1,
+                  "tolerance": 0.25
+                },
+                "explain_md": "Four downloads wait together, so 8 downloads take 2 rounds. 2 rounds × 0.5 s = 1 second, instead of 8 × 0.5 s = 4 seconds."
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "**Concurrency** is making progress on several tasks at overlapping times. A **thread** is one line of work inside a program, and the **global interpreter lock** lets only one thread run Python code at a time."
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-threads-overlap-the-waiting-01",
+              "block": {
+                "type": "prose",
+                "title": "Threads overlap the waiting",
+                "md": "A **thread pool** runs a function in several worker threads at once. `pool.map(f, items)` calls `f` on every item and gives the results back in the order of the items. Here each call waits 0.5 seconds, as a download would, so 8 calls on 4 workers take 2 rounds: about 1 second."
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-threads-overlap-the-waiting-02",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "import time\nfrom concurrent.futures import ThreadPoolExecutor\n\ndef fetch(n):\n    time.sleep(0.5)  # stands for waiting on a server\n    return n * 10\n\nwith ThreadPoolExecutor(max_workers=4) as pool:\n    print(list(pool.map(fetch, [1, 2, 3, 4, 5, 6, 7, 8])))",
+                "caption_md": "Prints [10, 20, 30, 40, 50, 60, 70, 80] after about 1 second."
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-predict-the-result-order-01",
+              "block": {
+                "type": "prose",
+                "title": "Predict the result order",
+                "md": "Item 1 sleeps 1 second and the others 0.1 seconds. Two workers share the items, and each call prints when it finishes."
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-predict-the-result-order-02",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "import time\nfrom concurrent.futures import ThreadPoolExecutor\n\ndef fetch(n):\n    time.sleep(1.0 if n == 1 else 0.1)\n    print('done', n)\n    return n\n\nwith ThreadPoolExecutor(max_workers=2) as pool:\n    print(list(pool.map(fetch, [1, 2, 3])))",
+                "caption_md": "The calls finish in the order 2, 3, 1."
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-predict-the-result-order-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-map-order",
+                "form": "pick",
+                "prompt_md": "What does the final `print` show?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "[2, 3, 1]",
+                      "why_md": "That would mean map returns results in the order the calls finish, but it follows the order of the items.",
+                      "misconception": "mc-conc-map-finish-order"
+                    },
+                    {
+                      "id": "b",
+                      "md": "[1, 2, 3]",
+                      "correct": true,
+                      "why_md": "map keeps the order of the input items, even though item 1 finished last."
+                    },
+                    {
+                      "id": "c",
+                      "md": "[3, 2, 1]",
+                      "why_md": "Nothing reverses the order. The results follow the items: 1, 2, 3."
+                    }
+                  ]
+                },
+                "explain_md": "Item 1 finished last, but map yields results in input order, so the list is [1, 2, 3]. The 'done' lines show finish order: 2, 3, 1."
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-the-lock-limits-computing-01",
+              "block": {
+                "type": "prose",
+                "title": "The lock lets threads overlap only waiting",
+                "md": "The global interpreter lock (GIL) lets one thread run Python code at a time. A thread that is waiting gives up its turn, so waits overlap. A thread that is computing keeps its turn, so 4 threads of pure-Python arithmetic take about as long as 1. This holds in the default CPython build."
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-the-lock-limits-computing-02",
+              "block": {
+                "type": "compare",
+                "title": "Which work do threads speed up?",
+                "columns": [
+                  "Kind of work",
+                  "Example",
+                  "Threads help?"
+                ],
+                "rows": [
+                  [
+                    "I/O-bound: mostly waiting",
+                    "Downloading a page",
+                    "Yes, waits overlap"
+                  ],
+                  [
+                    "CPU-bound: mostly computing",
+                    "A long pure-Python loop",
+                    "No, one runs at a time"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-processes-use-several-cores-01",
+              "block": {
+                "type": "prose",
+                "title": "Processes run Python on several cores",
+                "md": "A **process** is a separate running copy of Python with its own interpreter and its own lock. `ProcessPoolExecutor` runs work in several processes, so CPU-bound work can use several cores. Arguments and results are sent between processes as pickled bytes, so they must be picklable. A lambda is not; a function defined at module level is."
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-processes-use-several-cores-02",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "from concurrent.futures import ProcessPoolExecutor\n\ndef square(n):\n    return n * n\n\nif __name__ == '__main__':\n    with ProcessPoolExecutor(max_workers=4) as pool:\n        print(list(pool.map(square, [1, 2, 3, 4])))",
+                "caption_md": "Prints [1, 4, 9, 16]. The guard keeps each new process from starting the pool again."
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-shared-counter-loses-updates-01",
+              "block": {
+                "type": "prose",
+                "title": "A shared counter loses updates",
+                "md": "Two threads each run `count += 1` on a shared `count` that starts at 5. A `threading.Lock` makes threads take turns on a block of code."
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-shared-counter-loses-updates-02",
+              "block": {
+                "type": "worked_example",
+                "title": "Two threads, one counter",
+                "problem_md": "Both threads add 1 at nearly the same moment. What is `count` afterwards?",
+                "steps": [
+                  {
+                    "md": "`count += 1` is three moves: read `count`, add 1, write the result back. It is not one indivisible step.",
+                    "why_md": "A thread can be paused between any two of these moves."
+                  },
+                  {
+                    "md": "Thread A reads 5. Before A writes, thread B also reads 5.",
+                    "why_md": "Neither has written yet, so both see the old value."
+                  },
+                  {
+                    "md": "Each thread adds 1 to the 5 it read and writes its result back.",
+                    "why_md": "Both results come from the same old value."
+                  },
+                  {
+                    "md": "With `with lock:` around the update, B waits until A has written. Then B reads the new value."
+                  }
+                ],
+                "answer_md": "Without the lock, both threads overlap in the middle of the update."
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-shared-counter-loses-updates-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-fill-counter",
+                "form": "fill",
+                "prompt_md": "Finish the sentence.",
+                "spec": {
+                  "text": "Without the lock, `count` ends at {{1}}. With the lock, it ends at {{2}}.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "6",
+                      "options": [
+                        "6",
+                        "7",
+                        "5"
+                      ]
+                    },
+                    {
+                      "id": "2",
+                      "answer": "7",
+                      "options": [
+                        "6",
+                        "7",
+                        "10"
+                      ]
+                    }
+                  ]
+                },
+                "explain_md": "Without the lock both threads write 5 + 1 = 6, so one update is lost. With the lock they take turns: 5 → 6 → 7."
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-threads-or-processes-01",
+              "block": {
+                "type": "prose",
+                "title": "Threads or processes?",
+                "md": "Each task is either mostly waiting or mostly computing in pure Python."
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-threads-or-processes-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-tasks",
+                "form": "sort",
+                "prompt_md": "Which tool fits each task?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "threads",
+                      "label": "Threads"
+                    },
+                    {
+                      "id": "procs",
+                      "label": "Processes"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "t1",
+                      "md": "Download 50 files from a server",
+                      "bucket": "threads",
+                      "why_md": "Almost all the time is spent waiting, so threads overlap the waits."
+                    },
+                    {
+                      "id": "t2",
+                      "md": "Ask 20 slow web services for data",
+                      "bucket": "threads",
+                      "why_md": "The time is spent waiting for replies, which threads overlap."
+                    },
+                    {
+                      "id": "t3",
+                      "md": "Resize 1,000 images in pure Python",
+                      "bucket": "procs",
+                      "why_md": "The time is computing, and the GIL stops threads from sharing it."
+                    },
+                    {
+                      "id": "t4",
+                      "md": "Run a long simulation for 8 parameter sets",
+                      "bucket": "procs",
+                      "why_md": "Pure-Python computing needs separate processes to use several cores."
+                    },
+                    {
+                      "id": "t5",
+                      "md": "Wait for 100 database replies",
+                      "bucket": "threads",
+                      "why_md": "Waiting for replies is I/O-bound, so threads help."
+                    },
+                    {
+                      "id": "t6",
+                      "md": "Count primes below 10 million in pure Python",
+                      "bucket": "procs",
+                      "why_md": "This is CPU-bound, so only separate processes run it on several cores."
+                    }
+                  ]
+                },
+                "explain_md": "Waiting work gains from threads because waits overlap. Computing work needs processes, because each process has its own interpreter and lock."
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A task is slow. How do you decide between threads and processes?",
+                "points": [
+                  "Threads overlap waiting, so they speed up I/O-bound work, not pure-Python computing.",
+                  "Processes have separate interpreters, so CPU-bound work can use several cores. Arguments and results must be picklable.",
+                  "`map` returns results in input order. `count += 1` on shared data can lose updates unless a `Lock` guards it."
+                ],
+                "pitfall": "More threads do not speed up pure-Python computing. Match the tool to the work: threads for waiting, processes for computing."
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "What the GIL rule does not cover",
+                "md": "The rule is about pure-Python code in the default CPython build. Some extension code, such as parts of NumPy, releases the lock while it works, so threads can help with some computing inside it. Recent Python versions also offer an optional build without the GIL. Check which build and library you use before assuming either way."
+              }
+            },
+            {
+              "id": "blk-py-concurrency-overview-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Processes are not free",
+                "md": "Starting a process takes time, and every argument and result is pickled and copied between processes. For tiny tasks, that cost can be larger than the work, so a process pool can be slower than a plain loop. Processes pay off when each task computes for a noticeable time, such as a second."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
