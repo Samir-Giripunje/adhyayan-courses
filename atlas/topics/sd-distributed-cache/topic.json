@@ -1,4 +1,439 @@
 {
+  "hook": {
+    "md": "A site's hot data totals 300 GB. The cache servers you can rent have 64 GB of memory each, and 20 app servers read from the cache. One cache server holds under a quarter of the data. How do you keep all 300 GB cached?",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-spread",
+      "form": "pick",
+      "prompt_md": "What is the way to keep all 300 GB in cache?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Split the keys across several cache servers",
+            "why_md": "Each key goes to one server, so the servers' memory adds up to cover all 300 GB.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "Give every app server its own full copy",
+            "why_md": "That would need 300 GB on each of 20 servers, and no server has that memory.",
+            "misconception": "mc-cache-full-copy-everywhere"
+          },
+          {
+            "id": "c",
+            "md": "Keep one 64 GB cache and drop the rest",
+            "why_md": "That leaves most of the 300 GB uncached, and the question asks for all of it."
+          }
+        ]
+      },
+      "explain_md": "One server holds 64 GB, so 300 GB needs several servers, each holding a different slice of the keys. Their memory adds up."
+    }
+  },
+  "answer": "A **distributed cache** spreads keys across several **cache nodes**, servers that each hold a slice of the data, so memory and throughput grow with the node count. A **global cache** is one such shared cache that all app servers use.",
+  "flow": [
+    {
+      "id": "s-hash-picks-the-node",
+      "kind": "example",
+      "title": "The key's hash picks its node",
+      "md": "Say the cache has 3 nodes, and a key's hash (a number made from the key) is 10. **10 mod 3** means the remainder of 10 ÷ 3, which is 1, so the key lives on node 1. Every app server does the same sum, so every server looks in the same place. Each node holds about a third of the keys, so memory and throughput add up as nodes are added.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-keys-on-nodes",
+        "kind": "architecture",
+        "title": "The hash picks the node",
+        "alt": "Two app servers send reads to a pool of three cache nodes. A key with hash 10 goes to cache node 1 from either app server, because 10 mod 3 is 1. A different key goes to cache node 2.",
+        "caption_md": "Both servers compute the same node for the same key.",
+        "spec": {
+          "nodes": [
+            {
+              "id": "a1",
+              "type": "server",
+              "label": "App server A"
+            },
+            {
+              "id": "a2",
+              "type": "server",
+              "label": "App server B"
+            },
+            {
+              "id": "n0",
+              "type": "cache",
+              "label": "Cache node 0"
+            },
+            {
+              "id": "n1",
+              "type": "cache",
+              "label": "Cache node 1"
+            },
+            {
+              "id": "n2",
+              "type": "cache",
+              "label": "Cache node 2"
+            }
+          ],
+          "edges": [
+            {
+              "from": "a1",
+              "to": "n1",
+              "label": "10 mod 3 = 1"
+            },
+            {
+              "from": "a2",
+              "to": "n1",
+              "label": "same key"
+            },
+            {
+              "from": "a2",
+              "to": "n2",
+              "label": "other key"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-count-the-nodes",
+      "kind": "try",
+      "title": "Count the nodes you need",
+      "md": "Each node has 64 GB, but only 75% of it holds data. Round up to a whole node.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-node-count",
+        "form": "number",
+        "prompt_md": "300 GB of hot data. How many cache nodes?",
+        "spec": {
+          "min": 1,
+          "max": 12,
+          "step": 1,
+          "unit": "nodes",
+          "start": 2,
+          "answer": 7,
+          "tolerance": 0.4
+        },
+        "explain_md": "64 × 0.75 = 48 GB of data per node. 300 ÷ 48 = 6.25, and 6 nodes hold only 288 GB, so round up to 7."
+      }
+    },
+    {
+      "id": "s-adding-a-node-moves-keys",
+      "kind": "explain",
+      "title": "Adding a node moves most keys",
+      "md": "With hash mod N, a key's node is the remainder of its hash divided by N. Add a node and N becomes N+1, so almost every remainder changes. A key stays only when both remainders match, about 1 key in N+1. So N/(N+1) of the keys move: going from 4 to 5 nodes moves 4/5, or 80%. Each moved key is a cache miss until it is reloaded, so the database takes a burst of reads."
+    },
+    {
+      "id": "s-count-the-moved-keys",
+      "kind": "try",
+      "title": "Count the keys that move",
+      "md": "Twenty keys have hash values 0 to 19. The cache grows from 4 nodes to 5, with hash mod N placement.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-moved-keys",
+        "form": "number",
+        "prompt_md": "How many of the 20 keys end up on a different node?",
+        "spec": {
+          "min": 0,
+          "max": 20,
+          "step": 1,
+          "unit": "keys",
+          "start": 0,
+          "answer": 16,
+          "tolerance": 0.4
+        },
+        "explain_md": "Only hashes 0, 1, 2 and 3 have the same remainder under mod 4 and mod 5. The other 16 move: 20 × 4/5 = 16."
+      }
+    },
+    {
+      "id": "s-local-or-global",
+      "kind": "explain",
+      "title": "Local is fast, global is shared",
+      "md": "A **local cache** lives in each app server's own memory. A read there needs no network hop, so it is the fastest. But 20 servers hold 20 copies, and each copy fills on its own. After a price changes, one server may show the new price while another still shows the old one. A global cache is one shared pool: every stateless server sees the same value, and pays one network hop per read.",
+      "block": {
+        "type": "compare",
+        "title": "Local cache or global cache",
+        "columns": [
+          "Question",
+          "Local cache",
+          "Global cache"
+        ],
+        "rows": [
+          [
+            "Speed",
+            "Fastest: no network hop",
+            "One network hop per read"
+          ],
+          [
+            "Copies of a key",
+            "One per app server",
+            "One shared copy"
+          ],
+          [
+            "Same view everywhere?",
+            "No: servers can disagree",
+            "Yes: all servers agree"
+          ],
+          [
+            "Memory limit",
+            "One server's memory",
+            "Grows by adding nodes"
+          ]
+        ]
+      }
+    }
+  ],
+  "recap": {
+    "ask": "Four cache nodes become five with hash mod N. Roughly what share of keys changes node, and what happens next?",
+    "points": [
+      "A distributed cache gives each key one node, so memory and throughput grow with the nodes.",
+      "Hash mod N moves N/(N+1) of keys when a node is added, and each moved key misses.",
+      "A local cache is fastest but diverges; a global cache is one shared view for one network hop."
+    ],
+    "pitfall": "Adding one node does not move just 1 key in N+1. With mod placement, most keys change node and miss together.",
+    "formula": "share of keys that move = N ÷ (N + 1)"
+  },
+  "deeper": [
+    {
+      "title": "More nodes make the reshuffle worse",
+      "md": "Adding a node moves N/(N+1) of the keys, so a bigger pool is hit harder: about 67% at 2 to 3 nodes and 90% at 9 to 10. Removing a node, for example after a failure, moves (N−1)/N of the keys. A pool tuned for a few misses suddenly misses on most reads of the moved keys, and the database can see many times its normal load until the cache refills.",
+      "visual": {
+        "type": "diagram",
+        "id": "dg-moved-share",
+        "kind": "chart",
+        "title": "Keys that move when one node is added",
+        "alt": "Bar chart of the share of keys that move when one node is added with mod placement: about 67% from 2 to 3 nodes, 80% from 4 to 5 nodes and 90% from 9 to 10 nodes.",
+        "spec": {
+          "type": "bar",
+          "x": {
+            "label": "Change in nodes",
+            "categories": [
+              "2 to 3",
+              "4 to 5",
+              "9 to 10"
+            ]
+          },
+          "y": {
+            "label": "Keys that move",
+            "unit": "%",
+            "min": 0,
+            "max": 100
+          },
+          "series": [
+            {
+              "label": "Keys that move",
+              "values": [
+                67,
+                80,
+                90
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "title": "The interview angle",
+      "md": "Name your choice and its cost. A global cache gives every server the same view of shared data such as prices, and sessions kept there let any server handle any user, so servers stay stateless. Add a small local cache only for the hottest keys that rarely change. If asked how to add nodes, say plain mod N moves most keys, and that a smarter placement scheme, covered later, moves only about 1 key in N+1."
+    }
+  ],
+  "visual_fit": {
+    "kind": "architecture",
+    "why": "The pool of nodes and the servers that reach it are a spatial layout: two servers sending the same key to the same node shows what hashing buys."
+  },
+  "glossary": [
+    {
+      "term": "distributed cache",
+      "md": "A cache that spreads its keys across several nodes, so total memory and throughput grow as nodes are added."
+    },
+    {
+      "term": "global cache",
+      "md": "One shared cache that every app server reads and writes, so all servers see the same value for a key."
+    },
+    {
+      "term": "cache node",
+      "md": "One server in a distributed cache, holding its own slice of the keys in memory."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-cache-full-copy-everywhere",
+      "statement": "A distributed cache keeps a full copy of all the data on every node.",
+      "tags": [
+        "kc-distributed-cache"
+      ]
+    },
+    {
+      "id": "mc-mod-few-keys-move",
+      "statement": "Adding one node to a mod-N cache moves only about 1 key in N+1.",
+      "tags": [
+        "kc-modulo-remap"
+      ]
+    },
+    {
+      "id": "mc-local-cache-same-view",
+      "statement": "Per-server local caches always show every server the same value.",
+      "tags": [
+        "kc-local-vs-global-cache"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-dist-cache-copies",
+      "beat": "b-lesson",
+      "question": "Does every node keep a copy of all the data?",
+      "match": [
+        "copy of all",
+        "every node",
+        "full copy",
+        "same data"
+      ],
+      "answer_md": "No. Each key lives on one node, so the nodes' memory adds up. A full copy on every node would add no capacity, because each node would hold the same 64 GB.",
+      "deeper_md": "Some systems also keep a backup copy of each slice on another node, so a failure loses less. That is extra safety on top of the slicing.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Slices or copies",
+        "md": "Four nodes with 16 GB each. Slices: each key on one node, 64 GB of keys fit. Full copies: every node holds the same 16 GB, so only 16 GB of keys fit.",
+        "verify": {
+          "id": "q-br-dist-cache-capacity",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-distributed-cache"
+          ],
+          "prompt_md": "Four cache nodes have 16 GB for data each, and each key lives on exactly one node. How much data can the pool hold at most?",
+          "options": [
+            {
+              "id": "a",
+              "md": "64 GB",
+              "correct": true,
+              "why_md": "Right. Each key sits on one node, so the four 16 GB slices add up."
+            },
+            {
+              "id": "b",
+              "md": "16 GB",
+              "correct": false,
+              "why_md": "That would mean every node holds the same data, so the nodes add no capacity."
+            },
+            {
+              "id": "c",
+              "md": "32 GB",
+              "correct": false,
+              "why_md": "That would count only two of the four nodes."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-mod-why-move",
+      "beat": "b-lesson",
+      "question": "Why does adding one node move so many keys?",
+      "match": [
+        "so many keys",
+        "adding a node",
+        "remainder",
+        "why move"
+      ],
+      "answer_md": "The node is hash mod N, and N just changed. A different divisor gives a different remainder for most hashes, so most keys now point at a node that does not hold them.",
+      "deeper_md": "Only about 1 key in N+1 keeps the same remainder, which is why N/(N+1) of the keys move.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "One key, two pool sizes",
+        "md": "A key has hash 13. With 4 nodes: 13 mod 4 = 1, so node 1. With 5 nodes: 13 mod 5 = 3, so node 3. The key moved, and node 3 has no copy yet.",
+        "verify": {
+          "id": "q-br-mod-why-move",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-modulo-remap"
+          ],
+          "prompt_md": "A key's hash is 13. With 4 nodes it sits on node 1. Which node does hash mod N pick with 5 nodes?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Node 3",
+              "correct": true,
+              "why_md": "Right. 13 mod 5 = 3, so the key now points at a node with no copy."
+            },
+            {
+              "id": "b",
+              "md": "Node 1",
+              "correct": false,
+              "why_md": "That would mean the remainder did not change when N changed."
+            },
+            {
+              "id": "c",
+              "md": "Node 4",
+              "correct": false,
+              "why_md": "13 mod 5 is 3, not 4. Node 4 is the new node, but this key does not land there."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-local-vs-global-pick",
+      "beat": "b-lesson",
+      "question": "Why not just use a local cache on every server?",
+      "match": [
+        "why not local",
+        "local cache on every",
+        "just use local",
+        "use a local cache"
+      ],
+      "answer_md": "A local cache is fast, but each server keeps its own copy. After an update, servers can disagree, and the same data sits in memory 20 times. A global cache gives one shared view.",
+      "deeper_md": "A local cache suits a few hot keys that rarely change. Shared data that must agree, such as prices, belongs in the global cache.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Two servers after a price change",
+        "md": "Server A cached the price before the change and server B after it. Local caches: A shows the old price, B the new. Global cache: both read the same entry.",
+        "verify": {
+          "id": "q-br-local-vs-global",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-local-vs-global-cache"
+          ],
+          "prompt_md": "A price changes. Two servers each hold a local copy cached at different times. What can happen?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The two servers show different prices",
+              "correct": true,
+              "why_md": "Right. Each local copy was filled on its own and is updated on its own."
+            },
+            {
+              "id": "b",
+              "md": "Both always show the new price",
+              "correct": false,
+              "why_md": "That would need one shared copy, which is what a global cache is."
+            },
+            {
+              "id": "c",
+              "md": "The cache refuses to answer",
+              "correct": false,
+              "why_md": "A cache does not refuse; it simply answers from whatever copy it holds."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-mod-share-proof",
+      "kind": "math",
+      "title": "Why exactly N/(N+1) of keys move",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-placement-fewer-moves",
+      "kind": "adjacent",
+      "title": "Placement that moves fewer keys",
+      "level": 3,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-distributed-cache",
   "version": 1,
@@ -68,5 +503,318 @@
       "entry": "caching-fundamentals/distributed-caching"
     }
   ],
-  "status": "stub"
+  "mode": "prediction",
+  "exit_ticket": [
+    "sd-distributed-cache/exit-1",
+    "sd-distributed-cache/exit-2",
+    "sd-distributed-cache/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-distributed-cache"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Distributed and global caches",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Distributed and global caches",
+          "kcs": [
+            "kc-distributed-cache",
+            "kc-modulo-remap",
+            "kc-local-vs-global-cache"
+          ],
+          "est_minutes": 25,
+          "blocks": [
+            {
+              "id": "blk-sd-distributed-cache-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A site's hot data totals 300 GB. The cache servers you can rent have 64 GB of memory each, and 20 app servers read from the cache. One cache server holds under a quarter of the data. How do you keep all 300 GB cached?"
+              }
+            },
+            {
+              "id": "blk-sd-distributed-cache-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-spread",
+                "form": "pick",
+                "prompt_md": "What is the way to keep all 300 GB in cache?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Split the keys across several cache servers",
+                      "why_md": "Each key goes to one server, so the servers' memory adds up to cover all 300 GB.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Give every app server its own full copy",
+                      "why_md": "That would need 300 GB on each of 20 servers, and no server has that memory.",
+                      "misconception": "mc-cache-full-copy-everywhere"
+                    },
+                    {
+                      "id": "c",
+                      "md": "Keep one 64 GB cache and drop the rest",
+                      "why_md": "That leaves most of the 300 GB uncached, and the question asks for all of it."
+                    }
+                  ]
+                },
+                "explain_md": "One server holds 64 GB, so 300 GB needs several servers, each holding a different slice of the keys. Their memory adds up."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-cache-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "A **distributed cache** spreads keys across several **cache nodes**, servers that each hold a slice of the data, so memory and throughput grow with the node count. A **global cache** is one such shared cache that all app servers use."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-cache-hash-picks-the-node-01",
+              "block": {
+                "type": "prose",
+                "title": "The key's hash picks its node",
+                "md": "Say the cache has 3 nodes, and a key's hash (a number made from the key) is 10. **10 mod 3** means the remainder of 10 ÷ 3, which is 1, so the key lives on node 1. Every app server does the same sum, so every server looks in the same place. Each node holds about a third of the keys, so memory and throughput add up as nodes are added."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-cache-hash-picks-the-node-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-keys-on-nodes",
+                "kind": "architecture",
+                "title": "The hash picks the node",
+                "alt": "Two app servers send reads to a pool of three cache nodes. A key with hash 10 goes to cache node 1 from either app server, because 10 mod 3 is 1. A different key goes to cache node 2.",
+                "caption_md": "Both servers compute the same node for the same key.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "a1",
+                      "type": "server",
+                      "label": "App server A"
+                    },
+                    {
+                      "id": "a2",
+                      "type": "server",
+                      "label": "App server B"
+                    },
+                    {
+                      "id": "n0",
+                      "type": "cache",
+                      "label": "Cache node 0"
+                    },
+                    {
+                      "id": "n1",
+                      "type": "cache",
+                      "label": "Cache node 1"
+                    },
+                    {
+                      "id": "n2",
+                      "type": "cache",
+                      "label": "Cache node 2"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "a1",
+                      "to": "n1",
+                      "label": "10 mod 3 = 1"
+                    },
+                    {
+                      "from": "a2",
+                      "to": "n1",
+                      "label": "same key"
+                    },
+                    {
+                      "from": "a2",
+                      "to": "n2",
+                      "label": "other key"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-distributed-cache-count-the-nodes-01",
+              "block": {
+                "type": "prose",
+                "title": "Count the nodes you need",
+                "md": "Each node has 64 GB, but only 75% of it holds data. Round up to a whole node."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-cache-count-the-nodes-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-node-count",
+                "form": "number",
+                "prompt_md": "300 GB of hot data. How many cache nodes?",
+                "spec": {
+                  "min": 1,
+                  "max": 12,
+                  "step": 1,
+                  "unit": "nodes",
+                  "start": 2,
+                  "answer": 7,
+                  "tolerance": 0.4
+                },
+                "explain_md": "64 × 0.75 = 48 GB of data per node. 300 ÷ 48 = 6.25, and 6 nodes hold only 288 GB, so round up to 7."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-cache-adding-a-node-moves-keys-01",
+              "block": {
+                "type": "prose",
+                "title": "Adding a node moves most keys",
+                "md": "With hash mod N, a key's node is the remainder of its hash divided by N. Add a node and N becomes N+1, so almost every remainder changes. A key stays only when both remainders match, about 1 key in N+1. So N/(N+1) of the keys move: going from 4 to 5 nodes moves 4/5, or 80%. Each moved key is a cache miss until it is reloaded, so the database takes a burst of reads."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-cache-count-the-moved-keys-01",
+              "block": {
+                "type": "prose",
+                "title": "Count the keys that move",
+                "md": "Twenty keys have hash values 0 to 19. The cache grows from 4 nodes to 5, with hash mod N placement."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-cache-count-the-moved-keys-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-moved-keys",
+                "form": "number",
+                "prompt_md": "How many of the 20 keys end up on a different node?",
+                "spec": {
+                  "min": 0,
+                  "max": 20,
+                  "step": 1,
+                  "unit": "keys",
+                  "start": 0,
+                  "answer": 16,
+                  "tolerance": 0.4
+                },
+                "explain_md": "Only hashes 0, 1, 2 and 3 have the same remainder under mod 4 and mod 5. The other 16 move: 20 × 4/5 = 16."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-cache-local-or-global-01",
+              "block": {
+                "type": "prose",
+                "title": "Local is fast, global is shared",
+                "md": "A **local cache** lives in each app server's own memory. A read there needs no network hop, so it is the fastest. But 20 servers hold 20 copies, and each copy fills on its own. After a price changes, one server may show the new price while another still shows the old one. A global cache is one shared pool: every stateless server sees the same value, and pays one network hop per read."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-cache-local-or-global-02",
+              "block": {
+                "type": "compare",
+                "title": "Local cache or global cache",
+                "columns": [
+                  "Question",
+                  "Local cache",
+                  "Global cache"
+                ],
+                "rows": [
+                  [
+                    "Speed",
+                    "Fastest: no network hop",
+                    "One network hop per read"
+                  ],
+                  [
+                    "Copies of a key",
+                    "One per app server",
+                    "One shared copy"
+                  ],
+                  [
+                    "Same view everywhere?",
+                    "No: servers can disagree",
+                    "Yes: all servers agree"
+                  ],
+                  [
+                    "Memory limit",
+                    "One server's memory",
+                    "Grows by adding nodes"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-distributed-cache-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Four cache nodes become five with hash mod N. Roughly what share of keys changes node, and what happens next?",
+                "points": [
+                  "A distributed cache gives each key one node, so memory and throughput grow with the nodes.",
+                  "Hash mod N moves N/(N+1) of keys when a node is added, and each moved key misses.",
+                  "A local cache is fastest but diverges; a global cache is one shared view for one network hop."
+                ],
+                "pitfall": "Adding one node does not move just 1 key in N+1. With mod placement, most keys change node and miss together.",
+                "formula": "share of keys that move = N ÷ (N + 1)"
+              }
+            },
+            {
+              "id": "blk-sd-distributed-cache-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "More nodes make the reshuffle worse",
+                "md": "Adding a node moves N/(N+1) of the keys, so a bigger pool is hit harder: about 67% at 2 to 3 nodes and 90% at 9 to 10. Removing a node, for example after a failure, moves (N−1)/N of the keys. A pool tuned for a few misses suddenly misses on most reads of the moved keys, and the database can see many times its normal load until the cache refills."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-cache-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The interview angle",
+                "md": "Name your choice and its cost. A global cache gives every server the same view of shared data such as prices, and sessions kept there let any server handle any user, so servers stay stateless. Add a small local cache only for the hottest keys that rarely change. If asked how to add nodes, say plain mod N moves most keys, and that a smarter placement scheme, covered later, moves only about 1 key in N+1."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-cache-deeper1-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-moved-share",
+                "kind": "chart",
+                "title": "Keys that move when one node is added",
+                "alt": "Bar chart of the share of keys that move when one node is added with mod placement: about 67% from 2 to 3 nodes, 80% from 4 to 5 nodes and 90% from 9 to 10 nodes.",
+                "spec": {
+                  "type": "bar",
+                  "x": {
+                    "label": "Change in nodes",
+                    "categories": [
+                      "2 to 3",
+                      "4 to 5",
+                      "9 to 10"
+                    ]
+                  },
+                  "y": {
+                    "label": "Keys that move",
+                    "unit": "%",
+                    "min": 0,
+                    "max": 100
+                  },
+                  "series": [
+                    {
+                      "label": "Keys that move",
+                      "values": [
+                        67,
+                        80,
+                        90
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

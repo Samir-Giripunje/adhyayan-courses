@@ -1,4 +1,362 @@
 {
+  "hook": {
+    "md": "A profile page is read 100 times for every edit, so you cache profiles with cache-aside and a 10-minute TTL. A user saves a new name, then reloads at once. The save went to the database. The cache was not touched.",
+    "guess": {
+      "type": "turn",
+      "id": "tn-guess-reload",
+      "form": "pick",
+      "prompt_md": "What does the reload show?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "The new name",
+            "why_md": "That would mean the cache learned about the save. It did not, so it still holds a copy made before the edit.",
+            "misconception": "mc-cache-sees-write"
+          },
+          {
+            "id": "b",
+            "md": "The old name, for up to 10 minutes",
+            "why_md": "Right. The cache keeps its copy until the TTL runs out, so the user may not see their own edit.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "An error",
+            "why_md": "That would mean a stale copy breaks the page. It does not break: it just serves the old value."
+          }
+        ]
+      },
+      "explain_md": "The cache still holds the old name until its TTL runs out, up to 10 minutes. A user cannot see their own edit. That gap is what this lesson fixes."
+    }
+  },
+  "answer": "Choosing a cache strategy means matching the pattern, TTL and staleness cost to the read-to-write ratio and freshness need. **Read-your-writes** is the guarantee that a user's own next read shows their own write.",
+  "flow": [
+    {
+      "id": "s-read-heavy-default",
+      "kind": "example",
+      "title": "Read-heavy work defaults to cache-aside",
+      "md": "A link shortener creates a link once, then redirects to it 100 times. That is 100 reads per write.\n\nWith cache-aside and a 5-minute TTL, the first redirect misses and loads from the database. If the other 99 arrive within the TTL, they all hit: a 99% hit ratio."
+    },
+    {
+      "id": "s-edit-then-stale-reload",
+      "kind": "example",
+      "title": "A fresh edit can still read as stale",
+      "md": "Back to the profile page. The cache holds a copy of the old name.\n\n1. **The edit.** The app writes the new name to the database only.\n2. **The reload.** The app asks the cache first and gets the old name.",
+      "block": {
+        "type": "diagram",
+        "id": "dg-edit-then-reload",
+        "kind": "sequence",
+        "title": "Edit, then reload",
+        "alt": "The user saves a new name and the app writes it to the database. On reload the app asks the cache, which still holds the old name, and the user sees the old name. The database is never asked.",
+        "spec": {
+          "participants": [
+            {
+              "id": "u",
+              "label": "User"
+            },
+            {
+              "id": "app",
+              "label": "App"
+            },
+            {
+              "id": "c",
+              "label": "Cache",
+              "sub": "old name"
+            },
+            {
+              "id": "db",
+              "label": "Database",
+              "sub": "new name"
+            }
+          ],
+          "messages": [
+            {
+              "from": "u",
+              "to": "app",
+              "label": "save new name",
+              "step": 1
+            },
+            {
+              "from": "app",
+              "to": "db",
+              "label": "write new name",
+              "step": 1
+            },
+            {
+              "from": "u",
+              "to": "app",
+              "label": "reload",
+              "step": 2
+            },
+            {
+              "from": "app",
+              "to": "c",
+              "label": "get profile",
+              "step": 2
+            },
+            {
+              "from": "c",
+              "to": "app",
+              "kind": "reply",
+              "label": "old name",
+              "step": 2,
+              "detail": "The TTL has not run out."
+            },
+            {
+              "from": "app",
+              "to": "u",
+              "kind": "reply",
+              "label": "shows old name",
+              "step": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s-two-ways-to-read-own-write",
+      "kind": "explain",
+      "title": "Two designs give read-your-writes",
+      "md": "The first sends that user's reads to the database that took the write, which has already applied it. The second keeps a version number with each value, and cache reads and fills reject older versions.\n\nDeleting the key alone fails: a slow reader can load the old row before the write commits, then store it in the cache after the delete."
+    },
+    {
+      "id": "s-pick-profile-design",
+      "kind": "try",
+      "title": "Pick a design for the profile page",
+      "turn": {
+        "type": "turn",
+        "id": "tn-pick-design",
+        "form": "pick",
+        "prompt_md": "A user must see their new name on the next reload. Which design guarantees it?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Cut the TTL from 10 minutes to 10 seconds",
+              "why_md": "A shorter TTL narrows the window but does not close it. A reload inside the 10 seconds still returns the old name.",
+              "misconception": "mc-short-ttl-fixes-ryw"
+            },
+            {
+              "id": "b",
+              "md": "After the write, read this user's profile from the database that took it",
+              "why_md": "The database has already applied the write, so this read cannot return an older value.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "After the write, delete the profile's cache key",
+              "why_md": "That would mean no reader can refill the old value afterwards. A slow reader holding the old row can still do that.",
+              "misconception": "mc-delete-key-guarantees-ryw"
+            }
+          ]
+        },
+        "explain_md": "Only the database path (or version checks) rules out an old value. A shorter TTL shrinks the window, and deleting the key leaves a race."
+      }
+    },
+    {
+      "id": "s-write-full-cache-choice",
+      "kind": "worked",
+      "title": "Write the full choice for a link shortener",
+      "md": "A full choice names the pattern, the TTL and the staleness cost.",
+      "block": {
+        "type": "worked_example",
+        "title": "100 reads per write",
+        "problem_md": "Reads are 100 per write. Users may see an edited link's old target for a few minutes.",
+        "steps": [
+          {
+            "md": "**Pattern.** The ratio is read-heavy, so use cache-aside: the app loads a link on a miss and stores a copy.",
+            "why_md": "Many reads per write make copies pay off, and few writes keep them valid."
+          },
+          {
+            "md": "**TTL.** The business accepts a stale target for 5 minutes, so set the TTL to 5 minutes (300 seconds).",
+            "why_md": "The TTL sets how long a copy lives, so it is the staleness you accept."
+          }
+        ],
+        "answer_md": "Cache-aside with a 5-minute TTL."
+      },
+      "turn": {
+        "type": "turn",
+        "id": "tn-fill-staleness",
+        "form": "fill",
+        "prompt_md": "Finish the staleness cost.",
+        "spec": {
+          "text": "After an edit, a reader may see the old link for up to {{1}} minutes.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "5",
+              "options": [
+                "1",
+                "5",
+                "100"
+              ]
+            }
+          ]
+        },
+        "explain_md": "A copy lives for one TTL, so the cost is up to 5 minutes. 100 is the read-to-write ratio, not a time."
+      }
+    }
+  ],
+  "recap": {
+    "ask": "A user edits their profile and reloads at once. What must the design add, and what does a full cache choice name?",
+    "points": [
+      "Read-heavy work (about 100 reads per write) defaults to cache-aside or read-through with a TTL.",
+      "Read-your-writes needs reads from the database that took the write, or version checks. Deleting the key is not enough.",
+      "A full choice names the pattern, the TTL and the staleness cost, tied to the ratio and the freshness need."
+    ],
+    "pitfall": "Saying \"add Redis\" or \"delete the key on write\" and stopping. Neither names the pattern, TTL and staleness cost, and neither guarantees read-your-writes."
+  },
+  "deeper": [
+    {
+      "title": "Saying it in an interview",
+      "md": "Name the ratio, then the pattern, the TTL and what staleness costs. For a profile page: \"100 reads per edit, so cache-aside with a 10-minute TTL. A user reading their own edit goes to the database for a short time after saving, so they see it at once. Other users may see the old name for up to 10 minutes.\" Interviewers listen for the cost being named, not only the pattern."
+    },
+    {
+      "title": "When the data must never be stale",
+      "md": "For a flash-sale stock count, a stale cached number can oversell. Show the cached number on the page, but check the database when the order is placed. The cache serves display, and the database decides. The staleness cost of the display is a wrong count on screen for up to one TTL, not a wrong sale."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "The stale reload depends on who is asked and in what order: the app asks the cache, and the database is never asked."
+  },
+  "glossary": [
+    {
+      "term": "read-your-writes",
+      "md": "The guarantee that a user's own next read shows their own write, even while other users may still see older data."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-delete-key-guarantees-ryw",
+      "statement": "Deleting the cache key on write guarantees the user sees their own write.",
+      "tags": [
+        "kc-strategy-by-ratio"
+      ]
+    },
+    {
+      "id": "mc-short-ttl-fixes-ryw",
+      "statement": "A short TTL guarantees a user sees their own write.",
+      "tags": [
+        "kc-strategy-by-ratio"
+      ]
+    },
+    {
+      "id": "mc-cache-sees-write",
+      "statement": "With cache-aside, a write to the database updates the cache copy by itself.",
+      "tags": [
+        "kc-strategy-by-ratio"
+      ]
+    },
+    {
+      "id": "mc-add-redis-is-answer",
+      "statement": "Saying \"add a cache\" is a complete cache choice.",
+      "tags": [
+        "kc-strategy-statement"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-why-not-delete",
+      "beat": "b-lesson",
+      "question": "Why is deleting the cache key on write not enough?",
+      "match": [
+        "delete the key",
+        "delete the cache",
+        "invalidate on write",
+        "not enough"
+      ],
+      "answer_md": "A reader can load the old row from the database just before the write commits. If it stores that row in the cache after your delete, the cache holds the old value again, and the writer's next read gets it.",
+      "deeper_md": "The delete itself is fine. The race is a slow reader refilling the cache with a value it read earlier.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "The slow reader",
+        "md": "1. A reader loads the old name from the database.\n2. The writer commits the new name and deletes the key.\n3. The reader stores the old name in the cache.\n4. The writer reloads and gets the old name.",
+        "verify": {
+          "id": "q-br-why-not-delete",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-strategy-by-ratio"
+          ],
+          "prompt_md": "A slow reader loaded the old row. Then the writer committed and deleted the key. Then the reader stored its old row in the cache. What does the writer's next read return?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The old value from the cache",
+              "correct": true,
+              "why_md": "Right. The refill put the old row back after the delete."
+            },
+            {
+              "id": "b",
+              "md": "The new value from the database",
+              "correct": false,
+              "why_md": "That would mean the cache stayed empty after the delete. The slow reader's refill filled it again."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-pick-ttl",
+      "beat": "b-lesson",
+      "question": "How do I pick the TTL?",
+      "match": [
+        "pick the ttl",
+        "how long ttl",
+        "choose ttl",
+        "ttl value"
+      ],
+      "answer_md": "Ask how long users can accept an old value, and set the TTL to that. The TTL is how long a copy can live, so it is the staleness you accept. Then say that cost out loud.",
+      "deeper_md": "A longer TTL means fewer database reads but older data. A shorter one means fresher data but more misses.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Longer or shorter",
+        "md": "TTL 30 seconds: copies are at most 30 seconds old, but they expire often and cause more misses. TTL 1 hour: few misses, but a copy can be an hour old.",
+        "verify": {
+          "id": "q-br-pick-ttl",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-strategy-statement"
+          ],
+          "prompt_md": "Users accept a link edit showing up to 2 minutes late. Which TTL matches that?",
+          "options": [
+            {
+              "id": "a",
+              "md": "2 minutes",
+              "correct": true,
+              "why_md": "Right. The TTL is the longest a copy lives, which is the lateness the users accept."
+            },
+            {
+              "id": "b",
+              "md": "2 hours",
+              "correct": false,
+              "why_md": "That would let a copy live 60 times longer than users accept."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-version-checks",
+      "kind": "implementation",
+      "title": "How version-checked cache fills work",
+      "level": 3,
+      "status": "stub"
+    },
+    {
+      "id": "dt-replica-lag",
+      "kind": "mechanism",
+      "title": "Why replicas can read older data",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "schema": "adhy.topic/2",
   "id": "sd-choose-cache-strategy",
   "version": 1,
@@ -56,5 +414,291 @@
       "entry": "cache/when-to-update-the-cache"
     }
   ],
-  "status": "stub"
+  "mode": "quiz",
+  "exit_ticket": [
+    "sd-choose-cache-strategy/exit-1",
+    "sd-choose-cache-strategy/exit-2",
+    "sd-choose-cache-strategy/exit-3"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "generated",
+    "job": "lesson-sd-choose-cache-strategy"
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Choosing a cache strategy from the read/write ratio",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Choosing a cache strategy from the read/write ratio",
+          "kcs": [
+            "kc-strategy-by-ratio",
+            "kc-strategy-statement"
+          ],
+          "est_minutes": 17,
+          "blocks": [
+            {
+              "id": "blk-sd-choose-cache-strategy-hook-01",
+              "block": {
+                "type": "prose",
+                "md": "A profile page is read 100 times for every edit, so you cache profiles with cache-aside and a 10-minute TTL. A user saves a new name, then reloads at once. The save went to the database. The cache was not touched."
+              }
+            },
+            {
+              "id": "blk-sd-choose-cache-strategy-hook-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-reload",
+                "form": "pick",
+                "prompt_md": "What does the reload show?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The new name",
+                      "why_md": "That would mean the cache learned about the save. It did not, so it still holds a copy made before the edit.",
+                      "misconception": "mc-cache-sees-write"
+                    },
+                    {
+                      "id": "b",
+                      "md": "The old name, for up to 10 minutes",
+                      "why_md": "Right. The cache keeps its copy until the TTL runs out, so the user may not see their own edit.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "An error",
+                      "why_md": "That would mean a stale copy breaks the page. It does not break: it just serves the old value."
+                    }
+                  ]
+                },
+                "explain_md": "The cache still holds the old name until its TTL runs out, up to 10 minutes. A user cannot see their own edit. That gap is what this lesson fixes."
+              }
+            },
+            {
+              "id": "blk-sd-choose-cache-strategy-hook-03",
+              "block": {
+                "type": "prose",
+                "md": "Choosing a cache strategy means matching the pattern, TTL and staleness cost to the read-to-write ratio and freshness need. **Read-your-writes** is the guarantee that a user's own next read shows their own write."
+              }
+            },
+            {
+              "id": "blk-sd-choose-cache-strategy-read-heavy-default-01",
+              "block": {
+                "type": "prose",
+                "title": "Read-heavy work defaults to cache-aside",
+                "md": "A link shortener creates a link once, then redirects to it 100 times. That is 100 reads per write.\n\nWith cache-aside and a 5-minute TTL, the first redirect misses and loads from the database. If the other 99 arrive within the TTL, they all hit: a 99% hit ratio."
+              }
+            },
+            {
+              "id": "blk-sd-choose-cache-strategy-edit-then-stale-reload-01",
+              "block": {
+                "type": "prose",
+                "title": "A fresh edit can still read as stale",
+                "md": "Back to the profile page. The cache holds a copy of the old name.\n\n1. **The edit.** The app writes the new name to the database only.\n2. **The reload.** The app asks the cache first and gets the old name."
+              }
+            },
+            {
+              "id": "blk-sd-choose-cache-strategy-edit-then-stale-reload-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-edit-then-reload",
+                "kind": "sequence",
+                "title": "Edit, then reload",
+                "alt": "The user saves a new name and the app writes it to the database. On reload the app asks the cache, which still holds the old name, and the user sees the old name. The database is never asked.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "u",
+                      "label": "User"
+                    },
+                    {
+                      "id": "app",
+                      "label": "App"
+                    },
+                    {
+                      "id": "c",
+                      "label": "Cache",
+                      "sub": "old name"
+                    },
+                    {
+                      "id": "db",
+                      "label": "Database",
+                      "sub": "new name"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "u",
+                      "to": "app",
+                      "label": "save new name",
+                      "step": 1
+                    },
+                    {
+                      "from": "app",
+                      "to": "db",
+                      "label": "write new name",
+                      "step": 1
+                    },
+                    {
+                      "from": "u",
+                      "to": "app",
+                      "label": "reload",
+                      "step": 2
+                    },
+                    {
+                      "from": "app",
+                      "to": "c",
+                      "label": "get profile",
+                      "step": 2
+                    },
+                    {
+                      "from": "c",
+                      "to": "app",
+                      "kind": "reply",
+                      "label": "old name",
+                      "step": 2,
+                      "detail": "The TTL has not run out."
+                    },
+                    {
+                      "from": "app",
+                      "to": "u",
+                      "kind": "reply",
+                      "label": "shows old name",
+                      "step": 2
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-choose-cache-strategy-two-ways-to-read-own-write-01",
+              "block": {
+                "type": "prose",
+                "title": "Two designs give read-your-writes",
+                "md": "The first sends that user's reads to the database that took the write, which has already applied it. The second keeps a version number with each value, and cache reads and fills reject older versions.\n\nDeleting the key alone fails: a slow reader can load the old row before the write commits, then store it in the cache after the delete."
+              }
+            },
+            {
+              "id": "blk-sd-choose-cache-strategy-pick-profile-design-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-pick-design",
+                "form": "pick",
+                "prompt_md": "A user must see their new name on the next reload. Which design guarantees it?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Cut the TTL from 10 minutes to 10 seconds",
+                      "why_md": "A shorter TTL narrows the window but does not close it. A reload inside the 10 seconds still returns the old name.",
+                      "misconception": "mc-short-ttl-fixes-ryw"
+                    },
+                    {
+                      "id": "b",
+                      "md": "After the write, read this user's profile from the database that took it",
+                      "why_md": "The database has already applied the write, so this read cannot return an older value.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "After the write, delete the profile's cache key",
+                      "why_md": "That would mean no reader can refill the old value afterwards. A slow reader holding the old row can still do that.",
+                      "misconception": "mc-delete-key-guarantees-ryw"
+                    }
+                  ]
+                },
+                "explain_md": "Only the database path (or version checks) rules out an old value. A shorter TTL shrinks the window, and deleting the key leaves a race.",
+                "step_title": "Pick a design for the profile page"
+              }
+            },
+            {
+              "id": "blk-sd-choose-cache-strategy-write-full-cache-choice-01",
+              "block": {
+                "type": "prose",
+                "title": "Write the full choice for a link shortener",
+                "md": "A full choice names the pattern, the TTL and the staleness cost."
+              }
+            },
+            {
+              "id": "blk-sd-choose-cache-strategy-write-full-cache-choice-02",
+              "block": {
+                "type": "worked_example",
+                "title": "100 reads per write",
+                "problem_md": "Reads are 100 per write. Users may see an edited link's old target for a few minutes.",
+                "steps": [
+                  {
+                    "md": "**Pattern.** The ratio is read-heavy, so use cache-aside: the app loads a link on a miss and stores a copy.",
+                    "why_md": "Many reads per write make copies pay off, and few writes keep them valid."
+                  },
+                  {
+                    "md": "**TTL.** The business accepts a stale target for 5 minutes, so set the TTL to 5 minutes (300 seconds).",
+                    "why_md": "The TTL sets how long a copy lives, so it is the staleness you accept."
+                  }
+                ],
+                "answer_md": "Cache-aside with a 5-minute TTL."
+              }
+            },
+            {
+              "id": "blk-sd-choose-cache-strategy-write-full-cache-choice-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-fill-staleness",
+                "form": "fill",
+                "prompt_md": "Finish the staleness cost.",
+                "spec": {
+                  "text": "After an edit, a reader may see the old link for up to {{1}} minutes.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "5",
+                      "options": [
+                        "1",
+                        "5",
+                        "100"
+                      ]
+                    }
+                  ]
+                },
+                "explain_md": "A copy lives for one TTL, so the cost is up to 5 minutes. 100 is the read-to-write ratio, not a time."
+              }
+            },
+            {
+              "id": "blk-sd-choose-cache-strategy-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A user edits their profile and reloads at once. What must the design add, and what does a full cache choice name?",
+                "points": [
+                  "Read-heavy work (about 100 reads per write) defaults to cache-aside or read-through with a TTL.",
+                  "Read-your-writes needs reads from the database that took the write, or version checks. Deleting the key is not enough.",
+                  "A full choice names the pattern, the TTL and the staleness cost, tied to the ratio and the freshness need."
+                ],
+                "pitfall": "Saying \"add Redis\" or \"delete the key on write\" and stopping. Neither names the pattern, TTL and staleness cost, and neither guarantees read-your-writes."
+              }
+            },
+            {
+              "id": "blk-sd-choose-cache-strategy-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Saying it in an interview",
+                "md": "Name the ratio, then the pattern, the TTL and what staleness costs. For a profile page: \"100 reads per edit, so cache-aside with a 10-minute TTL. A user reading their own edit goes to the database for a short time after saving, so they see it at once. Other users may see the old name for up to 10 minutes.\" Interviewers listen for the cost being named, not only the pattern."
+              }
+            },
+            {
+              "id": "blk-sd-choose-cache-strategy-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "When the data must never be stale",
+                "md": "For a flash-sale stock count, a stale cached number can oversell. Show the cached number on the page, but check the database when the order is placed. The cache serves display, and the database decides. The staleness cost of the display is a wrong count on screen for up to one TTL, not a wrong sale."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
