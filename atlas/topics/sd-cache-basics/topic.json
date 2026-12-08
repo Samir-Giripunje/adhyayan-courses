@@ -1,237 +1,1150 @@
 {
-  "hook": {
-    "md": "A news site reads each article from its database in 20 ms. A **cache** is a fast memory store in front of the database that keeps copies of recent answers. It replies in 1 ms when it holds the article. Eight reads in ten find a copy there. What is the average read time?",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-average",
-      "form": "number",
-      "prompt_md": "What is the average time of a read?",
-      "spec": {
-        "min": 1,
-        "max": 21,
-        "step": 0.5,
-        "unit": "ms",
-        "start": 11,
-        "answer": 5,
-        "tolerance": 0.5
-      },
-      "explain_md": "Eight reads take 1 ms. Two reads take 21 ms: the cache check (1 ms), then the database (20 ms). That is 8 + 42 = 50 ms over 10 reads: 5 ms each."
-    }
+  "schema": "adhy.topic/2",
+  "id": "sd-cache-basics",
+  "version": 2,
+  "title": "Cache hits, misses and hit ratio",
+  "size": "big",
+  "est_min": 38,
+  "mode_hint": "prediction",
+  "mode": "prediction",
+  "requires": [
+    "sd-cdn"
+  ],
+  "suggests": [],
+  "confusable_with": [],
+  "introduces": [
+    "cache hit",
+    "cache miss",
+    "cache hit ratio",
+    "read budget",
+    "load-bearing cache"
+  ],
+  "uses": [
+    "latency",
+    "qps",
+    "tail latency"
+  ],
+  "format": "design-walkthrough",
+  "visual_fit": {
+    "kind": "flow",
+    "why": "Every read takes one of two paths, a hit or a miss, and each costs a fixed time; the fork is the model every number in the lesson comes from."
   },
-  "answer": "A **cache hit** is a read the cache answers from its own copy; a **cache miss** is one it must pass on to the slower database. The **cache hit ratio** is the share of reads that are hits.",
-  "flow": [
+  "problem_ideas": [
+    "At 6,000 reads/s, compare database reads at 90% and 99% hits (600 against 60)",
+    "Read budget 1,500 reads/s at a 6,000 reads/s peak: lowest hit ratio, then a target with headroom",
+    "Traffic grows tenfold with the same budget: the lowest hit ratio gains a nine",
+    "A cache restarts empty, or goes down with the app falling back: what the database sees in each",
+    "Hits 0.5 ms and misses 10.5 ms at 90% hits: the average against p99",
+    "A 1 ms cache in front of a 2 ms store at 30% hits: below the break-even, the average gets worse",
+    "A deploy changes every cache key at peak: explain the burst and what to do next time"
+  ],
+  "kcs": [
     {
-      "id": "s-first-read-misses",
-      "kind": "example",
-      "title": "The first read of an article misses",
-      "md": "The cache starts empty and keeps every copy. Five reads arrive. A first read of an article misses: the cache has nothing, so the database is read and a copy is stored. Later reads of that article hit.",
-      "block": {
-        "type": "compare",
-        "title": "Five reads, cache starting empty",
-        "columns": [
-          "Read",
-          "Article",
-          "Result",
-          "Time"
-        ],
-        "rows": [
-          [
-            "1",
-            "A",
-            "miss",
-            "21 ms"
-          ],
-          [
-            "2",
-            "A",
-            "hit",
-            "1 ms"
-          ],
-          [
-            "3",
-            "B",
-            "miss",
-            "21 ms"
-          ],
-          [
-            "4",
-            "A",
-            "hit",
-            "1 ms"
-          ],
-          [
-            "5",
-            "B",
-            "hit",
-            "1 ms"
-          ]
-        ]
-      }
+      "id": "kc-cache-hit-ratio",
+      "version": 2,
+      "statement": "Cache hit ratio = hits ÷ all reads in a time window. A short window shows a bad minute that a long average hides; misses after a restart are real but belong to their own window when judging usual behaviour."
     },
     {
-      "id": "s-hit-ratio-counts-hits",
-      "kind": "explain",
-      "title": "Hit ratio is hits out of all reads",
-      "md": "The table has 3 hits and 2 misses. Hit ratio = hits ÷ (hits + misses) = 3 ÷ 5 = 60%. Count it over a window of recent reads, such as the last five minutes, so that old history does not hide today's behaviour."
+      "id": "kc-cache-miss-load",
+      "version": 1,
+      "statement": "Reads reaching the store = read rate × (1 − hit ratio). The lowest hit ratio a store with read budget C can take at peak R is max(0, 1 − C/R); at a fixed budget, each tenfold rise in reads cuts the affordable misses tenfold."
     },
     {
-      "id": "s-work-out-hit-ratio",
-      "kind": "try",
-      "title": "Work out a hit ratio",
-      "md": "Ten reads, in the order they arrived.",
-      "block": {
-        "type": "code",
-        "lang": "text",
-        "code": "hit, miss, hit, hit, hit, miss, hit, hit, hit, hit"
-      },
+      "id": "kc-effective-latency",
+      "version": 2,
+      "statement": "With fixed hit and miss times, average read time = cache time + (1 − hit ratio) × store time, so a cache lowers the average only when the hit ratio exceeds cache time ÷ store time; while more than 1% of reads miss, p99 is the miss time."
+    },
+    {
+      "id": "kc-cache-load-bearing",
+      "version": 1,
+      "statement": "When the store's budget covers only the misses, a cache that is down, with the app falling back, offers the store the full read rate for as long as it is down, while an empty cache sends a burst of first-read misses that falls as copies are stored."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-teammates-claim",
+      "title": "Is going from 90% to 99% a small step?",
+      "introduces": [
+        "cache hit",
+        "cache hit ratio"
+      ],
+      "md": "**Fernly** sells houseplants. At its busiest minute its product pages cause **6,000 reads per second**. Every read used to go to one PostgreSQL database, which takes about **10 ms** a read. So the team put an in-memory cache in front of it, in the same data centre.\n\nA read the cache answers from its own copy is a **cache hit**. Today the cache answers **90%** of reads: that share is its **cache hit ratio**. Every read the cache cannot answer goes on to the database, one database read each.\n\nA teammate wants to spend more on cache memory to reach **99%**. Another says: \"That's only 9% better. Not worth it.\" The interviewer turns to you: *\"Do you agree?\"*",
+      "guess": true,
       "turn": {
         "type": "turn",
-        "id": "tn-ratio-log",
-        "form": "number",
-        "prompt_md": "What is the hit ratio of these ten reads?",
+        "id": "tn-guess-share-left",
+        "form": "pick",
+        "prompt_md": "Same 6,000 reads per second. If the hit ratio went from 90% to 99%, what share of today's database reads would remain?",
         "spec": {
-          "min": 0,
-          "max": 100,
-          "step": 5,
-          "unit": "%",
-          "start": 50,
-          "answer": 80,
-          "tolerance": 2.5
+          "options": [
+            {
+              "id": "a",
+              "md": "About 91% (9% fewer)",
+              "why_md": "That is the change in the hit ratio. The database never sees the hits.",
+              "misconception": "mc-small-step-90-99"
+            },
+            {
+              "id": "b",
+              "md": "About half",
+              "why_md": "Closer, but count the misses: they fall from one read in ten to one in a hundred."
+            },
+            {
+              "id": "c",
+              "md": "About a tenth",
+              "why_md": "Right: one read in ten misses today, one in a hundred at 99%.",
+              "correct": true
+            }
+          ]
         },
-        "explain_md": "There are 8 hits and 2 misses. 8 ÷ (8 + 2) = 0.8, so 80%."
+        "explain_md": "Locked in. The next screen counts it, so you can see where the answer comes from."
       }
     },
     {
-      "id": "s-average-follows-hit-ratio",
-      "kind": "explain",
-      "title": "The average read follows the hit ratio",
-      "md": "Average read time = hit ratio × cache time + (1 − hit ratio) × (cache time + database time). With 1 ms and 20 ms, 60% gives 9 ms and 80% gives 5 ms. A miss is 21 times slower than a hit, so each point of hit ratio matters.",
-      "block": {
+      "id": "s-count-the-misses",
+      "title": "Count the reads that reach the database",
+      "introduces": [
+        "cache miss"
+      ],
+      "md": "A read the cache cannot answer is a **cache miss**. Only misses reach the database: it never sees a hit.",
+      "blocks": [
+        {
+          "type": "callout",
+          "kind": "tip",
+          "title": "Stuck? Remember the CDN",
+          "md": "In the CDN lesson, 10 Gbps of images at a 95% hit ratio sent 10 × 0.05 = 0.5 Gbps from the origin: only the misses. The same move works here."
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-count-misses",
+        "form": "fill",
+        "prompt_md": "How many reads per second reach Fernly's database?",
+        "spec": {
+          "text": "At 90% hits: {{1}} reads/s. At 99% hits: {{2}} reads/s.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "600",
+              "numeric": true,
+              "tolerance": 0
+            },
+            {
+              "id": "2",
+              "answer": "60",
+              "numeric": true,
+              "tolerance": 0
+            }
+          ]
+        },
+        "explain_md": "At 90%, one read in ten misses: 6,000 × 0.10 = 600. At 99%, one in a hundred: 6,000 × 0.01 = 60. (5,400 would be the reads the cache answers.)",
+        "carry": "Database reads at 90% and 99%"
+      },
+      "after_md": "The hit ratio moved by nine points; the database's read rate fell **tenfold**, from 600 to 60 reads per second.\n\nSo \"only 9% better\" is the change in the hit ratio, and the database never sees the hits. \"About half\" was closer, but the misses fall from one read in ten to one in a hundred.\n\nThat is the habit this lesson builds: **talk in misses.**"
+    },
+    {
+      "id": "s-two-paths",
+      "title": "Two paths, and the model for this lesson",
+      "layout": "wide",
+      "md": "The hit ratio is hits ÷ all reads in a stretch of time.\n\n**The model for this lesson:** every read checks the cache (0.5 ms), and each miss adds one database read (10 ms). We leave out storing the copy afterwards, retries and waiting in queues. Without a cache, every read would take the same 10 ms.\n\nA miss pays for the check **and** the database: 10.5 ms, not 10. (Storing the copy after a miss comes in the cache-aside lesson, which also says whether the user waits for it.)\n\nTwo numbers come out of the hit ratio *h*:\n\n- **Reads reaching the database** = reads per second × (1 − *h*)\n- **Average read time** = cache time + (1 − *h*) × database time\n\nThe second line is the picture added up: every read pays the 0.5 ms check, and the misses add 10 ms each.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-two-paths",
+          "kind": "flow",
+          "title": "Every read takes one of two paths",
+          "alt": "A hit asks the cache and gets a copy in 0.5 ms. A miss asks the cache, gets nothing, then reads the database: 0.5 + 10 = 10.5 ms.",
+          "spec": {
+            "nodes": [
+              {
+                "id": "read",
+                "label": "A read arrives",
+                "shape": "pill"
+              },
+              {
+                "id": "cache",
+                "label": "Check the cache",
+                "sub": "0.5 ms"
+              },
+              {
+                "id": "hit",
+                "label": "Hit: copy returned",
+                "sub": "0.5 ms in all",
+                "shape": "pill"
+              },
+              {
+                "id": "db",
+                "label": "Read the database",
+                "sub": "10 ms more"
+              },
+              {
+                "id": "miss",
+                "label": "Miss: row returned",
+                "sub": "10.5 ms in all",
+                "shape": "pill"
+              }
+            ],
+            "edges": [
+              {
+                "from": "read",
+                "to": "cache"
+              },
+              {
+                "from": "cache",
+                "to": "hit",
+                "label": "has a copy"
+              },
+              {
+                "from": "cache",
+                "to": "db",
+                "label": "no copy"
+              },
+              {
+                "from": "db",
+                "to": "miss"
+              }
+            ]
+          }
+        }
+      ],
+      "skip": {
+        "label": "Already work this way? Check and skip the worked example",
+        "to": "s-window",
+        "turn": {
+          "type": "turn",
+          "id": "tn-skip-average",
+          "form": "number",
+          "prompt_md": "Same model, 80% hits. What is the average read time?",
+          "spec": {
+            "typed": true,
+            "answer": 2.5,
+            "unit": "ms",
+            "tolerance": 0.01,
+            "common_wrong": [
+              {
+                "value": 2.4,
+                "why_md": "Every read pays the 0.5 ms check, misses too: 0.5 + 0.2 × 10."
+              },
+              {
+                "value": 8.5,
+                "why_md": "That puts the hit share (0.8) where the miss share (0.2) goes."
+              },
+              {
+                "value": 2,
+                "why_md": "That leaves out the 0.5 ms check every read pays."
+              }
+            ]
+          },
+          "explain_md": "0.5 + 0.20 × 10 = 2.5 ms."
+        }
+      }
+    },
+    {
+      "id": "s-worked-example",
+      "title": "Both formulas at 90%, then you at 99%",
+      "md": "Here are both formulas at 90% hits. Then you finish the 99% case.",
+      "blocks": [
+        {
+          "type": "worked_example",
+          "title": "Fernly at 90% hits",
+          "problem_md": "6,000 reads per second at peak, 90% hits. Cache check 0.5 ms, database read 10 ms.",
+          "steps": [
+            {
+              "md": "Misses: 1 − 0.90 = 0.10.",
+              "why_md": "Only misses reach the database."
+            },
+            {
+              "md": "Database: 6,000 × 0.10 = **600 reads/s**."
+            },
+            {
+              "md": "Average: 0.5 + 0.10 × 10 = **1.5 ms**.",
+              "why_md": "Every read pays the check; one in ten adds the database."
+            }
+          ],
+          "answer_md": "600 reads per second reach the database, and the average read takes 1.5 ms."
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-average-99",
+        "form": "number",
+        "prompt_md": "At 99% hits, what is the average read time?",
+        "spec": {
+          "typed": true,
+          "answer": 0.6,
+          "unit": "ms",
+          "tolerance": 0.002,
+          "common_wrong": [
+            {
+              "value": 0.5,
+              "why_md": "That is a hit. 1% of reads still add 10 ms: 0.5 + 0.01 × 10."
+            },
+            {
+              "value": 10.4,
+              "why_md": "That puts the hit share (0.99) where the miss share (0.01) goes."
+            },
+            {
+              "value": 0.595,
+              "why_md": "Every read pays the 0.5 ms check, hits and misses alike: 0.5 + 0.01 × 10."
+            }
+          ]
+        },
+        "explain_md": "0.5 + 0.01 × 10 = 0.6 ms."
+      },
+      "after_md": "Compare the two gains from 90% to 99%. The average read drops by 0.9 ms, from 1.5 ms to 0.6 ms. Next to a page that takes, say, 200 ms to build, that is small, unless the page makes many reads one after another. The database drops from 600 reads per second to 60: that, the database feels.\n\nSo when you propose a cache in an interview, say what it is for. Here it is mainly **protecting the database**. In front of a slow store (say 100 ms) on a path where every millisecond counts, it would mainly be for **speed**. Same formulas, a different sentence."
+    },
+    {
+      "id": "s-window",
+      "title": "An average over time can hide a bad minute",
+      "introduces": [
+        "window"
+      ],
+      "md": "You measure a hit ratio over a **window**: a stretch of time such as the last minute. Count the hits ÷ all reads in that window.\n\nLong windows smooth things out, which can hide the minute that hurt.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-bad-minute",
+        "form": "number",
+        "prompt_md": "Five minutes with equal traffic: one ran at 90% hits, four at 99%. The five-minute window shows 97.2%. The bad minute sent how many times the database reads of a 99% minute?",
+        "spec": {
+          "typed": true,
+          "answer": 10,
+          "unit": "times",
+          "tolerance": 0,
+          "common_wrong": [
+            {
+              "value": 1.1,
+              "why_md": "That compares hit ratios (99 ÷ 90). Compare misses: 10% against 1%."
+            },
+            {
+              "value": 5,
+              "why_md": "Count the misses in each minute: 10% and 1%."
+            }
+          ]
+        },
+        "explain_md": "Misses: 10% of the bad minute, 1% of a good one. 10 ÷ 1 = 10 times the reads."
+      },
+      "after_md": "The five-minute number, 97.2%, looks healthy, yet the bad minute sent the database ten times the reads. So alert on a short window.\n\nAnd when a cache restarts, judge the minutes after the restart on their own: their misses are real, but they tell you about the restart, not about the cache's usual behaviour."
+    },
+    {
+      "id": "s-start-from-peak",
+      "title": "The interviewer asks what hit ratio you need",
+      "sitting": {
+        "title": "How good must the cache be?",
+        "recap_md": "Only misses reach the database: at 90% hits, 600 of Fernly's 6,000 reads per second; at 99%, 60. A hit takes 0.5 ms, a miss 10.5 ms, and the average read is 0.5 + (1 − h) × 10 ms."
+      },
+      "md": "The interviewer pushes: *\"What hit ratio do you need?\"* Before any arithmetic, choose the traffic you design for.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-design-rate",
+        "form": "pick",
+        "prompt_md": "Fernly's pages cause 6,000 reads per second at the busiest minute and about 2,000 on average. Which rate do you start the design from?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "6,000: the busiest minute",
+              "why_md": "Right. A design that copes on average falls over at the busiest minute.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "2,000: the average",
+              "why_md": "At the busiest minute three times as many reads would arrive."
+            },
+            {
+              "id": "c",
+              "md": "4,000: halfway between",
+              "why_md": "The middle still leaves the busiest minute uncovered."
+            }
+          ]
+        },
+        "explain_md": "Design for the peak: that is when the database is closest to its limit."
+      }
+    },
+    {
+      "id": "s-read-budget",
+      "title": "The read budget sets how many reads may miss",
+      "introduces": [
+        "read budget"
+      ],
+      "md": "The team says the database runs **comfortably up to 1,500 reads per second**. Call that its **read budget**: what it can take with the safety margin the team already wants.\n\nEvery miss is one database read, so the misses at peak must fit in the budget.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-lowest-hit-ratio",
+        "form": "fill",
+        "prompt_md": "Work it out before any formula.",
+        "spec": {
+          "text": "At most {{1}}% of the 6,000 reads per second may miss, so the lowest hit ratio is {{2}}%.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "25",
+              "numeric": true,
+              "tolerance": 0
+            },
+            {
+              "id": "2",
+              "answer": "75",
+              "numeric": true,
+              "tolerance": 0
+            }
+          ]
+        },
+        "explain_md": "1,500 ÷ 6,000 = 25% may miss, so at least 75% must hit. (6,000 ÷ 1,500 = 4 is the same numbers turned the wrong way round.)",
+        "carry": "Fernly's lowest hit ratio"
+      },
+      "after_md": "At most 1,500 ÷ 6,000 = 25% may miss, so at least 75% must hit. In general:\n\n**Lowest hit ratio = 1 − budget ÷ peak reads** (and 0 if the budget already covers the peak).\n\nBut 75% is the edge, not a target. At exactly 75% the database uses its whole read budget all peak long."
+    },
+    {
+      "id": "s-headroom",
+      "title": "Leave headroom: the minimum is not the target",
+      "introduces": [
+        "headroom"
+      ],
+      "layout": "columns",
+      "md": "The bar shows the edge: 1,500 of the 6,000 reads per second may miss, and 4,500 must hit. A good answer leaves **headroom**: room left over for a slow query or an extra burst.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-miss-budget",
+          "kind": "chart",
+          "title": "Fernly's 6,000 reads per second at the edge",
+          "alt": "A bar chart of the 6,000 reads per second at peak: at most 1,500 may miss (25%), so at least 4,500 must hit (75%).",
+          "spec": {
+            "type": "bar",
+            "x": {
+              "label": "Reads at peak",
+              "categories": [
+                "May miss (25%)",
+                "Must hit (75%)"
+              ]
+            },
+            "y": {
+              "label": "Reads",
+              "unit": "reads/s",
+              "min": 0,
+              "max": 5000
+            },
+            "series": [
+              {
+                "label": "Reads per second",
+                "values": [
+                  1500,
+                  4500
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "type": "callout",
+          "kind": "warning",
+          "title": "Why not run at the edge?",
+          "md": "A database at its read budget is not at its limit, but its waits grow fast as it fills: reads start to queue behind each other. Queues and their waits come in the messaging lessons."
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-headroom",
+        "form": "number",
+        "prompt_md": "Keep the database at no more than half its read budget at peak. What is the lowest hit ratio now?",
+        "spec": {
+          "typed": true,
+          "answer": 87.5,
+          "unit": "%",
+          "tolerance": 0.1,
+          "bound": "at_least",
+          "common_wrong": [
+            {
+              "value": 50,
+              "why_md": "That is half the budget, not a share of the reads."
+            },
+            {
+              "value": 75,
+              "why_md": "That uses the whole budget. Half the budget means half as many misses."
+            },
+            {
+              "value": 12.5,
+              "why_md": "That is the share that may miss. The hit ratio is the rest."
+            }
+          ]
+        },
+        "explain_md": "Half of 1,500 is 750 reads per second. 750 ÷ 6,000 = 12.5% may miss, so at least 87.5% must hit.",
+        "carry": "Lowest hit ratio with headroom"
+      },
+      "after_md": "So give both numbers in an interview: \"75% is the floor; I want 87.5% or better, so the database keeps half its budget spare at peak.\""
+    },
+    {
+      "id": "s-traffic-grows",
+      "title": "Traffic grows tenfold: guess the new minimum",
+      "md": "Fernly expects traffic to grow tenfold, to **60,000 reads per second** at peak. The database's read budget stays at 1,500.",
+      "guess": true,
+      "turn": {
+        "type": "turn",
+        "id": "tn-guess-tenfold",
+        "form": "pick",
+        "prompt_md": "The lowest hit ratio goes from 75% to about:",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "80%",
+              "why_md": "Ten times the traffic, same budget: the misses allowed fall from 25% to 2.5%.",
+              "misconception": "mc-small-step-90-99"
+            },
+            {
+              "id": "b",
+              "md": "90%",
+              "why_md": "Ten times the traffic, same budget: the misses allowed fall from 25% to 2.5%."
+            },
+            {
+              "id": "c",
+              "md": "97.5%",
+              "why_md": "Right: 1,500 ÷ 60,000 = 2.5% may miss.",
+              "correct": true
+            }
+          ]
+        },
+        "explain_md": "Ten times the traffic, same budget: the share that may miss falls from 25% to 2.5%, so at least 97.5% must hit."
+      }
+    },
+    {
+      "id": "s-explore-the-curve",
+      "title": "Explore: the lowest hit ratio as traffic grows",
+      "introduces": [
+        "read replica"
+      ],
+      "layout": "columns",
+      "md": "The curve is the lowest hit ratio, 1 − budget ÷ peak, for every peak from 1,500 to 60,000 reads per second (the axis counts thousands). The vertical axis runs from 0% to 100%. The curve rises steeply, then bends towards 100%.",
+      "blocks": [
+        {
+          "type": "visual",
+          "id": "v-lowest-hit-ratio",
+          "widget": "plot",
+          "title": "Lowest hit ratio against peak traffic",
+          "goal_md": "Follow the curve to the right: each step towards 100% costs more. Then move the read budget and watch the whole curve shift.",
+          "alt": "A curve of the lowest hit ratio, 1 minus budget divided by peak reads, for peaks from 1,500 to 60,000 reads per second. It rises steeply from 0% and bends towards 100%. A slider sets the database read budget from 1,500 to 6,000.",
+          "params": {
+            "x": {
+              "label": "Peak reads per second, in thousands",
+              "min": 1.5,
+              "max": 60
+            },
+            "y": {
+              "min": 0,
+              "max": 100
+            },
+            "sliders": [
+              {
+                "name": "cap",
+                "label": "Database read budget (reads/s)",
+                "min": 1500,
+                "max": 6000,
+                "step": 750,
+                "value": 1500
+              }
+            ],
+            "curves": [
+              {
+                "label": "Lowest hit ratio (%)",
+                "expr": "max(0, 100 * (1 - cap / (1000 * x)))"
+              }
+            ]
+          },
+          "tasks": [
+            {
+              "id": "t1",
+              "prompt": "A read replica doubles the budget: set it to 3,000.",
+              "when": {
+                "all": [
+                  {
+                    "var": "cap",
+                    "op": "==",
+                    "value": 3000
+                  }
+                ]
+              },
+              "aha_md": "The whole curve drops. Twice the budget means you can afford twice the misses at every level of traffic."
+            },
+            {
+              "id": "t2",
+              "prompt": "Now set the budget to 6,000.",
+              "when": {
+                "all": [
+                  {
+                    "var": "cap",
+                    "op": "==",
+                    "value": 6000
+                  }
+                ]
+              },
+              "aha_md": "Up to 6,000 reads per second the curve sits at 0: when the budget already covers the peak, the database needs no cache to cope."
+            }
+          ]
+        },
+        {
+          "type": "callout",
+          "kind": "tip",
+          "title": "A second lever: more budget",
+          "md": "A **read replica** is a copy of the database that serves reads. It adds budget only for reads it can serve, and its copy can lag slightly behind the main database.\n\nThe slider stands for that: a bigger read budget for the same database."
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-replica",
+        "form": "number",
+        "prompt_md": "Suppose a read replica doubles the budget to 3,000. At 60,000 reads per second, what is the lowest hit ratio now?",
+        "spec": {
+          "typed": true,
+          "answer": 95,
+          "unit": "%",
+          "tolerance": 0.1,
+          "bound": "at_least",
+          "common_wrong": [
+            {
+              "value": 97.5,
+              "why_md": "That is the old budget. 3,000 ÷ 60,000 = 5% may miss."
+            },
+            {
+              "value": 98.75,
+              "why_md": "Doubling the budget doubles the misses you can afford; it does not halve them."
+            },
+            {
+              "value": 5,
+              "why_md": "That is the share that may miss. The hit ratio is the rest."
+            }
+          ]
+        },
+        "explain_md": "3,000 ÷ 60,000 = 5% may miss, so at least 95% must hit. Doubling the database doubles the misses you can afford."
+      }
+    },
+    {
+      "id": "s-one-more-nine",
+      "title": "One more nine for every tenfold rise",
+      "md": "Back to one database with a 1,500 budget. The curve stops at 60,000 reads per second, so work this one out on paper: at peak *R*, the share that may miss is 1,500 ÷ *R*.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-peak-for-99",
+        "form": "number",
+        "prompt_md": "At what peak read rate would one database with a 1,500 budget need a 99% hit ratio?",
+        "spec": {
+          "typed": true,
+          "answer": 150000,
+          "unit": "reads/s",
+          "tolerance": 0,
+          "common_wrong": [
+            {
+              "value": 15000,
+              "why_md": "That is where it needs 90%."
+            },
+            {
+              "value": 1500000,
+              "why_md": "That is where it needs 99.9%."
+            },
+            {
+              "value": 148500,
+              "why_md": "Solve 1,500 ÷ R = 0.01 for R: R = 1,500 ÷ 0.01."
+            }
+          ]
+        },
+        "explain_md": "1% may miss, so 1,500 ÷ R = 0.01 and R = 1,500 ÷ 0.01 = 150,000 reads per second."
+      },
+      "after_md": "Each tenfold rise in reads cuts the misses you can afford tenfold: **90% at 15,000 reads/s, 99% at 150,000, 99.9% at 1.5 million.** One more nine per tenfold. Going from 90% to 99% is not \"9% more cache\"; it means making nine out of ten of the remaining misses disappear.\n\nSo when traffic grows you have two levers: raise the hit ratio, or give the database more budget (a replica, a bigger machine). A good interview answer names both."
+    },
+    {
+      "id": "s-holiday-peak",
+      "title": "Fernly's holiday peak",
+      "md": "Fernly's holiday peak is forecast at **30,000 reads per second**. There is still one database, with its 1,500 read budget.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-holiday",
+        "form": "number",
+        "prompt_md": "What is the lowest hit ratio the database can take at the holiday peak?",
+        "spec": {
+          "typed": true,
+          "answer": 95,
+          "unit": "%",
+          "tolerance": 0.1,
+          "bound": "at_least",
+          "common_wrong": [
+            {
+              "value": 90,
+              "why_md": "That is the floor at 15,000 reads per second. Here 1,500 ÷ 30,000 = 5% may miss."
+            },
+            {
+              "value": 5,
+              "why_md": "That is the share that may miss. The hit ratio is the rest."
+            },
+            {
+              "value": 97.5,
+              "why_md": "That is the floor at 60,000 reads per second. Here 1,500 ÷ 30,000 = 5% may miss."
+            }
+          ]
+        },
+        "explain_md": "1,500 ÷ 30,000 = 5% may miss, so at least 95% must hit.",
+        "carry": "Holiday peak: lowest hit ratio"
+      }
+    },
+    {
+      "id": "s-is-95-a-plan",
+      "title": "Is \"set the cache to 95%\" a plan?",
+      "md": "Today Fernly measures 90% hits per minute. A teammate proposes: *\"Set the cache to 95% before the holiday.\"*",
+      "turn": {
+        "type": "turn",
+        "id": "tn-plan-95",
+        "form": "pick",
+        "prompt_md": "Is that a plan?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Yes: configure the cache for 95%",
+              "why_md": "A hit ratio is not a setting. The next screen says where it comes from.",
+              "misconception": "mc-hit-ratio-is-a-setting"
+            },
+            {
+              "id": "b",
+              "md": "Only if we measure 95% or better at that traffic, for example in a load test; otherwise add database budget too",
+              "why_md": "Right. Today Fernly measures 90%; a plan can't count on 95% until it is measured at the forecast traffic.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "No: caches never reach 95%",
+              "why_md": "Many caches do better than 95%; it depends on the data. The next screen says how."
+            }
+          ]
+        },
+        "explain_md": "A hit ratio comes out of the data and the traffic, so you measure it. Until 95% is measured at 30,000 reads per second, plan for more database budget too."
+      }
+    },
+    {
+      "id": "s-what-sets-hit-ratio",
+      "title": "What sets the hit ratio",
+      "introduces": [
+        "key",
+        "expiry"
+      ],
+      "md": "You cannot choose a hit ratio. It comes out of three things.\n\n1. **Do the copies fit?** Each copy is stored under a **key**, its name in the cache, such as `product:812`. Fernly gives its cache 1 GB. At about 3 KB a product, key and bookkeeping included, all 40,000 products need about 120 MB. Everything fits.\n2. **How skewed are the reads?** 2,000 best sellers take 80% of reads, so a small set of copies answers most reads.\n3. **How long may a copy live?** Prices change, so each copy has an **expiry**: 60 seconds after it is stored, the cache drops it, and the next read misses and fetches a fresh copy. A best seller, read more than twice a second, misses about once a minute out of well over a hundred reads. A product read every few minutes finds its copy gone almost every time.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-raise-hit-ratio",
+        "form": "pick",
+        "prompt_md": "Every copy already fits in memory, and most misses come from expiry. Which change is most likely to raise the hit ratio?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Doubling cache memory",
+              "why_md": "Everything already fits, so more memory stores nothing new."
+            },
+            {
+              "id": "b",
+              "md": "Letting copies live longer before they expire",
+              "why_md": "Right. Fewer expiries, fewer misses. The price: a shopper may see an older price for longer.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "Adding a second cache server and splitting the products between them",
+              "why_md": "That spreads the same copies over two servers; with everything fitting, it doesn't remove misses."
+            }
+          ]
+        },
+        "explain_md": "Here the misses come from expiry, so fewer expiries means fewer misses. Memory is not the limit."
+      },
+      "after_md": "So in an interview, give the hit ratio as a **measured number with a reason**: \"we measure 90% per minute; the catalogue fits and reads are skewed.\" If a plan needs a higher number, say you would measure it at the forecast traffic first.\n\nA video site's catalogue would not fit in memory, and then what the cache chooses to keep matters. Copies can also be removed early when a product changes: that is two lessons from now."
+    },
+    {
+      "id": "s-load-bearing",
+      "title": "The bill: the cache is now load-bearing",
+      "introduces": [
+        "load-bearing cache"
+      ],
+      "layout": "columns",
+      "sitting": {
+        "title": "When the cache fails",
+        "recap_md": "The 1,500 read budget lets at most 25% of Fernly's 6,000 reads per second miss: at least 75% hits, 87.5% with headroom. Each tenfold rise in traffic needs one more nine, or more budget. The hit ratio is measured, not set."
+      },
+      "md": "The database's budget is 1,500 reads per second, against 6,000 at peak. That works only while the cache answers most reads. It is now a **load-bearing cache**: the system needs it to carry the load, not just to be fast. Even a small slip shows it: if a bad deploy drops the hit ratio from 90% to 80%, the database goes from 600 to 1,200 reads per second, most of its budget.\n\nThe interviewer asks: *\"What happens if the cache restarts?\"* Three different things can happen.",
+      "blocks": [
+        {
+          "type": "callout",
+          "kind": "production",
+          "title": "Healthy, 90% hits",
+          "md": "Database: **600 reads/s**, steady. That is 40% of its read budget."
+        },
+        {
+          "type": "callout",
+          "kind": "warning",
+          "title": "Restarted, empty",
+          "md": "Each product misses on its first read, then its copy is stored. The database gets about **3,000 reads in the first second**, twice its budget. The rate falls below 1,500 reads/s after about a second and keeps falling as the rarely read products fill in over the next minutes. If the database slows under the burst, some of those reads wait or fail.\n\n*Assumed for these numbers:* reads keep arriving at random at their usual rates, each copy is stored the moment its first read returns, and nothing expires. Go deeper has the details."
+        },
+        {
+          "type": "callout",
+          "kind": "warning",
+          "title": "Down, and the app reads the database instead",
+          "md": "A cache can't fall back by itself: what happens is the app's choice. If the app **falls back** (reads the database whenever the cache doesn't answer), the database is offered **6,000 reads/s** for as long as the outage lasts."
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-down-multiples",
+        "form": "fill",
+        "prompt_md": "The cache is down and the app falls back to the database, at peak.",
+        "spec": {
+          "text": "The database is offered {{1}} times its read budget, and {{2}} times its healthy load.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "4",
+              "numeric": true,
+              "tolerance": 0
+            },
+            {
+              "id": "2",
+              "answer": "10",
+              "numeric": true,
+              "tolerance": 0
+            }
+          ]
+        },
+        "explain_md": "6,000 ÷ 1,500 = 4 times the budget; 6,000 ÷ 600 = 10 times the healthy load. (3 would be the 4,500 extra reads ÷ 1,500.)",
+        "carry": "Cache down: times budget, times healthy load"
+      },
+      "after_md": "The difference: an empty cache **recovers by itself**: every miss stores a copy, so misses fall as copies fill. A cache that is down stores nothing, so the app sends peak traffic, four times the budget, for as long as it is down. That is not \"four times slower\": reads pile up waiting inside the database, and pages time out.\n\nWhat to say: the dependency, the plan, its cost. \"A cache outage would offer the database four times its read budget. I'd run the cache with replicas so one failed node isn't an outage, and cap how many reads fall back, so some pages fail fast instead of all timing out.\" What the app should do opens the cache-aside lesson."
+    },
+    {
+      "id": "s-which-read-is-p99",
+      "title": "The tail: which read is the 99th?",
+      "introduces": [
+        "median"
+      ],
+      "md": "The interviewer: *\"Your average read is 1.5 ms. What is your p99?\"*\n\n**p99** is the time at or below which at least 99% of reads finish: sort 100 reads from fastest to slowest, and the 99th one is p99. The **median** is the middle one.\n\nSame model as before: hits take 0.5 ms, misses 10.5 ms, every time. At 90% hits, out of 100 reads, 90 are hits and 10 are misses.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-99th-read",
+        "form": "pick",
+        "prompt_md": "Sorted from fastest to slowest, the 99th read is:",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "A hit",
+              "why_md": "The 90 hits fill places 1 to 90. Places 91 to 100 are misses.",
+              "misconception": "mc-average-is-experience"
+            },
+            {
+              "id": "b",
+              "md": "A miss",
+              "why_md": "Right: places 91 to 100 are misses.",
+              "correct": true
+            }
+          ]
+        },
+        "explain_md": "The hits take places 1 to 90, so place 99 is a miss."
+      }
+    },
+    {
+      "id": "s-p99-time",
+      "title": "So what is p99?",
+      "md": "Same model: a hit takes the 0.5 ms check; a miss takes the check plus the 10 ms database read. 90% of reads hit.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-p99",
+        "form": "number",
+        "prompt_md": "So p99 is how many milliseconds?",
+        "spec": {
+          "typed": true,
+          "answer": 10.5,
+          "unit": "ms",
+          "tolerance": 0.05,
+          "common_wrong": [
+            {
+              "value": 1.5,
+              "why_md": "That is the average. p99 is one read's time: the 99th read, which is a miss."
+            },
+            {
+              "value": 10,
+              "why_md": "A miss also pays the 0.5 ms check."
+            },
+            {
+              "value": 0.5,
+              "why_md": "That is the median, a hit. The 99th read is a miss."
+            }
+          ]
+        },
+        "explain_md": "The 99th read is a miss, and every miss takes 0.5 + 10 = 10.5 ms.",
+        "carry": "p99 at 90% hits"
+      },
+      "after_md": "The cache made the median 0.5 ms and the average 1.5 ms, but p99 is 10.5 ms. Without the cache every read took 10 ms, so p99 was 10 ms. In this model the tail got slightly **worse**.\n\n**While more than 1% of reads miss, the 99th read is a miss, so p99 is the miss time.** If your target is on p99, either push misses below 1% (with some margin, since real reads vary) or make the miss itself faster."
+    },
+    {
+      "id": "s-p99-other-ratios",
+      "title": "Check the rule on two more hit ratios",
+      "md": "Same times: a hit takes 0.5 ms and a miss 10.5 ms, every time.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-p99-two-more",
+        "form": "fill",
+        "prompt_md": "Choose p99 for each hit ratio.",
+        "spec": {
+          "text": "At 98% hits, p99 is {{1}}. At 99.5% hits, p99 is {{2}}.",
+          "blanks": [
+            {
+              "id": "1",
+              "answer": "10.5 ms",
+              "options": [
+                "0.5 ms",
+                "10.5 ms"
+              ]
+            },
+            {
+              "id": "2",
+              "answer": "0.5 ms",
+              "options": [
+                "0.5 ms",
+                "10.5 ms"
+              ]
+            }
+          ]
+        },
+        "explain_md": "At 98%, the hits fill places 1 to 98, so the 99th read is a miss. At 99.5%, 995 of 1,000 reads are hits, so the 990th read is still a hit."
+      }
+    },
+    {
+      "id": "s-break-even",
+      "title": "When a cache does not pay for its check",
+      "introduces": [
+        "break-even"
+      ],
+      "md": "A miss pays for the cache check and the store. So, with fixed times, a cache lowers the average only when the hit ratio is above **cache time ÷ store time**. At exactly that ratio it ties: that is the **break-even**. At Fernly, 0.5 ÷ 10: anything above 5% hits lowers the average.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-add-the-cache",
+        "form": "pick",
+        "prompt_md": "A key-value store answers in 2 ms and is lightly loaded. A shared cache over the network would answer in 1 ms; a trial shows 30% hits. The goal is a lower average read time. Add it?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "No: the break-even is 50%, and at 30% hits the average gets worse, 1 + 0.7 × 2 = 2.4 ms against 2 ms",
+              "why_md": "Right. Every read pays the 1 ms check; 30% hits don't earn it back.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "Yes: every hit saves 1 ms",
+              "why_md": "Every read, hit or miss, also pays the 1 ms check. At 30% hits that costs more than the hits save.",
+              "misconception": "mc-cache-always-helps"
+            },
+            {
+              "id": "c",
+              "md": "Yes: it takes 30% of reads off the store",
+              "why_md": "That would matter if the store were busy; here it is lightly loaded and the goal is speed."
+            }
+          ]
+        },
+        "explain_md": "Break-even = 1 ÷ 2 = 50%. At 30% hits: 1 + 0.7 × 2 = 2.4 ms, slower than the store alone."
+      }
+    },
+    {
+      "id": "s-say-it",
+      "title": "Say it to the interviewer",
+      "layout": "wide",
+      "md": "Interviewers ask this as one open question. Your own numbers from this lesson are below. Write your answer before you see a model one.",
+      "blocks": [
+        {
+          "type": "carried",
+          "title": "Your numbers so far",
+          "turns": [
+            "tn-count-misses",
+            "tn-lowest-hit-ratio",
+            "tn-headroom",
+            "tn-down-multiples",
+            "tn-p99"
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-interview-answer",
+        "form": "open",
+        "prompt_md": "The interviewer: *\"You added a cache in front of Fernly's product database. Why is it there, what hit ratio does it need, with numbers, and what happens to the database if the cache fails? End with what you'd do.\"* Answer in four or five sentences.",
+        "spec": {
+          "lines": 7,
+          "rubric": [
+            {
+              "id": "constraint",
+              "md": "Constraint: 6,000 reads/s at peak against a read budget of 1,500."
+            },
+            {
+              "id": "miss-budget",
+              "md": "Miss budget: only misses reach the database; at most 25% may miss, so at least 75% hits, more for headroom."
+            },
+            {
+              "id": "evidence",
+              "md": "Evidence: a measured 90% per minute puts 600 reads/s on the database, 40% of budget; the catalogue fits and reads are skewed."
+            },
+            {
+              "id": "failure",
+              "md": "Failure: a restart gives a short burst, about twice the budget; a cache that is down, with fallback, offers four times the budget while down."
+            },
+            {
+              "id": "so-we-need",
+              "md": "So we need: a concrete plan with its cost, such as cache replicas, a cap on fallback reads, or more database budget."
+            }
+          ],
+          "model_md": "\"Product reads peak at 6,000 a second and the database is comfortable at 1,500, so the cache is there to protect the database. Only misses reach it, so at most a quarter of reads may miss: I need at least 75% hits. We measure 90% per minute, because the whole catalogue fits in memory and best sellers dominate, which puts 600 reads a second on the database, 40% of its budget. The catch is that the database now depends on the cache: a restart costs a short burst of about twice its budget, and if the cache is down and we fall back to the database, it's offered four times its budget for as long as the outage lasts. So we need cache replicas, and a cap on fallback reads so some pages fail fast instead of the database falling over; the cost is extra cache servers and some failed pages during an outage.\"",
+          "pushback": {
+            "md": "\"Your average read is 1.5 ms. The product team wants p99 under 5 ms. Do you meet it?\"",
+            "model_md": "\"No. 10% of reads miss, so the 99th of 100 is a miss at 10.5 ms. To meet 5 ms I'd need misses below 1%, which we'd have to measure first, or a faster miss path.\""
+          }
+        },
+        "carry": "Your interview answer"
+      }
+    },
+    {
+      "id": "s-whats-next",
+      "title": "Next: where caches go, then cache-aside",
+      "md": "You can now say what a cache is for, how good it must be and what the database sees when it fails, all in misses.\n\nNext: **where** to put caches, then cache-aside, which starts from the \"down\" card: what should the app do when the cache does not answer?"
+    }
+  ],
+  "deeper": [
+    {
+      "title": "The restart in numbers",
+      "md": "The model behind the restart card: 2,000 best sellers share 80% of the 6,000 reads/s, each read about 2.4 times a second; the other 38,000 products share 20%, each read about once every 32 seconds. Reads arrive at random at those rates. Each product misses once, on its first read after the restart; its copy is stored at once, and nothing expires.\n\nIn the first second about 3,000 reads reach the database: about 1,820 best-seller first reads and 1,180 from the rest. The rate falls below 1,500 reads/s after about 1.1 seconds, to about 465 reads/s at 30 seconds, 180 at a minute and 27 at two minutes.\n\nWhat the model leaves out: with no expiry it climbs towards 100% hits, not back to 90%. In practice some burst reads wait or time out, and if the database slows, the same product can miss several times while its first read is still loading (a **cache stampede**), which makes the burst bigger.\n\nOne more trap: a hit ratio counted since the restart still shows about 90.5% after a minute, while the last ten seconds show about 96.5%.",
+      "visual": {
         "type": "diagram",
-        "id": "dg-average-by-hit-ratio",
+        "id": "dg-restart-burst",
         "kind": "chart",
-        "title": "Average read time falls as hits rise",
-        "alt": "Average read time against hit ratio from 50% to 100%: 11 ms at 50%, 9 ms at 60%, 5 ms at 80%, 3 ms at 90%, 1.2 ms at 99% and 1 ms at 100%.",
+        "title": "Reads reaching the database after a restart (model)",
+        "caption_md": "Rates at each moment, from the model above. The 3,000 is the count over the whole first second.",
+        "alt": "Reads per second reaching the database after the cache restarts empty, over two minutes: 6,000 at the first instant, below the 1,500 read budget after about 1.1 seconds, 465 at 30 seconds, 180 at a minute and 27 at two minutes.",
         "spec": {
           "type": "line",
           "x": {
-            "label": "Hit ratio",
-            "unit": "%",
-            "min": 50,
-            "max": 100
+            "label": "Time after the restart",
+            "unit": "s",
+            "min": 0,
+            "max": 120
           },
           "y": {
-            "label": "Average read time",
-            "unit": "ms",
+            "label": "Reads reaching the database",
+            "unit": "reads/s",
             "min": 0,
-            "max": 12
+            "max": 6000
           },
           "series": [
             {
-              "label": "Average read time",
+              "label": "Reads reaching the database",
               "points": [
                 [
-                  50,
-                  11
+                  0,
+                  6000
+                ],
+                [
+                  0.25,
+                  3825
+                ],
+                [
+                  0.5,
+                  2627
+                ],
+                [
+                  0.75,
+                  1965
+                ],
+                [
+                  1,
+                  1598
+                ],
+                [
+                  1.5,
+                  1276
+                ],
+                [
+                  2,
+                  1166
+                ],
+                [
+                  3,
+                  1095
+                ],
+                [
+                  5,
+                  1025
+                ],
+                [
+                  7.5,
+                  947
+                ],
+                [
+                  10,
+                  875
+                ],
+                [
+                  15,
+                  747
+                ],
+                [
+                  20,
+                  638
+                ],
+                [
+                  30,
+                  465
+                ],
+                [
+                  45,
+                  290
                 ],
                 [
                   60,
-                  9
-                ],
-                [
-                  70,
-                  7
-                ],
-                [
-                  80,
-                  5
+                  180
                 ],
                 [
                   90,
-                  3
+                  70
                 ],
                 [
-                  99,
-                  1.2
+                  120,
+                  27
+                ]
+              ]
+            },
+            {
+              "label": "Read budget",
+              "points": [
+                [
+                  0,
+                  1500
                 ],
                 [
-                  100,
-                  1
+                  120,
+                  1500
                 ]
               ]
             }
           ],
           "annotations": [
             {
-              "x": 80,
-              "y": 5,
-              "label": "80%: 5 ms"
+              "x": 1.1,
+              "y": 1500,
+              "label": "below budget after about 1.1 s"
             }
           ]
         }
       }
     },
     {
-      "id": "s-what-99-buys-database",
-      "kind": "worked",
-      "title": "What 99% buys the database",
-      "block": {
-        "type": "worked_example",
-        "title": "From 90% to 99%",
-        "problem_md": "Reads arrive at 30,000 per second. How many reach the database at a 90% hit ratio, and at 99%?",
-        "steps": [
-          {
-            "md": "Only misses reach the database. At 90%, one read in ten misses: 30,000 × 0.10 = **3,000 reads per second**.",
-            "why_md": "Multiply by the miss share, not the hit share."
-          },
-          {
-            "md": "At 99%, one read in a hundred misses. Multiply 30,000 by that share."
-          }
-        ],
-        "answer_md": "At 90%, 3,000 reads per second reach the database."
-      },
-      "turn": {
-        "type": "turn",
-        "id": "tn-db-reads-99",
-        "form": "number",
-        "prompt_md": "How many reads per second reach the database at 99%?",
-        "spec": {
-          "min": 0,
-          "max": 3000,
-          "step": 10,
-          "unit": "reads/s",
-          "start": 1500,
-          "answer": 300,
-          "tolerance": 10
-        },
-        "explain_md": "30,000 × 0.01 = 300. Nine more points of hit ratio cut the database load from 3,000 to 300, a tenfold drop."
-      }
-    }
-  ],
-  "recap": {
-    "ask": "A cache takes 1 ms and the database 20 ms. Why is the average read close to 1 ms at a 99% hit ratio?",
-    "points": [
-      "A hit is answered from the cache. A miss pays for the cache check and then the database.",
-      "Hit ratio = hits ÷ (hits + misses), counted over a window of recent reads.",
-      "Average read time weights each case's time by how often it happens."
-    ],
-    "pitfall": "Treating 90% to 99% as a small step. The database then sees ten times fewer reads.",
-    "formula": "average = hit ratio × cache time + (1 − hit ratio) × (cache time + database time)"
-  },
-  "deeper": [
-    {
-      "title": "Why a cache that just started looks bad",
-      "md": "A cache that has just started is empty, so every article misses once before it can hit. This is a **cold cache**. Its hit ratio starts at 0% and climbs as copies arrive. A count since the start mixes in those early misses. Measure over a recent window, once the cache has warmed up, to see how it is doing now."
+      "title": "p99 with real timings",
+      "md": "The main path gives hits and misses one fixed time each. Real reads vary. Then p99 depends on the whole spread: two caches with the same hit ratio and the same average can have very different p99s, and a cache can improve, worsen or barely change p99 compared with no cache (for example, if taking load off the database makes its slow reads faster). At exactly 1% misses, sorting 100 reads puts the 99th among the hits, but different ways of computing a percentile can disagree right at that edge, which is why \"below 1%, with margin\" is the safe statement. In a real system, measure p99 before and after."
     },
     {
-      "title": "When a cache is not worth its extra hop",
-      "md": "A cache helps only if the average beats asking the store directly. The average is cache time + (1 − hit ratio) × store time. That beats the store time when hit ratio > cache time ÷ store time. A 1 ms cache in front of a 2 ms store needs more than 50% hits: at 60% the average is 1.8 ms, at 30% it is 2.4 ms. In front of a 20 ms store the same cache pays off above 5%. In an interview, say the break-even before adding a cache."
+      "title": "Expiry in numbers",
+      "md": "With a 60-second expiry, everything fitting and reads arriving at random: a best seller (2.4 reads/s) gets about 144 hits for each miss, about 99.3% hits. A product from the rest (one read every 32 seconds or so) gets about 1.9 hits per miss, about 65%. Together that is about 92.5%. Fernly measures 90%, because copies are also removed when products change and after deploys. A longer expiry raises the second group's share most, at the price of older prices."
     }
   ],
-  "visual_fit": {
-    "kind": "chart",
-    "why": "The average read time changes with the hit ratio. A chart shows how fast it falls and where it flattens."
-  },
   "glossary": [
     {
       "term": "cache hit",
@@ -239,26 +1152,86 @@
     },
     {
       "term": "cache miss",
-      "md": "A read the cache has no copy for, so it goes on to the slower database."
+      "md": "A read the cache has no copy for, so it goes on to the database. Only misses reach the database."
     },
     {
       "term": "cache hit ratio",
-      "md": "The share of reads that are hits: hits ÷ (hits + misses). 8 hits in 10 reads is 80%."
+      "md": "Hits ÷ all reads in a window of time. At 90%, one read in ten misses."
+    },
+    {
+      "term": "window",
+      "md": "The stretch of time a hit ratio is counted over, such as the last minute. A long window can hide a bad minute."
+    },
+    {
+      "term": "read budget",
+      "md": "The reads per second a database can take comfortably, with the safety margin the team wants. Misses at peak must fit in it."
+    },
+    {
+      "term": "headroom",
+      "md": "Budget left over at peak, for a slow query or an extra burst. A target hit ratio includes it; the minimum does not."
+    },
+    {
+      "term": "read replica",
+      "md": "A copy of a database that serves reads. It adds read budget for the reads it can serve; its copy can lag slightly behind."
+    },
+    {
+      "term": "key",
+      "md": "The name a copy is stored under in the cache, such as product:812."
+    },
+    {
+      "term": "expiry",
+      "md": "How long a cached copy may live. After it, the cache drops the copy and the next read misses and fetches a fresh one."
+    },
+    {
+      "term": "load-bearing cache",
+      "md": "A cache the system needs to carry its load: the database behind it is sized for the misses, not for every read."
+    },
+    {
+      "term": "median",
+      "md": "The middle time when reads are sorted from fastest to slowest."
+    },
+    {
+      "term": "p99",
+      "md": "The time at or below which at least 99% of reads finish: the 99th of 100 reads sorted from fastest to slowest."
+    },
+    {
+      "term": "break-even",
+      "md": "The hit ratio at which a cache neither speeds up nor slows down the average read: cache time ÷ store time, with fixed times."
     }
   ],
   "misconceptions": [
     {
-      "id": "mc-avg-halfway",
-      "statement": "The average read time sits halfway between the cache time and the database time.",
+      "id": "mc-small-step-90-99",
+      "statement": "Going from a 90% to a 99% hit ratio is a small step: about 9% fewer database reads.",
+      "tags": [
+        "kc-cache-miss-load"
+      ]
+    },
+    {
+      "id": "mc-cache-optional",
+      "statement": "A cache is an optional speed-up that the database does not depend on.",
+      "tags": [
+        "kc-cache-load-bearing"
+      ]
+    },
+    {
+      "id": "mc-average-is-experience",
+      "statement": "The average read time describes what users feel, so a low average means fast reads for everyone.",
       "tags": [
         "kc-effective-latency"
       ]
     },
     {
-      "id": "mc-small-step-90-99",
-      "statement": "Going from a 90% to a 99% hit ratio only cuts database reads by about 10%.",
+      "id": "mc-hit-ratio-is-a-setting",
+      "statement": "A hit ratio is a setting you choose for the cache, not a number you measure.",
       "tags": [
-        "kc-cache-hit-ratio",
+        "kc-cache-hit-ratio"
+      ]
+    },
+    {
+      "id": "mc-cache-always-helps",
+      "statement": "Adding a cache always lowers the average read time.",
+      "tags": [
         "kc-effective-latency"
       ]
     }
@@ -267,19 +1240,20 @@
     {
       "id": "d-miss-costs-21",
       "beat": "b-lesson",
-      "question": "Why does a miss take 21 ms and not 20 ms?",
+      "question": "Why does a miss take 10.5 ms and not 10 ms?",
       "match": [
-        "21 ms",
+        "10.5",
         "miss cost",
-        "why not 20",
-        "cache check"
+        "why not 10",
+        "cache check",
+        "miss take"
       ],
-      "answer_md": "The app asks the cache first. Only when the cache has nothing does it read the database. A miss pays for both: 1 ms + 20 ms.",
-      "deeper_md": "It is like checking a drawer for your keys before searching the house. A miss costs the drawer check plus the search.",
+      "answer_md": "The app asks the cache first. Only when the cache has nothing does it read the database. A miss pays for both: 0.5 ms + 10 ms.",
+      "deeper_md": "It is like checking a drawer for your keys before searching the house: a miss costs the drawer check plus the search.",
       "bridge": {
         "kind": "worked-example",
         "title": "Adding up a miss",
-        "md": "Cache check: 1 ms, nothing there. Database read: 20 ms. Total for the miss: 1 + 20 = 21 ms.",
+        "md": "Cache check: 0.5 ms, nothing there. Database read: 10 ms. Total for the miss: 0.5 + 10 = 10.5 ms.",
         "verify": {
           "id": "q-br-miss-costs-21",
           "kind": "mcq",
@@ -313,14 +1287,15 @@
         "which reads",
         "count the hit ratio",
         "window",
-        "measure hit ratio"
+        "measure hit ratio",
+        "over what time"
       ],
-      "answer_md": "Over a recent window, such as the last five minutes. A count since the cache started includes the early misses of a cold cache.",
-      "deeper_md": "A cold cache misses every article once. Counting from the start keeps those misses in the number long after the cache has warmed up.",
+      "answer_md": "Over a window of time: hits ÷ all reads in, say, the last minute. A short window shows a bad minute; a long one smooths it away.",
+      "deeper_md": "Five equal minutes, one at 90% and four at 99%, average to 97.2%, yet the bad minute sent the database ten times the reads of a good one.",
       "bridge": {
         "kind": "contrast",
-        "title": "Since start or recent",
-        "md": "Since start: 500 misses in the first minute, then 1 miss in 100 reads. The total looks poor. Last five minutes: 1 miss in 100, a 99% hit ratio.",
+        "title": "One window or five",
+        "md": "Five minutes together: 97.2%. The bad minute on its own: 90%, so 10% misses against 1%.",
         "verify": {
           "id": "q-br-ratio-window",
           "kind": "mcq",
@@ -328,19 +1303,103 @@
           "kcs": [
             "kc-cache-hit-ratio"
           ],
-          "prompt_md": "A cache restarted an hour ago. Which hit ratio shows how it is doing now?",
+          "prompt_md": "Why alert on a one-minute hit ratio rather than a one-hour one?",
           "options": [
             {
               "id": "a",
-              "md": "The one over the last five minutes",
+              "md": "A short window shows a bad minute that an hour-long average hides",
               "correct": true,
-              "why_md": "Right. A recent window leaves out the misses of the cold start."
+              "why_md": "Right. Comparing minutes means comparing their misses."
             },
             {
               "id": "b",
-              "md": "The one since it restarted",
+              "md": "A short window always shows a higher hit ratio",
               "correct": false,
-              "why_md": "That count still carries the misses from when the cache was empty."
+              "why_md": "It can be higher or lower; it shows what happened in that minute."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-down-vs-empty",
+      "beat": "b-lesson",
+      "question": "Why does an empty cache recover but a cache that is down does not?",
+      "match": [
+        "empty cache",
+        "cache down",
+        "restart",
+        "recover",
+        "outage"
+      ],
+      "answer_md": "An empty cache stores a copy on every miss, so misses fall as copies fill. A cache that is down stores nothing, so with fallback every read goes to the database until it is back.",
+      "deeper_md": "At Fernly: an empty cache sends about 3,000 reads in the first second, then fewer and fewer. A down cache with fallback sends 6,000 reads every second, four times the budget.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Empty or down",
+        "md": "Empty: a burst that falls. Down with fallback: the full 6,000 reads per second, for as long as it is down.",
+        "verify": {
+          "id": "q-br-down-vs-empty",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-cache-load-bearing"
+          ],
+          "prompt_md": "The cache cluster is down and the app falls back. What does the database see?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The full read rate, until the cache is back",
+              "correct": true,
+              "why_md": "Right. Nothing is being stored, so nothing gets better."
+            },
+            {
+              "id": "b",
+              "md": "A short burst that falls as copies fill",
+              "correct": false,
+              "why_md": "That is an empty cache. A cache that is down stores no copies."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-why-p99-miss",
+      "beat": "b-lesson",
+      "question": "Why is p99 the miss time when 90% of reads hit?",
+      "match": [
+        "p99",
+        "tail",
+        "99th",
+        "average 1.5",
+        "percentile"
+      ],
+      "answer_md": "Sort 100 reads: the 90 hits take places 1 to 90, so places 91 to 100 are misses. The 99th read is a miss, so p99 is the miss time, 10.5 ms.",
+      "deeper_md": "The average mixes hits and misses; p99 is one read's time. While more than 1% of reads miss, that read is a miss.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Sort the reads",
+        "md": "90 hits at 0.5 ms, then 10 misses at 10.5 ms. Place 99 is in the misses.",
+        "verify": {
+          "id": "q-br-why-p99-miss",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-effective-latency"
+          ],
+          "prompt_md": "Hits take 0.5 ms and misses 10.5 ms, every time. At 97% hits, what is p99?",
+          "options": [
+            {
+              "id": "a",
+              "md": "10.5 ms",
+              "correct": true,
+              "why_md": "Right. 3% of reads miss, more than 1%, so the 99th read is a miss."
+            },
+            {
+              "id": "b",
+              "md": "0.5 ms",
+              "correct": false,
+              "why_md": "Only 97 of 100 reads are hits; places 98 to 100 are misses."
             }
           ]
         }
@@ -349,67 +1408,19 @@
   ],
   "depth_threads": [
     {
-      "id": "dt-hit-ratio-tail",
-      "kind": "math",
-      "title": "Why the slowest reads are all misses",
-      "level": 2,
-      "status": "stub"
-    },
-    {
       "id": "dt-cache-eviction-full",
       "kind": "adjacent",
       "title": "What a full cache throws away",
       "level": 2,
       "status": "stub"
-    }
-  ],
-  "schema": "adhy.topic/2",
-  "id": "sd-cache-basics",
-  "version": 1,
-  "title": "Cache hits, misses and hit ratio",
-  "size": "standard",
-  "est_min": 28,
-  "kcs": [
-    {
-      "id": "kc-cache-hit-miss",
-      "version": 1,
-      "statement": "A cache hit returns data from the cache without touching the backing store; a cache miss forces a read from the slower backing store."
     },
     {
-      "id": "kc-cache-hit-ratio",
-      "version": 1,
-      "statement": "Cache hit ratio = hits / (hits + misses), measured over a window of requests."
-    },
-    {
-      "id": "kc-effective-latency",
-      "version": 1,
-      "statement": "Average read latency ≈ hit ratio × cache latency + (1 − hit ratio) × (cache check + store latency), and raising the hit ratio from 90% to 99% cuts reads reaching the store tenfold."
+      "id": "dt-cache-stampede",
+      "kind": "edge",
+      "title": "Many misses for one key at once: the cache stampede",
+      "level": 3,
+      "status": "stub"
     }
-  ],
-  "mode_hint": "prediction",
-  "requires": [],
-  "suggests": [
-    "sd-latency-numbers"
-  ],
-  "confusable_with": [],
-  "introduces": [
-    "cache hit",
-    "cache miss",
-    "cache hit ratio"
-  ],
-  "uses": [
-    "latency",
-    "latency numbers",
-    "qps"
-  ],
-  "problem_ideas": [
-    "Cache 0.5 ms, database 10 ms, hit ratio 95%: compute average read latency",
-    "A database handles 2,000 QPS; reads are 20,000 QPS. What hit ratio keeps the database within capacity?",
-    "Given a log of 20 hits and misses, compute the hit ratio",
-    "Hit ratio drops from 99% to 90% after a deploy: by what factor does database read load grow?",
-    "Explain why a 50% hit ratio cache may not be worth its network hop",
-    "Product page reads at 30,000 QPS with 80% hits: how many reads per second reach the database?",
-    "Decide whether a 1 ms cache in front of a 2 ms store is worth it at a 60% hit ratio"
   ],
   "sources": [
     {
@@ -425,16 +1436,17 @@
       "entry": "caching-fundamentals/caching-101"
     }
   ],
-  "mode": "prediction",
   "exit_ticket": [
     "sd-cache-basics/exit-1",
     "sd-cache-basics/exit-2",
-    "sd-cache-basics/exit-3"
+    "sd-cache-basics/exit-3",
+    "sd-cache-basics/exit-4"
   ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-cache-basics"
+    "origin": "static",
+    "job": "manual",
+    "note": "pilot rewrite from review/design/sd-cache-basics.v2.md as a screen lesson, written by hand on 2026-12-08"
   },
   "parts": [
     {
@@ -445,266 +1457,1103 @@
           "id": "b-lesson",
           "title": "Cache hits, misses and hit ratio",
           "kcs": [
-            "kc-cache-hit-miss",
             "kc-cache-hit-ratio",
-            "kc-effective-latency"
+            "kc-cache-miss-load",
+            "kc-effective-latency",
+            "kc-cache-load-bearing"
           ],
-          "est_minutes": 25,
+          "est_minutes": 34,
           "blocks": [
             {
-              "id": "blk-sd-cache-basics-hook-01",
+              "id": "blk-sd-cache-basics-teammates-claim-01",
               "block": {
                 "type": "prose",
-                "md": "A news site reads each article from its database in 20 ms. A **cache** is a fast memory store in front of the database that keeps copies of recent answers. It replies in 1 ms when it holds the article. Eight reads in ten find a copy there. What is the average read time?"
+                "title": "Is going from 90% to 99% a small step?",
+                "md": "**Fernly** sells houseplants. At its busiest minute its product pages cause **6,000 reads per second**. Every read used to go to one PostgreSQL database, which takes about **10 ms** a read. So the team put an in-memory cache in front of it, in the same data centre.\n\nA read the cache answers from its own copy is a **cache hit**. Today the cache answers **90%** of reads: that share is its **cache hit ratio**. Every read the cache cannot answer goes on to the database, one database read each.\n\nA teammate wants to spend more on cache memory to reach **99%**. Another says: \"That's only 9% better. Not worth it.\" The interviewer turns to you: *\"Do you agree?\"*"
               }
             },
             {
-              "id": "blk-sd-cache-basics-hook-02",
+              "id": "blk-sd-cache-basics-teammates-claim-03",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-average",
-                "form": "number",
-                "prompt_md": "What is the average time of a read?",
+                "id": "tn-guess-share-left",
+                "form": "pick",
+                "prompt_md": "Same 6,000 reads per second. If the hit ratio went from 90% to 99%, what share of today's database reads would remain?",
                 "spec": {
-                  "min": 1,
-                  "max": 21,
-                  "step": 0.5,
-                  "unit": "ms",
-                  "start": 11,
-                  "answer": 5,
-                  "tolerance": 0.5
-                },
-                "explain_md": "Eight reads take 1 ms. Two reads take 21 ms: the cache check (1 ms), then the database (20 ms). That is 8 + 42 = 50 ms over 10 reads: 5 ms each."
-              }
-            },
-            {
-              "id": "blk-sd-cache-basics-hook-03",
-              "block": {
-                "type": "prose",
-                "md": "A **cache hit** is a read the cache answers from its own copy; a **cache miss** is one it must pass on to the slower database. The **cache hit ratio** is the share of reads that are hits."
-              }
-            },
-            {
-              "id": "blk-sd-cache-basics-first-read-misses-01",
-              "block": {
-                "type": "prose",
-                "title": "The first read of an article misses",
-                "md": "The cache starts empty and keeps every copy. Five reads arrive. A first read of an article misses: the cache has nothing, so the database is read and a copy is stored. Later reads of that article hit."
-              }
-            },
-            {
-              "id": "blk-sd-cache-basics-first-read-misses-02",
-              "block": {
-                "type": "compare",
-                "title": "Five reads, cache starting empty",
-                "columns": [
-                  "Read",
-                  "Article",
-                  "Result",
-                  "Time"
-                ],
-                "rows": [
-                  [
-                    "1",
-                    "A",
-                    "miss",
-                    "21 ms"
-                  ],
-                  [
-                    "2",
-                    "A",
-                    "hit",
-                    "1 ms"
-                  ],
-                  [
-                    "3",
-                    "B",
-                    "miss",
-                    "21 ms"
-                  ],
-                  [
-                    "4",
-                    "A",
-                    "hit",
-                    "1 ms"
-                  ],
-                  [
-                    "5",
-                    "B",
-                    "hit",
-                    "1 ms"
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "About 91% (9% fewer)",
+                      "why_md": "That is the change in the hit ratio. The database never sees the hits.",
+                      "misconception": "mc-small-step-90-99"
+                    },
+                    {
+                      "id": "b",
+                      "md": "About half",
+                      "why_md": "Closer, but count the misses: they fall from one read in ten to one in a hundred."
+                    },
+                    {
+                      "id": "c",
+                      "md": "About a tenth",
+                      "why_md": "Right: one read in ten misses today, one in a hundred at 99%.",
+                      "correct": true
+                    }
                   ]
-                ]
+                },
+                "explain_md": "Locked in. The next screen counts it, so you can see where the answer comes from."
               }
             },
             {
-              "id": "blk-sd-cache-basics-hit-ratio-counts-hits-01",
+              "id": "blk-sd-cache-basics-count-the-misses-01",
               "block": {
                 "type": "prose",
-                "title": "Hit ratio is hits out of all reads",
-                "md": "The table has 3 hits and 2 misses. Hit ratio = hits ÷ (hits + misses) = 3 ÷ 5 = 60%. Count it over a window of recent reads, such as the last five minutes, so that old history does not hide today's behaviour."
+                "title": "Count the reads that reach the database",
+                "md": "A read the cache cannot answer is a **cache miss**. Only misses reach the database: it never sees a hit."
               }
             },
             {
-              "id": "blk-sd-cache-basics-work-out-hit-ratio-01",
+              "id": "blk-sd-cache-basics-count-the-misses-11",
               "block": {
-                "type": "prose",
-                "title": "Work out a hit ratio",
-                "md": "Ten reads, in the order they arrived."
+                "type": "callout",
+                "kind": "tip",
+                "title": "Stuck? Remember the CDN",
+                "md": "In the CDN lesson, 10 Gbps of images at a 95% hit ratio sent 10 × 0.05 = 0.5 Gbps from the origin: only the misses. The same move works here."
               }
             },
             {
-              "id": "blk-sd-cache-basics-work-out-hit-ratio-02",
-              "block": {
-                "type": "code",
-                "lang": "text",
-                "code": "hit, miss, hit, hit, hit, miss, hit, hit, hit, hit"
-              }
-            },
-            {
-              "id": "blk-sd-cache-basics-work-out-hit-ratio-03",
+              "id": "blk-sd-cache-basics-count-the-misses-03",
               "block": {
                 "type": "turn",
-                "id": "tn-ratio-log",
-                "form": "number",
-                "prompt_md": "What is the hit ratio of these ten reads?",
+                "id": "tn-count-misses",
+                "form": "fill",
+                "prompt_md": "How many reads per second reach Fernly's database?",
                 "spec": {
-                  "min": 0,
-                  "max": 100,
-                  "step": 5,
-                  "unit": "%",
-                  "start": 50,
-                  "answer": 80,
-                  "tolerance": 2.5
+                  "text": "At 90% hits: {{1}} reads/s. At 99% hits: {{2}} reads/s.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "600",
+                      "numeric": true,
+                      "tolerance": 0
+                    },
+                    {
+                      "id": "2",
+                      "answer": "60",
+                      "numeric": true,
+                      "tolerance": 0
+                    }
+                  ]
                 },
-                "explain_md": "There are 8 hits and 2 misses. 8 ÷ (8 + 2) = 0.8, so 80%."
+                "explain_md": "At 90%, one read in ten misses: 6,000 × 0.10 = 600. At 99%, one in a hundred: 6,000 × 0.01 = 60. (5,400 would be the reads the cache answers.)",
+                "carry": "Database reads at 90% and 99%"
               }
             },
             {
-              "id": "blk-sd-cache-basics-average-follows-hit-ratio-01",
+              "id": "blk-sd-cache-basics-count-the-misses-04",
               "block": {
                 "type": "prose",
-                "title": "The average read follows the hit ratio",
-                "md": "Average read time = hit ratio × cache time + (1 − hit ratio) × (cache time + database time). With 1 ms and 20 ms, 60% gives 9 ms and 80% gives 5 ms. A miss is 21 times slower than a hit, so each point of hit ratio matters."
+                "md": "The hit ratio moved by nine points; the database's read rate fell **tenfold**, from 600 to 60 reads per second.\n\nSo \"only 9% better\" is the change in the hit ratio, and the database never sees the hits. \"About half\" was closer, but the misses fall from one read in ten to one in a hundred.\n\nThat is the habit this lesson builds: **talk in misses.**"
               }
             },
             {
-              "id": "blk-sd-cache-basics-average-follows-hit-ratio-02",
+              "id": "blk-sd-cache-basics-two-paths-01",
+              "block": {
+                "type": "prose",
+                "title": "Two paths, and the model for this lesson",
+                "md": "The hit ratio is hits ÷ all reads in a stretch of time.\n\n**The model for this lesson:** every read checks the cache (0.5 ms), and each miss adds one database read (10 ms). We leave out storing the copy afterwards, retries and waiting in queues. Without a cache, every read would take the same 10 ms.\n\nA miss pays for the check **and** the database: 10.5 ms, not 10. (Storing the copy after a miss comes in the cache-aside lesson, which also says whether the user waits for it.)\n\nTwo numbers come out of the hit ratio *h*:\n\n- **Reads reaching the database** = reads per second × (1 − *h*)\n- **Average read time** = cache time + (1 − *h*) × database time\n\nThe second line is the picture added up: every read pays the 0.5 ms check, and the misses add 10 ms each."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-two-paths-11",
               "block": {
                 "type": "diagram",
-                "id": "dg-average-by-hit-ratio",
-                "kind": "chart",
-                "title": "Average read time falls as hits rise",
-                "alt": "Average read time against hit ratio from 50% to 100%: 11 ms at 50%, 9 ms at 60%, 5 ms at 80%, 3 ms at 90%, 1.2 ms at 99% and 1 ms at 100%.",
+                "id": "dg-two-paths",
+                "kind": "flow",
+                "title": "Every read takes one of two paths",
+                "alt": "A hit asks the cache and gets a copy in 0.5 ms. A miss asks the cache, gets nothing, then reads the database: 0.5 + 10 = 10.5 ms.",
                 "spec": {
-                  "type": "line",
-                  "x": {
-                    "label": "Hit ratio",
-                    "unit": "%",
-                    "min": 50,
-                    "max": 100
-                  },
-                  "y": {
-                    "label": "Average read time",
-                    "unit": "ms",
-                    "min": 0,
-                    "max": 12
-                  },
-                  "series": [
+                  "nodes": [
                     {
-                      "label": "Average read time",
-                      "points": [
-                        [
-                          50,
-                          11
-                        ],
-                        [
-                          60,
-                          9
-                        ],
-                        [
-                          70,
-                          7
-                        ],
-                        [
-                          80,
-                          5
-                        ],
-                        [
-                          90,
-                          3
-                        ],
-                        [
-                          99,
-                          1.2
-                        ],
-                        [
-                          100,
-                          1
-                        ]
-                      ]
+                      "id": "read",
+                      "label": "A read arrives",
+                      "shape": "pill"
+                    },
+                    {
+                      "id": "cache",
+                      "label": "Check the cache",
+                      "sub": "0.5 ms"
+                    },
+                    {
+                      "id": "hit",
+                      "label": "Hit: copy returned",
+                      "sub": "0.5 ms in all",
+                      "shape": "pill"
+                    },
+                    {
+                      "id": "db",
+                      "label": "Read the database",
+                      "sub": "10 ms more"
+                    },
+                    {
+                      "id": "miss",
+                      "label": "Miss: row returned",
+                      "sub": "10.5 ms in all",
+                      "shape": "pill"
                     }
                   ],
-                  "annotations": [
+                  "edges": [
                     {
-                      "x": 80,
-                      "y": 5,
-                      "label": "80%: 5 ms"
+                      "from": "read",
+                      "to": "cache"
+                    },
+                    {
+                      "from": "cache",
+                      "to": "hit",
+                      "label": "has a copy"
+                    },
+                    {
+                      "from": "cache",
+                      "to": "db",
+                      "label": "no copy"
+                    },
+                    {
+                      "from": "db",
+                      "to": "miss"
                     }
                   ]
                 }
               }
             },
             {
-              "id": "blk-sd-cache-basics-what-99-buys-database-02",
-              "block": {
-                "type": "worked_example",
-                "title": "From 90% to 99%",
-                "problem_md": "Reads arrive at 30,000 per second. How many reach the database at a 90% hit ratio, and at 99%?",
-                "steps": [
-                  {
-                    "md": "Only misses reach the database. At 90%, one read in ten misses: 30,000 × 0.10 = **3,000 reads per second**.",
-                    "why_md": "Multiply by the miss share, not the hit share."
-                  },
-                  {
-                    "md": "At 99%, one read in a hundred misses. Multiply 30,000 by that share."
-                  }
-                ],
-                "answer_md": "At 90%, 3,000 reads per second reach the database.",
-                "step_title": "What 99% buys the database"
-              }
-            },
-            {
-              "id": "blk-sd-cache-basics-what-99-buys-database-03",
+              "id": "blk-sd-cache-basics-two-paths-05",
               "block": {
                 "type": "turn",
-                "id": "tn-db-reads-99",
+                "id": "tn-skip-average",
                 "form": "number",
-                "prompt_md": "How many reads per second reach the database at 99%?",
+                "prompt_md": "Same model, 80% hits. What is the average read time?",
                 "spec": {
-                  "min": 0,
-                  "max": 3000,
-                  "step": 10,
-                  "unit": "reads/s",
-                  "start": 1500,
-                  "answer": 300,
-                  "tolerance": 10
+                  "typed": true,
+                  "answer": 2.5,
+                  "unit": "ms",
+                  "tolerance": 0.01,
+                  "common_wrong": [
+                    {
+                      "value": 2.4,
+                      "why_md": "Every read pays the 0.5 ms check, misses too: 0.5 + 0.2 × 10."
+                    },
+                    {
+                      "value": 8.5,
+                      "why_md": "That puts the hit share (0.8) where the miss share (0.2) goes."
+                    },
+                    {
+                      "value": 2,
+                      "why_md": "That leaves out the 0.5 ms check every read pays."
+                    }
+                  ]
                 },
-                "explain_md": "30,000 × 0.01 = 300. Nine more points of hit ratio cut the database load from 3,000 to 300, a tenfold drop."
+                "explain_md": "0.5 + 0.20 × 10 = 2.5 ms."
               }
             },
             {
-              "id": "blk-sd-cache-basics-recap-01",
+              "id": "blk-sd-cache-basics-worked-example-01",
               "block": {
-                "type": "remember",
-                "ask": "A cache takes 1 ms and the database 20 ms. Why is the average read close to 1 ms at a 99% hit ratio?",
-                "points": [
-                  "A hit is answered from the cache. A miss pays for the cache check and then the database.",
-                  "Hit ratio = hits ÷ (hits + misses), counted over a window of recent reads.",
-                  "Average read time weights each case's time by how often it happens."
+                "type": "prose",
+                "title": "Both formulas at 90%, then you at 99%",
+                "md": "Here are both formulas at 90% hits. Then you finish the 99% case."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-worked-example-11",
+              "block": {
+                "type": "worked_example",
+                "title": "Fernly at 90% hits",
+                "problem_md": "6,000 reads per second at peak, 90% hits. Cache check 0.5 ms, database read 10 ms.",
+                "steps": [
+                  {
+                    "md": "Misses: 1 − 0.90 = 0.10.",
+                    "why_md": "Only misses reach the database."
+                  },
+                  {
+                    "md": "Database: 6,000 × 0.10 = **600 reads/s**."
+                  },
+                  {
+                    "md": "Average: 0.5 + 0.10 × 10 = **1.5 ms**.",
+                    "why_md": "Every read pays the check; one in ten adds the database."
+                  }
                 ],
-                "pitfall": "Treating 90% to 99% as a small step. The database then sees ten times fewer reads.",
-                "formula": "average = hit ratio × cache time + (1 − hit ratio) × (cache time + database time)"
+                "answer_md": "600 reads per second reach the database, and the average read takes 1.5 ms."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-worked-example-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-average-99",
+                "form": "number",
+                "prompt_md": "At 99% hits, what is the average read time?",
+                "spec": {
+                  "typed": true,
+                  "answer": 0.6,
+                  "unit": "ms",
+                  "tolerance": 0.002,
+                  "common_wrong": [
+                    {
+                      "value": 0.5,
+                      "why_md": "That is a hit. 1% of reads still add 10 ms: 0.5 + 0.01 × 10."
+                    },
+                    {
+                      "value": 10.4,
+                      "why_md": "That puts the hit share (0.99) where the miss share (0.01) goes."
+                    },
+                    {
+                      "value": 0.595,
+                      "why_md": "Every read pays the 0.5 ms check, hits and misses alike: 0.5 + 0.01 × 10."
+                    }
+                  ]
+                },
+                "explain_md": "0.5 + 0.01 × 10 = 0.6 ms."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-worked-example-04",
+              "block": {
+                "type": "prose",
+                "md": "Compare the two gains from 90% to 99%. The average read drops by 0.9 ms, from 1.5 ms to 0.6 ms. Next to a page that takes, say, 200 ms to build, that is small, unless the page makes many reads one after another. The database drops from 600 reads per second to 60: that, the database feels.\n\nSo when you propose a cache in an interview, say what it is for. Here it is mainly **protecting the database**. In front of a slow store (say 100 ms) on a path where every millisecond counts, it would mainly be for **speed**. Same formulas, a different sentence."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-window-01",
+              "block": {
+                "type": "prose",
+                "title": "An average over time can hide a bad minute",
+                "md": "You measure a hit ratio over a **window**: a stretch of time such as the last minute. Count the hits ÷ all reads in that window.\n\nLong windows smooth things out, which can hide the minute that hurt."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-window-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-bad-minute",
+                "form": "number",
+                "prompt_md": "Five minutes with equal traffic: one ran at 90% hits, four at 99%. The five-minute window shows 97.2%. The bad minute sent how many times the database reads of a 99% minute?",
+                "spec": {
+                  "typed": true,
+                  "answer": 10,
+                  "unit": "times",
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 1.1,
+                      "why_md": "That compares hit ratios (99 ÷ 90). Compare misses: 10% against 1%."
+                    },
+                    {
+                      "value": 5,
+                      "why_md": "Count the misses in each minute: 10% and 1%."
+                    }
+                  ]
+                },
+                "explain_md": "Misses: 10% of the bad minute, 1% of a good one. 10 ÷ 1 = 10 times the reads."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-window-04",
+              "block": {
+                "type": "prose",
+                "md": "The five-minute number, 97.2%, looks healthy, yet the bad minute sent the database ten times the reads. So alert on a short window.\n\nAnd when a cache restarts, judge the minutes after the restart on their own: their misses are real, but they tell you about the restart, not about the cache's usual behaviour."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-start-from-peak-01",
+              "block": {
+                "type": "prose",
+                "title": "The interviewer asks what hit ratio you need",
+                "md": "The interviewer pushes: *\"What hit ratio do you need?\"* Before any arithmetic, choose the traffic you design for."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-start-from-peak-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-design-rate",
+                "form": "pick",
+                "prompt_md": "Fernly's pages cause 6,000 reads per second at the busiest minute and about 2,000 on average. Which rate do you start the design from?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "6,000: the busiest minute",
+                      "why_md": "Right. A design that copes on average falls over at the busiest minute.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "2,000: the average",
+                      "why_md": "At the busiest minute three times as many reads would arrive."
+                    },
+                    {
+                      "id": "c",
+                      "md": "4,000: halfway between",
+                      "why_md": "The middle still leaves the busiest minute uncovered."
+                    }
+                  ]
+                },
+                "explain_md": "Design for the peak: that is when the database is closest to its limit."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-read-budget-01",
+              "block": {
+                "type": "prose",
+                "title": "The read budget sets how many reads may miss",
+                "md": "The team says the database runs **comfortably up to 1,500 reads per second**. Call that its **read budget**: what it can take with the safety margin the team already wants.\n\nEvery miss is one database read, so the misses at peak must fit in the budget."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-read-budget-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-lowest-hit-ratio",
+                "form": "fill",
+                "prompt_md": "Work it out before any formula.",
+                "spec": {
+                  "text": "At most {{1}}% of the 6,000 reads per second may miss, so the lowest hit ratio is {{2}}%.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "25",
+                      "numeric": true,
+                      "tolerance": 0
+                    },
+                    {
+                      "id": "2",
+                      "answer": "75",
+                      "numeric": true,
+                      "tolerance": 0
+                    }
+                  ]
+                },
+                "explain_md": "1,500 ÷ 6,000 = 25% may miss, so at least 75% must hit. (6,000 ÷ 1,500 = 4 is the same numbers turned the wrong way round.)",
+                "carry": "Fernly's lowest hit ratio"
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-read-budget-04",
+              "block": {
+                "type": "prose",
+                "md": "At most 1,500 ÷ 6,000 = 25% may miss, so at least 75% must hit. In general:\n\n**Lowest hit ratio = 1 − budget ÷ peak reads** (and 0 if the budget already covers the peak).\n\nBut 75% is the edge, not a target. At exactly 75% the database uses its whole read budget all peak long."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-headroom-01",
+              "block": {
+                "type": "prose",
+                "title": "Leave headroom: the minimum is not the target",
+                "md": "The bar shows the edge: 1,500 of the 6,000 reads per second may miss, and 4,500 must hit. A good answer leaves **headroom**: room left over for a slow query or an extra burst."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-headroom-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-miss-budget",
+                "kind": "chart",
+                "title": "Fernly's 6,000 reads per second at the edge",
+                "alt": "A bar chart of the 6,000 reads per second at peak: at most 1,500 may miss (25%), so at least 4,500 must hit (75%).",
+                "spec": {
+                  "type": "bar",
+                  "x": {
+                    "label": "Reads at peak",
+                    "categories": [
+                      "May miss (25%)",
+                      "Must hit (75%)"
+                    ]
+                  },
+                  "y": {
+                    "label": "Reads",
+                    "unit": "reads/s",
+                    "min": 0,
+                    "max": 5000
+                  },
+                  "series": [
+                    {
+                      "label": "Reads per second",
+                      "values": [
+                        1500,
+                        4500
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-headroom-12",
+              "block": {
+                "type": "callout",
+                "kind": "warning",
+                "title": "Why not run at the edge?",
+                "md": "A database at its read budget is not at its limit, but its waits grow fast as it fills: reads start to queue behind each other. Queues and their waits come in the messaging lessons."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-headroom-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-headroom",
+                "form": "number",
+                "prompt_md": "Keep the database at no more than half its read budget at peak. What is the lowest hit ratio now?",
+                "spec": {
+                  "typed": true,
+                  "answer": 87.5,
+                  "unit": "%",
+                  "tolerance": 0.1,
+                  "bound": "at_least",
+                  "common_wrong": [
+                    {
+                      "value": 50,
+                      "why_md": "That is half the budget, not a share of the reads."
+                    },
+                    {
+                      "value": 75,
+                      "why_md": "That uses the whole budget. Half the budget means half as many misses."
+                    },
+                    {
+                      "value": 12.5,
+                      "why_md": "That is the share that may miss. The hit ratio is the rest."
+                    }
+                  ]
+                },
+                "explain_md": "Half of 1,500 is 750 reads per second. 750 ÷ 6,000 = 12.5% may miss, so at least 87.5% must hit.",
+                "carry": "Lowest hit ratio with headroom"
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-headroom-04",
+              "block": {
+                "type": "prose",
+                "md": "So give both numbers in an interview: \"75% is the floor; I want 87.5% or better, so the database keeps half its budget spare at peak.\""
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-traffic-grows-01",
+              "block": {
+                "type": "prose",
+                "title": "Traffic grows tenfold: guess the new minimum",
+                "md": "Fernly expects traffic to grow tenfold, to **60,000 reads per second** at peak. The database's read budget stays at 1,500."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-traffic-grows-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-tenfold",
+                "form": "pick",
+                "prompt_md": "The lowest hit ratio goes from 75% to about:",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "80%",
+                      "why_md": "Ten times the traffic, same budget: the misses allowed fall from 25% to 2.5%.",
+                      "misconception": "mc-small-step-90-99"
+                    },
+                    {
+                      "id": "b",
+                      "md": "90%",
+                      "why_md": "Ten times the traffic, same budget: the misses allowed fall from 25% to 2.5%."
+                    },
+                    {
+                      "id": "c",
+                      "md": "97.5%",
+                      "why_md": "Right: 1,500 ÷ 60,000 = 2.5% may miss.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "Ten times the traffic, same budget: the share that may miss falls from 25% to 2.5%, so at least 97.5% must hit."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-explore-the-curve-01",
+              "block": {
+                "type": "prose",
+                "title": "Explore: the lowest hit ratio as traffic grows",
+                "md": "The curve is the lowest hit ratio, 1 − budget ÷ peak, for every peak from 1,500 to 60,000 reads per second (the axis counts thousands). The vertical axis runs from 0% to 100%. The curve rises steeply, then bends towards 100%."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-explore-the-curve-11",
+              "block": {
+                "type": "visual",
+                "id": "v-lowest-hit-ratio",
+                "widget": "plot",
+                "title": "Lowest hit ratio against peak traffic",
+                "goal_md": "Follow the curve to the right: each step towards 100% costs more. Then move the read budget and watch the whole curve shift.",
+                "alt": "A curve of the lowest hit ratio, 1 minus budget divided by peak reads, for peaks from 1,500 to 60,000 reads per second. It rises steeply from 0% and bends towards 100%. A slider sets the database read budget from 1,500 to 6,000.",
+                "params": {
+                  "x": {
+                    "label": "Peak reads per second, in thousands",
+                    "min": 1.5,
+                    "max": 60
+                  },
+                  "y": {
+                    "min": 0,
+                    "max": 100
+                  },
+                  "sliders": [
+                    {
+                      "name": "cap",
+                      "label": "Database read budget (reads/s)",
+                      "min": 1500,
+                      "max": 6000,
+                      "step": 750,
+                      "value": 1500
+                    }
+                  ],
+                  "curves": [
+                    {
+                      "label": "Lowest hit ratio (%)",
+                      "expr": "max(0, 100 * (1 - cap / (1000 * x)))"
+                    }
+                  ]
+                },
+                "tasks": [
+                  {
+                    "id": "t1",
+                    "prompt": "A read replica doubles the budget: set it to 3,000.",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "cap",
+                          "op": "==",
+                          "value": 3000
+                        }
+                      ]
+                    },
+                    "aha_md": "The whole curve drops. Twice the budget means you can afford twice the misses at every level of traffic."
+                  },
+                  {
+                    "id": "t2",
+                    "prompt": "Now set the budget to 6,000.",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "cap",
+                          "op": "==",
+                          "value": 6000
+                        }
+                      ]
+                    },
+                    "aha_md": "Up to 6,000 reads per second the curve sits at 0: when the budget already covers the peak, the database needs no cache to cope."
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-explore-the-curve-12",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "A second lever: more budget",
+                "md": "A **read replica** is a copy of the database that serves reads. It adds budget only for reads it can serve, and its copy can lag slightly behind the main database.\n\nThe slider stands for that: a bigger read budget for the same database."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-explore-the-curve-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-replica",
+                "form": "number",
+                "prompt_md": "Suppose a read replica doubles the budget to 3,000. At 60,000 reads per second, what is the lowest hit ratio now?",
+                "spec": {
+                  "typed": true,
+                  "answer": 95,
+                  "unit": "%",
+                  "tolerance": 0.1,
+                  "bound": "at_least",
+                  "common_wrong": [
+                    {
+                      "value": 97.5,
+                      "why_md": "That is the old budget. 3,000 ÷ 60,000 = 5% may miss."
+                    },
+                    {
+                      "value": 98.75,
+                      "why_md": "Doubling the budget doubles the misses you can afford; it does not halve them."
+                    },
+                    {
+                      "value": 5,
+                      "why_md": "That is the share that may miss. The hit ratio is the rest."
+                    }
+                  ]
+                },
+                "explain_md": "3,000 ÷ 60,000 = 5% may miss, so at least 95% must hit. Doubling the database doubles the misses you can afford."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-one-more-nine-01",
+              "block": {
+                "type": "prose",
+                "title": "One more nine for every tenfold rise",
+                "md": "Back to one database with a 1,500 budget. The curve stops at 60,000 reads per second, so work this one out on paper: at peak *R*, the share that may miss is 1,500 ÷ *R*."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-one-more-nine-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-peak-for-99",
+                "form": "number",
+                "prompt_md": "At what peak read rate would one database with a 1,500 budget need a 99% hit ratio?",
+                "spec": {
+                  "typed": true,
+                  "answer": 150000,
+                  "unit": "reads/s",
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 15000,
+                      "why_md": "That is where it needs 90%."
+                    },
+                    {
+                      "value": 1500000,
+                      "why_md": "That is where it needs 99.9%."
+                    },
+                    {
+                      "value": 148500,
+                      "why_md": "Solve 1,500 ÷ R = 0.01 for R: R = 1,500 ÷ 0.01."
+                    }
+                  ]
+                },
+                "explain_md": "1% may miss, so 1,500 ÷ R = 0.01 and R = 1,500 ÷ 0.01 = 150,000 reads per second."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-one-more-nine-04",
+              "block": {
+                "type": "prose",
+                "md": "Each tenfold rise in reads cuts the misses you can afford tenfold: **90% at 15,000 reads/s, 99% at 150,000, 99.9% at 1.5 million.** One more nine per tenfold. Going from 90% to 99% is not \"9% more cache\"; it means making nine out of ten of the remaining misses disappear.\n\nSo when traffic grows you have two levers: raise the hit ratio, or give the database more budget (a replica, a bigger machine). A good interview answer names both."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-holiday-peak-01",
+              "block": {
+                "type": "prose",
+                "title": "Fernly's holiday peak",
+                "md": "Fernly's holiday peak is forecast at **30,000 reads per second**. There is still one database, with its 1,500 read budget."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-holiday-peak-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-holiday",
+                "form": "number",
+                "prompt_md": "What is the lowest hit ratio the database can take at the holiday peak?",
+                "spec": {
+                  "typed": true,
+                  "answer": 95,
+                  "unit": "%",
+                  "tolerance": 0.1,
+                  "bound": "at_least",
+                  "common_wrong": [
+                    {
+                      "value": 90,
+                      "why_md": "That is the floor at 15,000 reads per second. Here 1,500 ÷ 30,000 = 5% may miss."
+                    },
+                    {
+                      "value": 5,
+                      "why_md": "That is the share that may miss. The hit ratio is the rest."
+                    },
+                    {
+                      "value": 97.5,
+                      "why_md": "That is the floor at 60,000 reads per second. Here 1,500 ÷ 30,000 = 5% may miss."
+                    }
+                  ]
+                },
+                "explain_md": "1,500 ÷ 30,000 = 5% may miss, so at least 95% must hit.",
+                "carry": "Holiday peak: lowest hit ratio"
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-is-95-a-plan-01",
+              "block": {
+                "type": "prose",
+                "title": "Is \"set the cache to 95%\" a plan?",
+                "md": "Today Fernly measures 90% hits per minute. A teammate proposes: *\"Set the cache to 95% before the holiday.\"*"
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-is-95-a-plan-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-plan-95",
+                "form": "pick",
+                "prompt_md": "Is that a plan?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Yes: configure the cache for 95%",
+                      "why_md": "A hit ratio is not a setting. The next screen says where it comes from.",
+                      "misconception": "mc-hit-ratio-is-a-setting"
+                    },
+                    {
+                      "id": "b",
+                      "md": "Only if we measure 95% or better at that traffic, for example in a load test; otherwise add database budget too",
+                      "why_md": "Right. Today Fernly measures 90%; a plan can't count on 95% until it is measured at the forecast traffic.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "No: caches never reach 95%",
+                      "why_md": "Many caches do better than 95%; it depends on the data. The next screen says how."
+                    }
+                  ]
+                },
+                "explain_md": "A hit ratio comes out of the data and the traffic, so you measure it. Until 95% is measured at 30,000 reads per second, plan for more database budget too."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-what-sets-hit-ratio-01",
+              "block": {
+                "type": "prose",
+                "title": "What sets the hit ratio",
+                "md": "You cannot choose a hit ratio. It comes out of three things.\n\n1. **Do the copies fit?** Each copy is stored under a **key**, its name in the cache, such as `product:812`. Fernly gives its cache 1 GB. At about 3 KB a product, key and bookkeeping included, all 40,000 products need about 120 MB. Everything fits.\n2. **How skewed are the reads?** 2,000 best sellers take 80% of reads, so a small set of copies answers most reads.\n3. **How long may a copy live?** Prices change, so each copy has an **expiry**: 60 seconds after it is stored, the cache drops it, and the next read misses and fetches a fresh copy. A best seller, read more than twice a second, misses about once a minute out of well over a hundred reads. A product read every few minutes finds its copy gone almost every time."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-what-sets-hit-ratio-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-raise-hit-ratio",
+                "form": "pick",
+                "prompt_md": "Every copy already fits in memory, and most misses come from expiry. Which change is most likely to raise the hit ratio?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Doubling cache memory",
+                      "why_md": "Everything already fits, so more memory stores nothing new."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Letting copies live longer before they expire",
+                      "why_md": "Right. Fewer expiries, fewer misses. The price: a shopper may see an older price for longer.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Adding a second cache server and splitting the products between them",
+                      "why_md": "That spreads the same copies over two servers; with everything fitting, it doesn't remove misses."
+                    }
+                  ]
+                },
+                "explain_md": "Here the misses come from expiry, so fewer expiries means fewer misses. Memory is not the limit."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-what-sets-hit-ratio-04",
+              "block": {
+                "type": "prose",
+                "md": "So in an interview, give the hit ratio as a **measured number with a reason**: \"we measure 90% per minute; the catalogue fits and reads are skewed.\" If a plan needs a higher number, say you would measure it at the forecast traffic first.\n\nA video site's catalogue would not fit in memory, and then what the cache chooses to keep matters. Copies can also be removed early when a product changes: that is two lessons from now."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-load-bearing-01",
+              "block": {
+                "type": "prose",
+                "title": "The bill: the cache is now load-bearing",
+                "md": "The database's budget is 1,500 reads per second, against 6,000 at peak. That works only while the cache answers most reads. It is now a **load-bearing cache**: the system needs it to carry the load, not just to be fast. Even a small slip shows it: if a bad deploy drops the hit ratio from 90% to 80%, the database goes from 600 to 1,200 reads per second, most of its budget.\n\nThe interviewer asks: *\"What happens if the cache restarts?\"* Three different things can happen."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-load-bearing-11",
+              "block": {
+                "type": "callout",
+                "kind": "production",
+                "title": "Healthy, 90% hits",
+                "md": "Database: **600 reads/s**, steady. That is 40% of its read budget."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-load-bearing-12",
+              "block": {
+                "type": "callout",
+                "kind": "warning",
+                "title": "Restarted, empty",
+                "md": "Each product misses on its first read, then its copy is stored. The database gets about **3,000 reads in the first second**, twice its budget. The rate falls below 1,500 reads/s after about a second and keeps falling as the rarely read products fill in over the next minutes. If the database slows under the burst, some of those reads wait or fail.\n\n*Assumed for these numbers:* reads keep arriving at random at their usual rates, each copy is stored the moment its first read returns, and nothing expires. Go deeper has the details."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-load-bearing-13",
+              "block": {
+                "type": "callout",
+                "kind": "warning",
+                "title": "Down, and the app reads the database instead",
+                "md": "A cache can't fall back by itself: what happens is the app's choice. If the app **falls back** (reads the database whenever the cache doesn't answer), the database is offered **6,000 reads/s** for as long as the outage lasts."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-load-bearing-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-down-multiples",
+                "form": "fill",
+                "prompt_md": "The cache is down and the app falls back to the database, at peak.",
+                "spec": {
+                  "text": "The database is offered {{1}} times its read budget, and {{2}} times its healthy load.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "4",
+                      "numeric": true,
+                      "tolerance": 0
+                    },
+                    {
+                      "id": "2",
+                      "answer": "10",
+                      "numeric": true,
+                      "tolerance": 0
+                    }
+                  ]
+                },
+                "explain_md": "6,000 ÷ 1,500 = 4 times the budget; 6,000 ÷ 600 = 10 times the healthy load. (3 would be the 4,500 extra reads ÷ 1,500.)",
+                "carry": "Cache down: times budget, times healthy load"
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-load-bearing-04",
+              "block": {
+                "type": "prose",
+                "md": "The difference: an empty cache **recovers by itself**: every miss stores a copy, so misses fall as copies fill. A cache that is down stores nothing, so the app sends peak traffic, four times the budget, for as long as it is down. That is not \"four times slower\": reads pile up waiting inside the database, and pages time out.\n\nWhat to say: the dependency, the plan, its cost. \"A cache outage would offer the database four times its read budget. I'd run the cache with replicas so one failed node isn't an outage, and cap how many reads fall back, so some pages fail fast instead of all timing out.\" What the app should do opens the cache-aside lesson."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-which-read-is-p99-01",
+              "block": {
+                "type": "prose",
+                "title": "The tail: which read is the 99th?",
+                "md": "The interviewer: *\"Your average read is 1.5 ms. What is your p99?\"*\n\n**p99** is the time at or below which at least 99% of reads finish: sort 100 reads from fastest to slowest, and the 99th one is p99. The **median** is the middle one.\n\nSame model as before: hits take 0.5 ms, misses 10.5 ms, every time. At 90% hits, out of 100 reads, 90 are hits and 10 are misses."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-which-read-is-p99-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-99th-read",
+                "form": "pick",
+                "prompt_md": "Sorted from fastest to slowest, the 99th read is:",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "A hit",
+                      "why_md": "The 90 hits fill places 1 to 90. Places 91 to 100 are misses.",
+                      "misconception": "mc-average-is-experience"
+                    },
+                    {
+                      "id": "b",
+                      "md": "A miss",
+                      "why_md": "Right: places 91 to 100 are misses.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "The hits take places 1 to 90, so place 99 is a miss."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-p99-time-01",
+              "block": {
+                "type": "prose",
+                "title": "So what is p99?",
+                "md": "Same model: a hit takes the 0.5 ms check; a miss takes the check plus the 10 ms database read. 90% of reads hit."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-p99-time-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-p99",
+                "form": "number",
+                "prompt_md": "So p99 is how many milliseconds?",
+                "spec": {
+                  "typed": true,
+                  "answer": 10.5,
+                  "unit": "ms",
+                  "tolerance": 0.05,
+                  "common_wrong": [
+                    {
+                      "value": 1.5,
+                      "why_md": "That is the average. p99 is one read's time: the 99th read, which is a miss."
+                    },
+                    {
+                      "value": 10,
+                      "why_md": "A miss also pays the 0.5 ms check."
+                    },
+                    {
+                      "value": 0.5,
+                      "why_md": "That is the median, a hit. The 99th read is a miss."
+                    }
+                  ]
+                },
+                "explain_md": "The 99th read is a miss, and every miss takes 0.5 + 10 = 10.5 ms.",
+                "carry": "p99 at 90% hits"
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-p99-time-04",
+              "block": {
+                "type": "prose",
+                "md": "The cache made the median 0.5 ms and the average 1.5 ms, but p99 is 10.5 ms. Without the cache every read took 10 ms, so p99 was 10 ms. In this model the tail got slightly **worse**.\n\n**While more than 1% of reads miss, the 99th read is a miss, so p99 is the miss time.** If your target is on p99, either push misses below 1% (with some margin, since real reads vary) or make the miss itself faster."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-p99-other-ratios-01",
+              "block": {
+                "type": "prose",
+                "title": "Check the rule on two more hit ratios",
+                "md": "Same times: a hit takes 0.5 ms and a miss 10.5 ms, every time."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-p99-other-ratios-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-p99-two-more",
+                "form": "fill",
+                "prompt_md": "Choose p99 for each hit ratio.",
+                "spec": {
+                  "text": "At 98% hits, p99 is {{1}}. At 99.5% hits, p99 is {{2}}.",
+                  "blanks": [
+                    {
+                      "id": "1",
+                      "answer": "10.5 ms",
+                      "options": [
+                        "0.5 ms",
+                        "10.5 ms"
+                      ]
+                    },
+                    {
+                      "id": "2",
+                      "answer": "0.5 ms",
+                      "options": [
+                        "0.5 ms",
+                        "10.5 ms"
+                      ]
+                    }
+                  ]
+                },
+                "explain_md": "At 98%, the hits fill places 1 to 98, so the 99th read is a miss. At 99.5%, 995 of 1,000 reads are hits, so the 990th read is still a hit."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-break-even-01",
+              "block": {
+                "type": "prose",
+                "title": "When a cache does not pay for its check",
+                "md": "A miss pays for the cache check and the store. So, with fixed times, a cache lowers the average only when the hit ratio is above **cache time ÷ store time**. At exactly that ratio it ties: that is the **break-even**. At Fernly, 0.5 ÷ 10: anything above 5% hits lowers the average."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-break-even-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-add-the-cache",
+                "form": "pick",
+                "prompt_md": "A key-value store answers in 2 ms and is lightly loaded. A shared cache over the network would answer in 1 ms; a trial shows 30% hits. The goal is a lower average read time. Add it?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "No: the break-even is 50%, and at 30% hits the average gets worse, 1 + 0.7 × 2 = 2.4 ms against 2 ms",
+                      "why_md": "Right. Every read pays the 1 ms check; 30% hits don't earn it back.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Yes: every hit saves 1 ms",
+                      "why_md": "Every read, hit or miss, also pays the 1 ms check. At 30% hits that costs more than the hits save.",
+                      "misconception": "mc-cache-always-helps"
+                    },
+                    {
+                      "id": "c",
+                      "md": "Yes: it takes 30% of reads off the store",
+                      "why_md": "That would matter if the store were busy; here it is lightly loaded and the goal is speed."
+                    }
+                  ]
+                },
+                "explain_md": "Break-even = 1 ÷ 2 = 50%. At 30% hits: 1 + 0.7 × 2 = 2.4 ms, slower than the store alone."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-say-it-01",
+              "block": {
+                "type": "prose",
+                "title": "Say it to the interviewer",
+                "md": "Interviewers ask this as one open question. Your own numbers from this lesson are below. Write your answer before you see a model one."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-say-it-11",
+              "block": {
+                "type": "carried",
+                "title": "Your numbers so far",
+                "turns": [
+                  "tn-count-misses",
+                  "tn-lowest-hit-ratio",
+                  "tn-headroom",
+                  "tn-down-multiples",
+                  "tn-p99"
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-say-it-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-interview-answer",
+                "form": "open",
+                "prompt_md": "The interviewer: *\"You added a cache in front of Fernly's product database. Why is it there, what hit ratio does it need, with numbers, and what happens to the database if the cache fails? End with what you'd do.\"* Answer in four or five sentences.",
+                "spec": {
+                  "lines": 7,
+                  "rubric": [
+                    {
+                      "id": "constraint",
+                      "md": "Constraint: 6,000 reads/s at peak against a read budget of 1,500."
+                    },
+                    {
+                      "id": "miss-budget",
+                      "md": "Miss budget: only misses reach the database; at most 25% may miss, so at least 75% hits, more for headroom."
+                    },
+                    {
+                      "id": "evidence",
+                      "md": "Evidence: a measured 90% per minute puts 600 reads/s on the database, 40% of budget; the catalogue fits and reads are skewed."
+                    },
+                    {
+                      "id": "failure",
+                      "md": "Failure: a restart gives a short burst, about twice the budget; a cache that is down, with fallback, offers four times the budget while down."
+                    },
+                    {
+                      "id": "so-we-need",
+                      "md": "So we need: a concrete plan with its cost, such as cache replicas, a cap on fallback reads, or more database budget."
+                    }
+                  ],
+                  "model_md": "\"Product reads peak at 6,000 a second and the database is comfortable at 1,500, so the cache is there to protect the database. Only misses reach it, so at most a quarter of reads may miss: I need at least 75% hits. We measure 90% per minute, because the whole catalogue fits in memory and best sellers dominate, which puts 600 reads a second on the database, 40% of its budget. The catch is that the database now depends on the cache: a restart costs a short burst of about twice its budget, and if the cache is down and we fall back to the database, it's offered four times its budget for as long as the outage lasts. So we need cache replicas, and a cap on fallback reads so some pages fail fast instead of the database falling over; the cost is extra cache servers and some failed pages during an outage.\"",
+                  "pushback": {
+                    "md": "\"Your average read is 1.5 ms. The product team wants p99 under 5 ms. Do you meet it?\"",
+                    "model_md": "\"No. 10% of reads miss, so the 99th of 100 is a miss at 10.5 ms. To meet 5 ms I'd need misses below 1%, which we'd have to measure first, or a faster miss path.\""
+                  }
+                },
+                "carry": "Your interview answer"
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-whats-next-01",
+              "block": {
+                "type": "prose",
+                "title": "Next: where caches go, then cache-aside",
+                "md": "You can now say what a cache is for, how good it must be and what the database sees when it fails, all in misses.\n\nNext: **where** to put caches, then cache-aside, which starts from the \"down\" card: what should the app do when the cache does not answer?"
               }
             },
             {
@@ -712,8 +2561,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Why a cache that just started looks bad",
-                "md": "A cache that has just started is empty, so every article misses once before it can hit. This is a **cold cache**. Its hit ratio starts at 0% and climbs as copies arrive. A count since the start mixes in those early misses. Measure over a recent window, once the cache has warmed up, to see how it is doing now."
+                "title": "The restart in numbers",
+                "md": "The model behind the restart card: 2,000 best sellers share 80% of the 6,000 reads/s, each read about 2.4 times a second; the other 38,000 products share 20%, each read about once every 32 seconds. Reads arrive at random at those rates. Each product misses once, on its first read after the restart; its copy is stored at once, and nothing expires.\n\nIn the first second about 3,000 reads reach the database: about 1,820 best-seller first reads and 1,180 from the rest. The rate falls below 1,500 reads/s after about 1.1 seconds, to about 465 reads/s at 30 seconds, 180 at a minute and 27 at two minutes.\n\nWhat the model leaves out: with no expiry it climbs towards 100% hits, not back to 90%. In practice some burst reads wait or time out, and if the database slows, the same product can miss several times while its first read is still loading (a **cache stampede**), which makes the burst bigger.\n\nOne more trap: a hit ratio counted since the restart still shows about 90.5% after a minute, while the last ten seconds show about 96.5%."
               }
             },
             {
@@ -721,8 +2570,142 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "When a cache is not worth its extra hop",
-                "md": "A cache helps only if the average beats asking the store directly. The average is cache time + (1 − hit ratio) × store time. That beats the store time when hit ratio > cache time ÷ store time. A 1 ms cache in front of a 2 ms store needs more than 50% hits: at 60% the average is 1.8 ms, at 30% it is 2.4 ms. In front of a 20 ms store the same cache pays off above 5%. In an interview, say the break-even before adding a cache."
+                "title": "p99 with real timings",
+                "md": "The main path gives hits and misses one fixed time each. Real reads vary. Then p99 depends on the whole spread: two caches with the same hit ratio and the same average can have very different p99s, and a cache can improve, worsen or barely change p99 compared with no cache (for example, if taking load off the database makes its slow reads faster). At exactly 1% misses, sorting 100 reads puts the 99th among the hits, but different ways of computing a percentile can disagree right at that edge, which is why \"below 1%, with margin\" is the safe statement. In a real system, measure p99 before and after."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Expiry in numbers",
+                "md": "With a 60-second expiry, everything fitting and reads arriving at random: a best seller (2.4 reads/s) gets about 144 hits for each miss, about 99.3% hits. A product from the rest (one read every 32 seconds or so) gets about 1.9 hits per miss, about 65%. Together that is about 92.5%. Fernly measures 90%, because copies are also removed when products change and after deploys. A longer expiry raises the second group's share most, at the price of older prices."
+              }
+            },
+            {
+              "id": "blk-sd-cache-basics-deeper1-02",
+              "block": {
+                "type": "diagram",
+                "id": "dg-restart-burst",
+                "kind": "chart",
+                "title": "Reads reaching the database after a restart (model)",
+                "caption_md": "Rates at each moment, from the model above. The 3,000 is the count over the whole first second.",
+                "alt": "Reads per second reaching the database after the cache restarts empty, over two minutes: 6,000 at the first instant, below the 1,500 read budget after about 1.1 seconds, 465 at 30 seconds, 180 at a minute and 27 at two minutes.",
+                "spec": {
+                  "type": "line",
+                  "x": {
+                    "label": "Time after the restart",
+                    "unit": "s",
+                    "min": 0,
+                    "max": 120
+                  },
+                  "y": {
+                    "label": "Reads reaching the database",
+                    "unit": "reads/s",
+                    "min": 0,
+                    "max": 6000
+                  },
+                  "series": [
+                    {
+                      "label": "Reads reaching the database",
+                      "points": [
+                        [
+                          0,
+                          6000
+                        ],
+                        [
+                          0.25,
+                          3825
+                        ],
+                        [
+                          0.5,
+                          2627
+                        ],
+                        [
+                          0.75,
+                          1965
+                        ],
+                        [
+                          1,
+                          1598
+                        ],
+                        [
+                          1.5,
+                          1276
+                        ],
+                        [
+                          2,
+                          1166
+                        ],
+                        [
+                          3,
+                          1095
+                        ],
+                        [
+                          5,
+                          1025
+                        ],
+                        [
+                          7.5,
+                          947
+                        ],
+                        [
+                          10,
+                          875
+                        ],
+                        [
+                          15,
+                          747
+                        ],
+                        [
+                          20,
+                          638
+                        ],
+                        [
+                          30,
+                          465
+                        ],
+                        [
+                          45,
+                          290
+                        ],
+                        [
+                          60,
+                          180
+                        ],
+                        [
+                          90,
+                          70
+                        ],
+                        [
+                          120,
+                          27
+                        ]
+                      ]
+                    },
+                    {
+                      "label": "Read budget",
+                      "points": [
+                        [
+                          0,
+                          1500
+                        ],
+                        [
+                          120,
+                          1500
+                        ]
+                      ]
+                    }
+                  ],
+                  "annotations": [
+                    {
+                      "x": 1.1,
+                      "y": 1500,
+                      "label": "below budget after about 1.1 s"
+                    }
+                  ]
+                }
               }
             }
           ]

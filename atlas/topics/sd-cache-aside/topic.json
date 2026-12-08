@@ -1,6 +1,6 @@
 {
   "hook": {
-    "md": "A page needs the profile `user:42`. The database takes 8 ms to read it. A cache next to the app keeps copies in memory and answers in 1 ms. This time the cache has no copy of `user:42`. What should the app do?",
+    "md": "The hit-ratio lesson ended on the \"down\" card: what should the app do when the cache does not answer? Start with a case the app meets every second. A page needs `user:42`. The cache answers in 0.5 ms, the database in 10 ms. The cache answers, but has no copy. What should the app do?",
     "guess": {
       "type": "turn",
       "id": "tn-guess-miss",
@@ -35,7 +35,7 @@
       "id": "s-miss-then-hit",
       "kind": "example",
       "title": "A miss costs three trips, then a hit",
-      "md": "The cache starts empty. The app reads `user:42` twice.\n\n1. **First read.** The cache check (1 ms) finds nothing. The app reads the database (8 ms), then stores a copy in the cache (1 ms): 10 ms.\n2. **Second read.** The cache answers in 1 ms.",
+      "md": "The cache starts empty. The app reads `user:42` twice.\n\n1. **First read.** The cache check (0.5 ms) finds nothing. The app reads the database (10 ms), then stores a copy (0.5 ms): 11 ms if it stores before replying. The hit-ratio lesson's 10.5 ms left the store out.\n2. **Second read.** The cache answers in 0.5 ms.",
       "block": {
         "type": "diagram",
         "id": "dg-aside-two-reads",
@@ -51,12 +51,12 @@
             {
               "id": "c",
               "label": "Cache",
-              "sub": "1 ms"
+              "sub": "0.5 ms"
             },
             {
               "id": "db",
               "label": "Database",
-              "sub": "8 ms"
+              "sub": "10 ms"
             }
           ],
           "messages": [
@@ -215,7 +215,7 @@
       "id": "s-tradeoffs",
       "kind": "explain",
       "title": "Only requested data is cached, copies go stale",
-      "md": "A key is cached only after someone asks for it, so no memory goes to data nobody reads. If the cache goes down, reads fall back to the database. The costs: a miss takes three trips, 10 ms against 1 ms for a hit. A copy can also go **stale**: the database changes and the old copy stays."
+      "md": "A key is cached only after someone asks for it, so no memory goes to data nobody reads. If the cache goes down, the app can treat every read as a miss and fall back to the database, but only if the database can take the full read rate; behind a load-bearing cache it cannot. The costs: a miss takes three trips, 11 ms against 0.5 ms for a hit. A copy can also go **stale**: the database changes and the old copy stays."
     },
     {
       "id": "s-count-reads",
@@ -236,7 +236,7 @@
           "answer": 3,
           "tolerance": 0
         },
-        "explain_md": "Each key misses once: A, B and C. That is 3 database reads. The other 7 reads hit: 3 × 10 ms + 7 × 1 ms = 37 ms, or 3.7 ms a read."
+        "explain_md": "Each key misses once: A, B and C. That is 3 database reads. The other 7 reads hit: 3 × 11 ms + 7 × 0.5 ms = 36.5 ms, or 3.65 ms a read."
       }
     }
   ],
@@ -252,11 +252,15 @@
   "deeper": [
     {
       "title": "When the cache is down or empty",
-      "md": "If the cache is down, every read becomes a miss and goes to the database. Reads still work, but the database now sees the full read rate. A freshly started cache is empty too, so it causes a burst of database reads until its copies fill. The database must be able to carry that load, or the fallback only moves the failure."
+      "md": "If the cache is down, every read becomes a miss and goes to the database. That works only while the database can carry the full read rate; a database sized for a load-bearing cache's misses cannot, so the fallback only moves the failure. Plan for it: cache replicas, so one failed node is not an outage, and a cap on how many reads fall back. A freshly started cache is empty too, so it causes a burst of database reads until its copies fill."
     },
     {
       "title": "Stale copies and the interview angle",
       "md": "The database can change while a copy stays in the cache, so readers may see old data. Two common ways to bound this: give each copy a time to live, so it expires, or delete the cached key when the database is written. Later topics cover both. In an interview, say the read path in one breath, then name staleness and how you bound it."
+    },
+    {
+      "title": "Many misses on one key at once: a cache stampede",
+      "md": "A key read 2,000 times a second expires. Its first read misses and spends 10 ms loading the row, and every read of that key in those 10 ms misses too: about 20 database reads instead of 1. If the database is slow, say 200 ms a read, that becomes about 400, which slows it further. This is a **cache stampede**. Common fixes: let one read load the key while the others wait for it (a per-key lock, or \"single flight\"); serve the old copy briefly while one read refreshes it; add a little randomness to expiry times so hot keys don't expire together."
     }
   ],
   "visual_fit": {
@@ -290,7 +294,7 @@
     },
     {
       "id": "mc-aside-outage-fails",
-      "statement": "If the cache goes down, cache-aside reads fail.",
+      "statement": "If the cache goes down, cache-aside reads fail, because the app cannot reach the database without the cache.",
       "tags": [
         "kc-cache-aside-tradeoffs"
       ]
@@ -348,12 +352,12 @@
         "cache fails",
         "cache crash"
       ],
-      "answer_md": "Reads still work. The app cannot get a copy, so it treats every read as a miss and reads the database. They are slower, and the database sees more load.",
-      "deeper_md": "The database must be able to carry the full read rate, or it may fail too.",
+      "answer_md": "The app cannot get a copy, so it can treat every read as a miss and read the database. Reads are slower, and the database now sees every read. That works only if the database can take the full read rate; behind a load-bearing cache it cannot.",
+      "deeper_md": "Plan for it: replicas for the cache, and a cap on how many reads fall back to the database.",
       "bridge": {
         "kind": "worked-example",
         "title": "Cache outage",
-        "md": "Cache 1 ms, database 8 ms. With the cache working, a hit takes 1 ms. With it down, a read takes the database's 8 ms.",
+        "md": "Cache 0.5 ms, database 10 ms. With the cache working, a hit takes 0.5 ms. With it down, every read goes to the database: 10 ms each, and the database takes the whole read rate.",
         "verify": {
           "id": "q-br-aside-down",
           "kind": "mcq",
@@ -365,15 +369,15 @@
           "options": [
             {
               "id": "a",
-              "md": "It is served by the database, more slowly",
+              "md": "It falls back to the database: slower, and safe only if the database can take every read",
               "correct": true,
-              "why_md": "Right. Reads fall back to the database."
+              "why_md": "Right. Reads can fall back, but the database now takes the full read rate."
             },
             {
               "id": "b",
-              "md": "It fails",
+              "md": "It fails, because the app cannot reach the database without the cache",
               "correct": false,
-              "why_md": "The app can still reach the database, so the read can still be answered."
+              "why_md": "The app reads the database itself, so it can still try. The risk is the load."
             }
           ]
         }
@@ -439,7 +443,7 @@
   ],
   "schema": "adhy.topic/2",
   "id": "sd-cache-aside",
-  "version": 1,
+  "version": 2,
   "title": "Cache-aside: the default caching pattern",
   "size": "standard",
   "est_min": 28,
@@ -456,8 +460,8 @@
     },
     {
       "id": "kc-cache-aside-tradeoffs",
-      "version": 1,
-      "statement": "Cache-aside caches only data that is actually requested and survives a cache outage because reads fall back to the database, but each miss costs three trips and entries can go stale."
+      "version": 2,
+      "statement": "Cache-aside caches only data that is actually requested and lets reads fall back to the database in a cache outage, which is safe only if the database can take the full read rate; each miss costs three trips and entries can go stale."
     }
   ],
   "mode_hint": "code",
@@ -476,13 +480,14 @@
   "uses": [
     "cache hit",
     "cache miss",
-    "application cache"
+    "application cache",
+    "load-bearing cache"
   ],
   "problem_ideas": [
     "Write get_user(id, cache, db) implementing cache-aside with dicts and count database reads",
     "Trace 10 reads of 3 keys through an empty cache-aside cache and count misses",
     "The cache cluster goes down: describe what happens to reads and database load",
-    "Compute latency of a miss with 1 ms cache and 8 ms database under cache-aside",
+    "Compute latency of a miss with a 0.5 ms cache and a 10 ms database under cache-aside",
     "Explain why a freshly started cache-aside node causes a spike of database reads",
     "Find the bug: code writes to the cache before reading the database on a miss"
   ],
@@ -504,8 +509,9 @@
   ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-cache-aside"
+    "origin": "static",
+    "job": "manual",
+    "note": "manual rewrite applied with tools/lesson-apply.mjs from sd-cache-aside.author.json on 2026-12-08"
   },
   "parts": [
     {
@@ -526,7 +532,7 @@
               "id": "blk-sd-cache-aside-hook-01",
               "block": {
                 "type": "prose",
-                "md": "A page needs the profile `user:42`. The database takes 8 ms to read it. A cache next to the app keeps copies in memory and answers in 1 ms. This time the cache has no copy of `user:42`. What should the app do?"
+                "md": "The hit-ratio lesson ended on the \"down\" card: what should the app do when the cache does not answer? Start with a case the app meets every second. A page needs `user:42`. The cache answers in 0.5 ms, the database in 10 ms. The cache answers, but has no copy. What should the app do?"
               }
             },
             {
@@ -571,7 +577,7 @@
               "block": {
                 "type": "prose",
                 "title": "A miss costs three trips, then a hit",
-                "md": "The cache starts empty. The app reads `user:42` twice.\n\n1. **First read.** The cache check (1 ms) finds nothing. The app reads the database (8 ms), then stores a copy in the cache (1 ms): 10 ms.\n2. **Second read.** The cache answers in 1 ms."
+                "md": "The cache starts empty. The app reads `user:42` twice.\n\n1. **First read.** The cache check (0.5 ms) finds nothing. The app reads the database (10 ms), then stores a copy (0.5 ms): 11 ms if it stores before replying. The hit-ratio lesson's 10.5 ms left the store out.\n2. **Second read.** The cache answers in 0.5 ms."
               }
             },
             {
@@ -591,12 +597,12 @@
                     {
                       "id": "c",
                       "label": "Cache",
-                      "sub": "1 ms"
+                      "sub": "0.5 ms"
                     },
                     {
                       "id": "db",
                       "label": "Database",
-                      "sub": "8 ms"
+                      "sub": "10 ms"
                     }
                   ],
                   "messages": [
@@ -766,7 +772,7 @@
               "block": {
                 "type": "prose",
                 "title": "Only requested data is cached, copies go stale",
-                "md": "A key is cached only after someone asks for it, so no memory goes to data nobody reads. If the cache goes down, reads fall back to the database. The costs: a miss takes three trips, 10 ms against 1 ms for a hit. A copy can also go **stale**: the database changes and the old copy stays."
+                "md": "A key is cached only after someone asks for it, so no memory goes to data nobody reads. If the cache goes down, the app can treat every read as a miss and fall back to the database, but only if the database can take the full read rate; behind a load-bearing cache it cannot. The costs: a miss takes three trips, 11 ms against 0.5 ms for a hit. A copy can also go **stale**: the database changes and the old copy stays."
               }
             },
             {
@@ -793,7 +799,7 @@
                   "answer": 3,
                   "tolerance": 0
                 },
-                "explain_md": "Each key misses once: A, B and C. That is 3 database reads. The other 7 reads hit: 3 × 10 ms + 7 × 1 ms = 37 ms, or 3.7 ms a read."
+                "explain_md": "Each key misses once: A, B and C. That is 3 database reads. The other 7 reads hit: 3 × 11 ms + 7 × 0.5 ms = 36.5 ms, or 3.65 ms a read."
               }
             },
             {
@@ -815,7 +821,7 @@
                 "type": "callout",
                 "kind": "tip",
                 "title": "When the cache is down or empty",
-                "md": "If the cache is down, every read becomes a miss and goes to the database. Reads still work, but the database now sees the full read rate. A freshly started cache is empty too, so it causes a burst of database reads until its copies fill. The database must be able to carry that load, or the fallback only moves the failure."
+                "md": "If the cache is down, every read becomes a miss and goes to the database. That works only while the database can carry the full read rate; a database sized for a load-bearing cache's misses cannot, so the fallback only moves the failure. Plan for it: cache replicas, so one failed node is not an outage, and a cap on how many reads fall back. A freshly started cache is empty too, so it causes a burst of database reads until its copies fill."
               }
             },
             {
@@ -825,6 +831,15 @@
                 "kind": "tip",
                 "title": "Stale copies and the interview angle",
                 "md": "The database can change while a copy stays in the cache, so readers may see old data. Two common ways to bound this: give each copy a time to live, so it expires, or delete the cached key when the database is written. Later topics cover both. In an interview, say the read path in one breath, then name staleness and how you bound it."
+              }
+            },
+            {
+              "id": "blk-sd-cache-aside-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Many misses on one key at once: a cache stampede",
+                "md": "A key read 2,000 times a second expires. Its first read misses and spends 10 ms loading the row, and every read of that key in those 10 ms misses too: about 20 database reads instead of 1. If the database is slow, say 200 ms a read, that becomes about 400, which slows it further. This is a **cache stampede**. Common fixes: let one read load the key while the others wait for it (a per-key lock, or \"single flight\"); serve the old copy briefly while one read refreshes it; add a little randomness to expiry times so hot keys don't expire together."
               }
             }
           ]

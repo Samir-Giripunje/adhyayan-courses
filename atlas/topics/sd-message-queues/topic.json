@@ -1,286 +1,1414 @@
 {
-  "hook": {
-    "md": "A shop's checkout gets 300 orders per second during a one-minute sale. Its 5 workers pack and email orders at 40 per second each, 200 in total. Outside a sale, orders arrive at 50 per second. Where should the extra 100 orders per second wait?",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-wait",
-      "form": "pick",
-      "prompt_md": "Where do the extra orders wait?",
-      "spec": {
-        "options": [
-          {
-            "id": "a",
-            "md": "In a store between checkout and the workers",
-            "why_md": "Right idea: a store in the middle holds each order until a worker is ready.",
-            "correct": true
-          },
-          {
-            "id": "b",
-            "md": "Nowhere: checkout drops them",
-            "why_md": "That would lose paid orders. The shop wants every order kept."
-          },
-          {
-            "id": "c",
-            "md": "The workers speed up to 300 per second",
-            "why_md": "That would mean workers go beyond their limit of 40 each. They cannot."
-          }
-        ]
-      },
-      "explain_md": "Workers handle 200 per second and 300 arrive, so 100 per second are extra. A store in the middle holds them until the workers catch up."
-    }
+  "schema": "adhy.topic/2",
+  "id": "sd-message-queues",
+  "version": 2,
+  "title": "Message queues and load leveling",
+  "size": "big",
+  "est_min": 40,
+  "mode_hint": "prediction",
+  "mode": "prediction",
+  "requires": [
+    "sd-sync-vs-async",
+    "sd-sync-async-replication"
+  ],
+  "suggests": [
+    "sd-qps-estimate",
+    "sd-sync-async-replication",
+    "sd-http"
+  ],
+  "confusable_with": [
+    "sd-pub-sub",
+    "sd-event-streaming"
+  ],
+  "introduces": [
+    "message queue",
+    "consumer",
+    "acknowledgement",
+    "lease",
+    "producer",
+    "at-least-once delivery",
+    "competing consumers",
+    "queue-based load leveling",
+    "dual write",
+    "outbox"
+  ],
+  "uses": [
+    "asynchronous communication",
+    "peak qps",
+    "throughput"
+  ],
+  "format": "protocol-stepper",
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "What decides whether a job is lost, done once or done twice is where in the exchange a failure lands, which a stepped sequence with fault toggles shows and a box-and-arrow picture cannot."
   },
-  "answer": "A **message queue** is a store that keeps each message from a **producer** until a **consumer** takes it and acknowledges it. Producer and consumer do not have to be running at the same time.",
-  "flow": [
+  "problem_ideas": [
+    "A worker sends an email, then crashes before acking: can the customer get two emails, and what makes that safe?",
+    "A 300/s sale for 60 s against 20 workers at 2 jobs/s, then 20/s: backlog, last order's wait, and when no jobs wait",
+    "Fewest workers so every job of a burst starts within L seconds (all A·T jobs within T + L)",
+    "A lease of 30 s with jobs that take 40 s during a slowdown: what happens and what to change",
+    "Checkout commits an order, then publishes: where is the gap, and how does an outbox close it?",
+    "A provider outage of 10 minutes with a 5-attempt cap: which retry policy keeps every email",
+    "A publish call times out: what may checkout tell the shopper, and how should it retry?",
+    "Workers ack on receipt \"so nothing runs twice\": what does the team trade away?"
+  ],
+  "kcs": [
     {
-      "id": "s-queue-between-producer-consumer",
-      "kind": "example",
-      "title": "A queue holds each message until acknowledged",
-      "md": "Checkout puts one message per order on a queue and replies to the shopper at once.\n\n1. The producer sends the message. The queue stores it.\n2. The queue delivers it to a consumer.\n3. The consumer finishes the work and acknowledges. Only then does the queue delete the message.\n\nIf every worker is down, messages wait.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-queue-between",
-        "kind": "architecture",
-        "title": "A queue between checkout and workers",
-        "alt": "Checkout, the producer, sends a message to a queue. The queue delivers it to a worker, the consumer. The worker sends back an acknowledgement and the queue then removes the message.",
-        "spec": {
-          "nodes": [
-            {
-              "id": "p",
-              "type": "service",
-              "label": "Checkout",
-              "sub": "producer"
-            },
-            {
-              "id": "q",
-              "type": "queue",
-              "label": "Queue"
-            },
-            {
-              "id": "c",
-              "type": "service",
-              "label": "Worker",
-              "sub": "consumer"
-            }
-          ],
-          "edges": [
-            {
-              "from": "p",
-              "to": "q",
-              "label": "send",
-              "async": true,
-              "step": 1
-            },
-            {
-              "from": "q",
-              "to": "c",
-              "label": "deliver",
-              "step": 2
-            },
-            {
-              "from": "c",
-              "to": "q",
-              "label": "acknowledge",
-              "step": 3
-            }
-          ]
-        }
-      }
+      "id": "kc-queue-holds-until-ack",
+      "version": 2,
+      "statement": "A message queue takes responsibility for a message once it has stored it (on disk, and on more than one machine when that matters) and confirmed to the producer; a producer may promise the work only after that confirm. The queue keeps the message, within its retention and attempt limits, until it receives a consumer's acknowledgement, so producers and consumers need not be up at the same time."
     },
     {
-      "id": "s-workers-share-the-queue",
-      "kind": "explain",
-      "title": "Competing consumers split the messages",
-      "md": "Put several workers on one queue and they become **competing consumers**. Each message goes to one of them, so they split the work instead of each getting a copy. Five workers at 40 per second drain 200 per second.",
-      "block": {
-        "type": "callout",
-        "kind": "warning",
-        "title": "A crash means redelivery",
-        "md": "A worker takes a message and crashes before acknowledging. The queue never saw an acknowledgement, so it hands the message to another worker. Processing must tolerate seeing a message twice."
-      }
+      "id": "kc-competing-consumers",
+      "version": 3,
+      "statement": "Competing consumers split a queue's messages, each delivery going to one of them, and can finish them out of order. A message whose lease runs out without an acknowledgement can be delivered again, so a consumer that is slow, not only one that crashed, can make the work run twice (at-least-once delivery: duplicates are possible, so the consumer must be idempotent)."
     },
     {
-      "id": "s-count-the-copies",
-      "kind": "try",
-      "title": "Count the copies",
-      "md": "Three workers share one queue holding six messages. Nobody crashes.",
+      "id": "kc-load-leveling-backlog",
+      "version": 2,
+      "statement": "When producers enqueue faster than consumers drain, the backlog grows by the rate difference each second. In a first-in, first-started queue a job waits for the backlog ahead of it divided by the drain rate; the backlog clears at drain − arrivals, and only if the drain is faster than the arrivals (otherwise it stays or keeps growing). Consumers are sized for the longest wait the work can accept, not for the peak: all A·T burst jobs must start within T + L, so D ≥ A·T/(T + L)."
+    },
+    {
+      "id": "kc-dual-write-outbox",
+      "version": 1,
+      "statement": "A producer that commits to a database and publishes to a queue can crash between the two; writing the message to an outbox table in the same transaction and having a relay publish it until confirmed makes the message recorded exactly when the change commits, at the price of possible duplicate publishes."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-order-8812",
+      "title": "Order #8812 and a restarted worker",
+      "sitting": {
+        "title": "Where the job is safe"
+      },
+      "introduces": [
+        "message queue",
+        "consumer"
+      ],
+      "md": "An online shop prints photo books. Its checkout used to charge the card (300 ms), send the confirmation email (800 ms) and prepare the print files (500 ms) before answering: 1.6 seconds. Now it charges the card, saves the order, puts a print job on a print queue and an email job on an email queue, and answers in about 0.3 s: the charge, plus a few milliseconds for each queue to say it has the job.\n\nThe print queue is a **message queue**: a store that holds jobs between the part that creates them and the part that does them. Its **consumers**, the print workers, each take a job, send its files to the printing line and, once the line accepts them, tell the queue \"done\".\n\nFirst big sale, 14:02:07: a deploy restarts the worker that took **order #8812**. The printing line had already accepted #8812's files; the worker had not yet told the queue \"done\".",
       "turn": {
         "type": "turn",
-        "id": "tn-copies",
+        "id": "tn-two-copies",
         "form": "pick",
-        "prompt_md": "How many times is each message processed?",
+        "prompt_md": "Can the customer end up with two copies of the book?",
         "spec": {
           "options": [
             {
               "id": "a",
-              "md": "Once, by one worker",
-              "why_md": "Each message goes to one consumer, and no crash means no redelivery.",
+              "md": "No: the job left the queue when the worker took it, so nothing runs it again",
+              "why_md": "A queue that deleted jobs on hand-out would lose every job a worker dies on. This one keeps the job until it hears \"done\".",
+              "misconception": "mc-queue-deleted-on-delivery"
+            },
+            {
+              "id": "b",
+              "md": "No: another worker picks the job up and finishes it, so it is still done once",
+              "why_md": "Another worker does pick it up. But it has no way to know the files were already accepted, so it sends them again.",
+              "misconception": "mc-queue-exactly-once"
+            },
+            {
+              "id": "c",
+              "md": "Yes: the job can be handed out again, and the first copy is already at the printer",
+              "why_md": "Right: the queue never heard \"done\", so the job is still there to hand out.",
+              "correct": true
+            }
+          ]
+        }
+      },
+      "after_md": "That is what happened: two books. Two choices in the shop's setup made it possible: the queue hands a job out again if it hears no \"done\" within 30 seconds, and the printing line prints every set of files it accepts, even a repeat.\n\nThe queue cannot tell \"died before doing anything\" from \"died just before saying done\". It only knows it never heard \"done\", so it hands the job out again: sometimes a rescue, sometimes a second book. The interview question behind this: *when exactly is a job safe, and when can it run twice?*"
+    },
+    {
+      "id": "s-life-of-one-job",
+      "title": "The life of one job",
+      "layout": "wide",
+      "introduces": [
+        "acknowledgement",
+        "lease"
+      ],
+      "md": "Step through one order, from the shopper's click to the moment the job leaves the queue. The picture stops three times to ask you what comes next.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-life-of-one-job",
+          "kind": "sequence",
+          "title": "One job, from click to removal",
+          "caption_md": "One possible run. Press Next to play it.",
+          "alt": "The shopper places an order. Checkout publishes job 8812 to the queue, which stores it on 2 machines and confirms; checkout replies \"Order placed\". The queue delivers 8812 to Worker A with a 30-second lease; A sends the files to the printer, which accepts them; A acks 8812 and the queue removes it.",
+          "start": 1,
+          "pauses": [
+            {
+              "before": 2,
+              "turn": {
+                "type": "turn",
+                "id": "tn-when-placed",
+                "form": "pick",
+                "prompt_md": "Checkout has saved the order. When may it tell the shopper \"Order placed\"?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "As soon as it has sent the job to the queue",
+                      "why_md": "Sending is not storing. If the queue loses the job first, you promised something nobody holds.",
+                      "misconception": "mc-sent-means-stored"
+                    },
+                    {
+                      "id": "b",
+                      "md": "Once the queue confirms it has stored the job",
+                      "why_md": "Right. Watch the next three steps.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Once a worker has finished the job",
+                      "why_md": "That makes the shopper wait for the printing, which is exactly what the queue removed."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "before": 5,
+              "turn": {
+                "type": "turn",
+                "id": "tn-recall-promoted",
+                "form": "pick",
+                "prompt_md": "From the replication lessons: a database leader acknowledges a write, then crashes before any follower has a copy. A follower is promoted to leader. What can happen?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The write is lost",
+                      "why_md": "Right. The acknowledgement came from one machine, and the new leader never received the write.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Nothing: it was acknowledged, so it is safe",
+                      "why_md": "The acknowledgement came from one machine; the new leader never received the write."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Nothing: the client sends the write again",
+                      "why_md": "The client saw success, so it has no reason to send it again."
+                    }
+                  ]
+                },
+                "explain_md": "A queue's confirm is the same kind of promise: it is worth as much as the copies behind it. That is why this queue confirms only after storing the job on two machines."
+              }
+            },
+            {
+              "before": 6,
+              "turn": {
+                "type": "turn",
+                "id": "tn-when-removed",
+                "form": "pick",
+                "prompt_md": "The queue has stored #8812. When may it remove the job?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "When it hands the job to a worker",
+                      "why_md": "Then a worker that dies mid-job takes the job with it.",
+                      "misconception": "mc-queue-deleted-on-delivery"
+                    },
+                    {
+                      "id": "b",
+                      "md": "When it receives the worker's \"done\"",
+                      "why_md": "Right: only \"done\" says the work happened.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "After a fixed time, say 30 seconds",
+                      "why_md": "A timer cannot tell whether the work happened. This queue has a 30-second timer, but for something else: next step."
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "spec": {
+            "participants": [
+              {
+                "id": "sh",
+                "label": "Shopper",
+                "type": "user"
+              },
+              {
+                "id": "co",
+                "label": "Checkout",
+                "type": "server"
+              },
+              {
+                "id": "q",
+                "label": "Queue",
+                "type": "queue"
+              },
+              {
+                "id": "wa",
+                "label": "Worker A",
+                "type": "server"
+              },
+              {
+                "id": "pr",
+                "label": "Printer",
+                "type": "external"
+              }
+            ],
+            "messages": [
+              {
+                "from": "sh",
+                "to": "co",
+                "label": "place order",
+                "detail": "Checkout charges the card and saves the order."
+              },
+              {
+                "from": "co",
+                "to": "q",
+                "label": "publish #8812"
+              },
+              {
+                "from": "q",
+                "kind": "note",
+                "label": "stored on 2 machines"
+              },
+              {
+                "from": "q",
+                "to": "co",
+                "kind": "reply",
+                "label": "confirmed"
+              },
+              {
+                "from": "co",
+                "to": "sh",
+                "kind": "reply",
+                "label": "Order placed"
+              },
+              {
+                "from": "q",
+                "to": "wa",
+                "label": "deliver #8812",
+                "detail": "Handed out with a 30-second lease."
+              },
+              {
+                "from": "wa",
+                "to": "pr",
+                "label": "send files"
+              },
+              {
+                "from": "pr",
+                "to": "wa",
+                "kind": "reply",
+                "label": "accepted"
+              },
+              {
+                "from": "wa",
+                "to": "q",
+                "label": "ack #8812",
+                "detail": "Sent only after the printer accepted the files."
+              },
+              {
+                "from": "q",
+                "kind": "note",
+                "label": "remove #8812"
+              }
+            ],
+            "frames": [
+              {
+                "kind": "group",
+                "label": "checkout's chain",
+                "from": 1,
+                "to": 5
+              },
+              {
+                "kind": "group",
+                "label": "the worker's chain",
+                "from": 6,
+                "to": 10
+              }
+            ]
+          }
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-worker-first",
+        "form": "pick",
+        "prompt_md": "Could Worker A start printing #8812 before the shopper sees \"Order placed\"?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "No: the reply to the shopper always comes first",
+              "why_md": "The queue knows nothing about the shopper; once the job is stored it may hand it out."
+            },
+            {
+              "id": "b",
+              "md": "Yes: once the job is stored, the queue may hand it out; the reply travels separately",
+              "why_md": "Right: a fast worker can be printing while the reply is still on its way.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "No: the queue waits for checkout to reply before handing anything out",
+              "why_md": "The queue never hears that reply, so it cannot wait for it."
+            }
+          ]
+        },
+        "explain_md": "Two chains, each in a fixed order: publish, stored, confirm, reply; and hand out, printer accepts, ack, remove. The second can start once the job is stored."
+      },
+      "after_md": "Two moments matter. When the queue **confirms**, it has written the job to disk on two machines: disk survives a restart, two machines survive losing one. From then on the queue holds the job, and checkout may tell the shopper.\n\nThe worker sends an **acknowledgement** (an ack), \"done with #8812\", only after the printer accepted the files. When the queue receives it, it removes the job.\n\nThe job went out with a 30-second **lease**: while it runs, nobody else gets the job. If it runs out with no ack, the queue can hand the job out again, to any worker, even while Worker A is still busy."
+    },
+    {
+      "id": "s-break-the-job",
+      "title": "Break it: put the fault somewhere",
+      "layout": "wide",
+      "md": "The same job, now with something going wrong. Pick a place for the fault, say what you expect, then read what happened. Try every place: the outcome depends on where the fault lands.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-break-the-job",
+          "kind": "sequence",
+          "title": "Break the print job",
+          "alt": "Checkout publishes job 8812; the queue stores it on 2 machines and confirms, and checkout says \"Order placed\". The queue delivers 8812 to Worker A, which sends the files to the printer, gets \"accepted\", acks, and the queue removes the job. You can put a crash, a slow step or a lost ack at five places.",
+          "spec": {
+            "participants": [
+              {
+                "id": "co",
+                "label": "Checkout",
+                "type": "server"
+              },
+              {
+                "id": "q",
+                "label": "Queue",
+                "type": "queue"
+              },
+              {
+                "id": "wa",
+                "label": "Worker A",
+                "type": "server"
+              },
+              {
+                "id": "pr",
+                "label": "Printer",
+                "type": "external"
+              }
+            ],
+            "messages": [
+              {
+                "from": "co",
+                "to": "q",
+                "label": "publish #8812"
+              },
+              {
+                "from": "q",
+                "kind": "note",
+                "label": "stored on 2 machines"
+              },
+              {
+                "from": "q",
+                "to": "co",
+                "kind": "reply",
+                "label": "confirmed"
+              },
+              {
+                "from": "co",
+                "kind": "note",
+                "label": "Order placed"
+              },
+              {
+                "from": "q",
+                "to": "wa",
+                "label": "deliver #8812",
+                "detail": "Handed out with a 30-second lease."
+              },
+              {
+                "from": "wa",
+                "to": "pr",
+                "label": "send files"
+              },
+              {
+                "from": "pr",
+                "to": "wa",
+                "kind": "reply",
+                "label": "accepted"
+              },
+              {
+                "from": "wa",
+                "to": "q",
+                "label": "ack #8812"
+              },
+              {
+                "from": "q",
+                "kind": "note",
+                "label": "remove #8812"
+              }
+            ],
+            "faults": {
+              "prompt_md": "Only the fault you pick goes wrong; everything else works, including the next attempt. The printing line prints every set of files it accepts, even a repeat. **How many books does the customer get?**",
+              "outcomes": [
+                "no book",
+                "one book",
+                "two books"
+              ],
+              "ok": "one book",
+              "predict": true,
+              "points": [
+                {
+                  "id": "q-before-store",
+                  "kind": "crash",
+                  "at": "q",
+                  "after": 1,
+                  "label": "Queue crashes before storing",
+                  "outcome": "one book",
+                  "skip": [
+                    2,
+                    3,
+                    4,
+                    5,
+                    6,
+                    7,
+                    8,
+                    9
+                  ],
+                  "md": "Checkout was waiting for the confirm and none came, so it sent #8812 again with the same job ID, and that attempt worked. Nothing had been promised yet, so nothing was lost."
+                },
+                {
+                  "id": "a-before-send",
+                  "kind": "crash",
+                  "at": "wa",
+                  "after": 5,
+                  "label": "A crashes before sending",
+                  "outcome": "one book",
+                  "skip": [
+                    6,
+                    7,
+                    8,
+                    9
+                  ],
+                  "md": "Nothing reached the printer. The lease ran out after 30 s, the queue handed #8812 to Worker B, and B printed it once. This is the rescue a queue is for."
+                },
+                {
+                  "id": "a-slow",
+                  "kind": "slow",
+                  "at": "wa",
+                  "after": 5,
+                  "label": "A is slow",
+                  "outcome": "two books",
+                  "md": "Nobody crashed. A stalled for 40 s and did not ask for more time. At 30 s its lease ran out: Worker B got #8812, printed it and acked. Then A woke up and sent its files too. The queue never sees crashes; it sees no ack before the lease ran out."
+                },
+                {
+                  "id": "a-after-ok",
+                  "kind": "crash",
+                  "at": "wa",
+                  "after": 7,
+                  "label": "A crashes after printer OK",
+                  "outcome": "two books",
+                  "skip": [
+                    8,
+                    9
+                  ],
+                  "md": "The opening incident. The printing line had A's files, but no ack reached the queue. The lease ran out and Worker B sent the files again."
+                },
+                {
+                  "id": "ack-lost",
+                  "kind": "cut",
+                  "between": [
+                    "wa",
+                    "q"
+                  ],
+                  "after": 7,
+                  "label": "The ack is lost",
+                  "outcome": "two books",
+                  "skip": [
+                    8,
+                    9
+                  ],
+                  "md": "A did everything right, but its ack never arrived. To the queue a lost ack looks just like a crash: when the lease runs out it hands #8812 to Worker B, which prints it again."
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-checkout-does-not-wait",
+        "form": "pick",
+        "prompt_md": "Now change the design, not the fault: checkout replies \"Order placed\" without waiting for the confirm, and the queue machine crashes before storing #8812. How many books does the customer get?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "No book",
+              "why_md": "Right. Nobody waited for the confirm, so nobody sent the job again.",
               "correct": true
             },
             {
               "id": "b",
-              "md": "Three times, once per worker",
-              "why_md": "That would mean every worker gets a copy. Competing consumers split the messages.",
-              "misconception": "mc-queue-every-consumer-copy"
+              "md": "One book",
+              "why_md": "That is what happens when checkout waits: no confirm comes, so it sends #8812 again. Here nobody is waiting.",
+              "misconception": "mc-sent-means-stored"
             },
             {
               "id": "c",
-              "md": "Not at all until all three workers are free",
-              "why_md": "That would mean workers must wait for each other. Each takes the next message when it is ready."
+              "md": "Two books",
+              "why_md": "No worker ever got #8812, so nothing reached the printer even once."
             }
           ]
-        },
-        "explain_md": "The queue gives each message to one worker. Six messages across three workers is six messages processed, each once."
-      }
+        }
+      },
+      "after_md": "The shopper was told \"Order placed\" and the order is saved, but no print job exists anywhere, and nothing tries again. Unless something checks orders against print jobs, this book is never printed.\n\nSame crash, two designs: one book when checkout waits for the confirm, none when it doesn't. The fault did not move; the promise did."
     },
     {
-      "id": "s-backlog-grows-by-the-gap",
-      "kind": "explain",
-      "title": "The backlog grows by the rate gap",
-      "md": "When producers enqueue faster than consumers drain, the backlog grows by the difference each second: 300 − 200 = 100 messages per second. After the burst it shrinks again. This is **queue-based load leveling**: 5 workers stay at a steady 200 per second, not 8 (300 ÷ 40 = 7.5) for a one-minute peak.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-backlog-over-time",
-        "kind": "chart",
-        "title": "The backlog during and after a burst",
-        "alt": "Backlog in messages against time in seconds. It rises in a straight line to 6,000 messages at 60 seconds, then falls back to zero at 100 seconds.",
+      "id": "s-what-decided",
+      "title": "Say what decided the outcome",
+      "md": "You have seen a job lost, printed once and printed twice. Before the rule gets a name, put it in your own words.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-what-decided",
+        "form": "open",
+        "prompt_md": "In a line or two: across these rounds, what decided whether the book was lost, printed once or printed twice?",
         "spec": {
-          "type": "line",
-          "x": {
-            "label": "Time",
-            "unit": "s",
-            "min": 0,
-            "max": 100
-          },
-          "y": {
-            "label": "Backlog",
-            "unit": "messages",
-            "min": 0,
-            "max": 6500
-          },
-          "series": [
+          "lines": 3,
+          "rubric": [
             {
-              "label": "Backlog",
-              "points": [
-                [
-                  0,
-                  0
-                ],
-                [
-                  60,
-                  6000
-                ],
-                [
-                  100,
-                  0
-                ]
-              ]
+              "id": "lost",
+              "md": "Lost when the promise came before the queue had stored the job."
+            },
+            {
+              "id": "twice",
+              "md": "Twice when the work was done but no ack reached the queue before the lease ran out."
+            },
+            {
+              "id": "slow",
+              "md": "A slow worker counts too, not only a crash."
             }
           ],
-          "annotations": [
+          "model_md": "Where the fault fell. A promise made before the queue stored the job could be lost. Work done but not acked in time, by a crash, a lost ack or a slow worker, was handed out again and done twice.",
+          "pushback": {
+            "md": "In the slow round nobody crashed. Why was the book printed twice?",
+            "model_md": "The queue cannot see crashes, only that no ack arrived before the lease ran out. A worker slower than its lease looks just like a dead one."
+          }
+        }
+      },
+      "after_md": "Duplicates come from work done without an ack in time; losses come from a promise made before the job was stored."
+    },
+    {
+      "id": "s-two-moments",
+      "title": "The rule: responsibility moves at two moments",
+      "layout": "wide",
+      "introduces": [
+        "producer",
+        "at-least-once delivery"
+      ],
+      "md": "Before the queue confirms, the job is the **producer**'s problem (the producer puts jobs on the queue: here, checkout); a promise made earlier can be broken. After the confirm, the queue keeps the job and keeps handing it out until it receives an ack, within its limits (how long it keeps jobs, how many, how many attempts). Between hand-out and ack the job is not lost, but its work may run twice.\n\nThis is **at-least-once delivery**, and most queues work this way: each stored job is delivered one or more times, and the queue does not remove duplicates for you. So the work must be *idempotent*: doing it again has the same effect as doing it once. Here, the printing line must recognise #8812 the second time; the idempotency lesson shows how.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-two-moments",
+          "kind": "flow",
+          "title": "Responsibility moves at two moments",
+          "alt": "A job goes from checkout has it, to stored and confirmed (the first moment), to the queue holds it, to handed out with a lease, to ack received (the second moment), to removed. Before the first moment it can be lost; between the two it is kept but may be handed out again; after the second it is finished.",
+          "spec": {
+            "nodes": [
+              {
+                "id": "c",
+                "label": "checkout has it"
+              },
+              {
+                "id": "s",
+                "label": "stored, confirmed",
+                "shape": "pill"
+              },
+              {
+                "id": "h",
+                "label": "queue holds it"
+              },
+              {
+                "id": "l",
+                "label": "handed out, leased"
+              },
+              {
+                "id": "a",
+                "label": "ack received",
+                "shape": "pill"
+              },
+              {
+                "id": "r",
+                "label": "removed"
+              }
+            ],
+            "edges": [
+              {
+                "from": "c",
+                "to": "s"
+              },
+              {
+                "from": "s",
+                "to": "h"
+              },
+              {
+                "from": "h",
+                "to": "l"
+              },
+              {
+                "from": "l",
+                "to": "a"
+              },
+              {
+                "from": "a",
+                "to": "r"
+              }
+            ],
+            "groups": [
+              {
+                "label": "can be lost",
+                "nodes": [
+                  "c"
+                ]
+              },
+              {
+                "label": "kept, may run again",
+                "nodes": [
+                  "h",
+                  "l"
+                ]
+              },
+              {
+                "label": "finished",
+                "nodes": [
+                  "r"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "type": "callout",
+          "kind": "warning",
+          "title": "\"Stored\" must mean stored safely",
+          "md": "A queue that keeps jobs only in one machine's memory confirms fast and loses them when that machine dies, like the database leader. Disk survives a restart; copies on several machines survive losing one.\n\nAnd no confirm does not mean \"not stored\": the confirm itself can be lost. Checkout should resend with the same job ID, which can put #8812 on the queue twice: one more source of duplicates."
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-ack-first",
+        "form": "pick",
+        "prompt_md": "Another team's workers ack a job the moment they receive it, then do the work. A worker acks job #91, then crashes before doing anything. How many times does #91's work happen?",
+        "spec": {
+          "options": [
             {
-              "x": 60,
-              "y": 6000,
-              "label": "6,000 waiting"
+              "id": "a",
+              "md": "Zero",
+              "why_md": "Right. The ack told the queue the job was done, so it removed it.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "Once: the lease brings it back",
+              "why_md": "The lease matters only while the queue still waits for an ack. It already had one, so it removed the job."
+            },
+            {
+              "id": "c",
+              "md": "Twice",
+              "why_md": "Nothing ran even once: the worker crashed before doing anything."
             }
           ]
+        }
+      },
+      "after_md": "Acking first trades duplicates for losses; the delivery guarantees lesson compares the two choices. This shop acks after the printer accepts, and makes printing safe to repeat.\n\nIn the interview, say it in one line: *\"Delivery is at least once, so the consumer has to be idempotent.\"*"
+    },
+    {
+      "id": "s-many-workers",
+      "title": "Many workers, one queue",
+      "introduces": [
+        "competing consumers"
+      ],
+      "md": "The shop runs 20 workers on the print queue. Each delivery goes to one worker; together they share the jobs. These are **competing consumers**, and adding workers is how you drain faster: at 0.5 s per job, 20 workers finish 40 jobs a second.\n\nJobs can finish out of order: a later order can finish before an earlier one whose worker is slow or dies. Order holds only when the queue keeps arrival order and one worker takes one job at a time; even then, a job handed out again comes after the ones behind it.\n\nIf every service needs its own copy of an event (email, warehouse and analytics), that is a different tool: publish/subscribe, later in this unit.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-thirty-workers",
+        "form": "pick",
+        "prompt_md": "The shop adds 10 more workers to the print queue, 30 in all, and the printing line keeps up. Which are true? Select all that apply.",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "The queue can drain up to 60 jobs a second instead of 40",
+              "why_md": "Right: 30 workers × 2 jobs a second.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "Each job is now printed by two workers",
+              "why_md": "Each delivery goes to one worker. A job runs twice only when it is handed out again after a lease runs out with no ack."
+            },
+            {
+              "id": "c",
+              "md": "Order #8813 can finish before #8812",
+              "why_md": "Right: different workers, different speeds.",
+              "correct": true
+            },
+            {
+              "id": "d",
+              "md": "Every worker gets a copy of each job, so nothing is lost if one dies",
+              "why_md": "Workers on one queue share the jobs. A dead worker's job comes back when its lease runs out.",
+              "misconception": "mc-queue-every-consumer-copy"
+            }
+          ],
+          "multi": true
         }
       }
     },
     {
-      "id": "s-clear-a-second-burst",
-      "kind": "worked",
-      "title": "Clear the backlog of a second burst",
-      "md": "The same 5 workers drain 200 per second. Another sale sends 300 per second for 30 seconds, then 80 per second.",
-      "block": {
-        "type": "worked_example",
-        "title": "Backlog and drain time",
-        "problem_md": "How long after the sale ends is the backlog gone?",
-        "steps": [
-          {
-            "md": "The backlog grows by 300 − 200 = **100 per second**.",
-            "why_md": "Only the surplus over the drain rate is added."
-          },
-          {
-            "md": "After 30 seconds: 100 × 30 = **3,000 messages** waiting."
-          },
-          {
-            "md": "After the sale the net drain is 200 − 80 = **120 per second**, because 80 still arrive."
-          }
-        ],
-        "answer_md": "The backlog peaks at 3,000 messages. The drain time is left to you."
+      "id": "s-sale-backlog",
+      "title": "The sale: how big is the backlog?",
+      "sitting": {
+        "title": "How long the job waits",
+        "recap_md": "A job is safe once the queue has stored it and confirmed. Its work can run twice if no ack arrives before the lease runs out, so the consumer must be idempotent. Workers on one queue share the jobs and can finish them out of order."
       },
+      "md": "The sale sends **300 orders a second for 60 seconds**, then orders fall back to **20 a second**. The shop planned **20 workers**: 40 jobs a second.\n\nEvery number in this part uses one simple model: the line is empty when the sale starts, orders arrive at a steady rate into one line, jobs start in arrival order, and each worker does exactly 2 jobs a second, with no retries. A job's **wait** is the time until a worker starts it.",
       "turn": {
         "type": "turn",
-        "id": "tn-drain-time",
-        "form": "fill",
-        "prompt_md": "Finish it.",
+        "id": "tn-sale-backlog",
+        "form": "number",
+        "prompt_md": "How many jobs are waiting when the sale ends?",
         "spec": {
-          "text": "The backlog is gone {{1}} seconds after the sale ends.",
-          "blanks": [
+          "typed": true,
+          "answer": 15600,
+          "unit": "jobs",
+          "tolerance": 0,
+          "common_wrong": [
             {
-              "id": "1",
-              "answer": "25",
-              "numeric": true,
-              "tolerance": 0
+              "value": 18000,
+              "why_md": "That is every sale order. The workers start 40 a second during the sale too."
+            },
+            {
+              "value": 2400,
+              "why_md": "That is what the workers started. The backlog is what is left."
+            },
+            {
+              "value": 260,
+              "why_md": "That is the growth per second. Multiply by the 60 seconds."
             }
           ]
         },
-        "explain_md": "3,000 messages ÷ 120 per second = 25 seconds."
+        "explain_md": "(300 − 40) × 60 = 15,600. The same move as last lesson: 500 a second in, 200 out, for 60 s, left (500 − 200) × 60 = 18,000 waiting.",
+        "carry": "Backlog when the sale ends"
       }
+    },
+    {
+      "id": "s-last-order-wait",
+      "title": "How long does the last sale order wait?",
+      "md": "The last order of the sale joins the line. Jobs start in arrival order, so every job already waiting starts before it, and the orders that arrive after it join behind it.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-last-order-wait",
+        "form": "pick",
+        "prompt_md": "How long until a worker starts that last order's job?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "About 1 minute",
+              "why_md": "That is the length of the sale, not of the line ahead of it."
+            },
+            {
+              "id": "b",
+              "md": "About 6.5 minutes",
+              "why_md": "Right: 15,600 jobs ahead, started at 40 a second, is 390 seconds.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "About 13 minutes",
+              "why_md": "That is a different clock: the next question.",
+              "misconception": "mc-wait-equals-drain-time"
+            }
+          ]
+        },
+        "explain_md": "15,600 ÷ 40 = 390 s, about 6.5 minutes."
+      }
+    },
+    {
+      "id": "s-no-jobs-waiting",
+      "title": "When are no jobs waiting?",
+      "md": "Same sale, same model. After the sale, 20 new orders a second keep joining the line while the 20 workers start 40 jobs a second.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-no-jobs-waiting",
+        "form": "number",
+        "prompt_md": "How many seconds after the sale until no jobs are waiting?",
+        "spec": {
+          "typed": true,
+          "answer": 780,
+          "unit": "s",
+          "tolerance": 0,
+          "common_wrong": [
+            {
+              "value": 390,
+              "why_md": "That is the wait of the last sale order. New orders keep joining, so the line shrinks by only 40 − 20 = 20 a second."
+            }
+          ]
+        },
+        "explain_md": "15,600 ÷ (40 − 20) = 780 s, 13 minutes.",
+        "carry": "Seconds until no jobs wait"
+      }
+    },
+    {
+      "id": "s-two-clocks",
+      "title": "Two clocks: one job, and the whole line",
+      "md": "You now have two numbers for the same sale: 390 s for the last sale order, and 780 s for the whole line.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-why-two-clocks",
+        "form": "pick",
+        "prompt_md": "Why are 390 s and 780 s different?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "The last sale order waits only for the 15,600 ahead of it; the whole line must also absorb the 20 a second that keep joining behind it",
+              "why_md": "Right: the line shrinks at only 40 − 20 = 20 a second.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "After the sale the workers start only 20 jobs a second",
+              "why_md": "They still start 40 a second. The line shrinks by only 20 because 20 join each second."
+            },
+            {
+              "id": "c",
+              "md": "The last sale order also has to wait for the orders that arrive after it",
+              "why_md": "Those join behind it. Jobs start in arrival order, so they never hold it up.",
+              "misconception": "mc-wait-equals-drain-time"
+            }
+          ]
+        }
+      },
+      "after_md": "Two clocks. **A job's wait** is the backlog ahead of it ÷ how fast the workers start jobs: 15,600 ÷ 40 = 390 s. **The time until no jobs are waiting** uses the net rate, because new jobs keep joining: 15,600 ÷ (40 − 20) = 780 s. Say which one you mean: the customer feels the first; your dashboard shows the second.\n\nThe second works only when the workers are faster than what keeps arriving. At 20 a second the line would never shrink; slower, it would grow forever."
+    },
+    {
+      "id": "s-guess-the-workers",
+      "title": "The team wants a 60-second wait",
+      "md": "The team wants every print job to start within 60 seconds of its order. Same sale and model: 300 orders a second for 60 s, then 20 a second; 2 jobs a second per worker.",
+      "guess": true,
+      "turn": {
+        "type": "turn",
+        "id": "tn-guess-workers",
+        "form": "pick",
+        "prompt_md": "To keep every wait at 60 s or less, how many workers? Guess first: there are no marks.",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "About 25",
+              "why_md": "Noted: you can check it next."
+            },
+            {
+              "id": "b",
+              "md": "About 75",
+              "why_md": "Noted: you can check it next.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "150, enough to keep up with 300 a second",
+              "why_md": "Noted: you can check it next."
+            }
+          ]
+        },
+        "explain_md": "The next screen finds the exact number; the one after shows how to get it by hand."
+      },
+      "after_md": "Keep your guess in mind and check it on the next screen."
+    },
+    {
+      "id": "s-find-the-fewest-workers",
+      "title": "Find the fewest workers",
+      "layout": "wide",
+      "md": "The chart shows jobs waiting against time since the sale started. The readouts below it count seconds after the sale. Move the workers and do the three tasks.",
+      "blocks": [
+        {
+          "type": "visual",
+          "id": "v-sale-workers",
+          "widget": "queue-sim",
+          "title": "How many workers?",
+          "goal_md": "Watch two things as you add workers: how high the hump gets, and what happens after the sale ends.",
+          "alt": "A chart of jobs waiting against seconds since the sale started, 0 to 900, for 300 orders a second during a 60-second sale and 20 a second after, with a workers slider from 5 to 160 and readouts for the backlog when the sale ends, the wait of its last job and when no jobs are waiting again.",
+          "params": {
+            "profile": [
+              {
+                "until": 60,
+                "rate": 300
+              }
+            ],
+            "arrivals": 20,
+            "workers": {
+              "value": 20,
+              "min": 5,
+              "max": 160,
+              "step": 1,
+              "label": "Workers"
+            },
+            "job_s": 0.5,
+            "horizon": 900,
+            "y_max": 30000,
+            "peak_word": "the sale",
+            "peak_label": "sale ends",
+            "last_label": "last sale order starts",
+            "x_label": "seconds since the sale started",
+            "y_label": "jobs",
+            "answer": "This is my answer"
+          },
+          "tasks": [
+            {
+              "id": "t1",
+              "prompt": "Find the fewest workers whose last sale order starts within 60 s, then press **This is my answer**.",
+              "when": {
+                "all": [
+                  {
+                    "var": "answered",
+                    "op": "==",
+                    "value": 75
+                  }
+                ]
+              },
+              "aha_md": "75 workers start 150 jobs a second. The backlog peaks at 9,000 when the sale ends, and the last sale order starts 60 s later; 74 workers miss by 1.6 s. That is half the 150 workers you would need to keep up with the peak. How close was your guess?"
+            },
+            {
+              "id": "t2",
+              "prompt": "Now set enough workers that no job ever waits.",
+              "when": {
+                "all": [
+                  {
+                    "var": "workers",
+                    "op": ">=",
+                    "value": 150
+                  }
+                ]
+              },
+              "aha_md": "150 workers start 300 a second, so no line ever builds. You would run twice the workers to save at most a minute of waiting, on a book that ships in days."
+            },
+            {
+              "id": "t3",
+              "prompt": "Set 10 workers and look after the sale. Then try 9.",
+              "when": {
+                "all": [
+                  {
+                    "var": "grows",
+                    "op": "==",
+                    "value": 1
+                  }
+                ]
+              },
+              "aha_md": "At 10 workers the backlog of 16,800 never shrinks: they start exactly the 20 a second that arrive, and every later order waits 14 minutes. Below 10 it grows and never stops, and each order waits longer than the one before. That is the back-pressure lesson's problem."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-size-for-the-wait",
+      "title": "Size the workers for the wait, not the peak",
+      "introduces": [
+        "queue-based load leveling"
+      ],
+      "md": "This is **queue-based load leveling**: the queue absorbs the burst, and you size the workers for the wait you can accept, not for the peak. The shop can run 75 workers during a sale instead of 150; the price is that the last sale orders wait a minute.\n\nYou can get 75 by hand. Jobs start in arrival order, so all 18,000 sale orders (300 × 60) must start within the 60 s of the sale plus the 60 s the last one may wait: 18,000 ÷ 120 = 150 a second, which is 75 workers.\n\nTwo costs hide behind \"75\". The workers must be running when the sale starts (added late, they leave a bigger backlog), and they stay busy about 70 s after the sale ends.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-two-minute-sale",
+        "form": "number",
+        "prompt_md": "Marketing plans a two-minute sale at 300 orders a second, then 20 a second as before. Same model, same target: every print job starts within 60 s. What is the fewest workers?",
+        "spec": {
+          "typed": true,
+          "answer": 100,
+          "unit": "workers",
+          "tolerance": 0,
+          "common_wrong": [
+            {
+              "value": 150,
+              "why_md": "That keeps up with the peak, so nothing waits. The target allows a 60-second wait."
+            },
+            {
+              "value": 75,
+              "why_md": "That was the one-minute sale. Now 36,000 orders must start within 180 s."
+            }
+          ]
+        },
+        "explain_md": "All 300 × 120 = 36,000 sale orders must start within 120 + 60 = 180 s: 200 a second, 100 workers. Check: 12,000 ÷ 200 = 60 s. With 99 the last order waits 61.8 s.",
+        "carry": "Workers for a two-minute sale"
+      },
+      "after_md": "Is six and a half minutes wrong, then? Not by itself. Photo books ship in days; nobody notices their print files waiting six minutes. The team asked for 60 seconds, so it needs 75 workers during sales. **Ask how long the work may wait. That number, not the peak, decides the workers.**"
+    },
+    {
+      "id": "s-save-then-publish",
+      "title": "The interviewer's push: save, then publish",
+      "layout": "wide",
+      "introduces": [
+        "dual write"
+      ],
+      "md": "The interviewer: *\"Look back at your checkout. It saves the order in PostgreSQL, then publishes the print job. Walk me through what can go wrong between those two.\"*\n\nPut a crash in checkout's process at each point, and say what is left.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-save-then-publish",
+          "kind": "sequence",
+          "title": "Save the order, then publish",
+          "alt": "Checkout commits order 8812 to the database and gets \"committed\", then publishes job 8812 to the queue, which stores it on 2 machines and confirms. You can put a crash in checkout before the commit, after the commit, or after the confirm.",
+          "spec": {
+            "participants": [
+              {
+                "id": "co",
+                "label": "Checkout",
+                "type": "server"
+              },
+              {
+                "id": "db",
+                "label": "Database",
+                "type": "db"
+              },
+              {
+                "id": "q",
+                "label": "Queue",
+                "type": "queue"
+              }
+            ],
+            "messages": [
+              {
+                "from": "co",
+                "to": "db",
+                "label": "commit order #8812"
+              },
+              {
+                "from": "db",
+                "to": "co",
+                "kind": "reply",
+                "label": "committed"
+              },
+              {
+                "from": "co",
+                "to": "q",
+                "label": "publish #8812"
+              },
+              {
+                "from": "q",
+                "kind": "note",
+                "label": "stored on 2 machines"
+              },
+              {
+                "from": "q",
+                "to": "co",
+                "kind": "reply",
+                "label": "confirmed"
+              }
+            ],
+            "faults": {
+              "prompt_md": "Checkout's process crashes at the point you pick. Nothing else goes wrong, and nothing tries again. **What is left?**",
+              "outcomes": [
+                "neither saved",
+                "order, no job",
+                "both saved"
+              ],
+              "ok": "both saved",
+              "predict": true,
+              "points": [
+                {
+                  "id": "before-commit",
+                  "kind": "crash",
+                  "at": "co",
+                  "after": 0,
+                  "label": "Crash before the commit",
+                  "outcome": "neither saved",
+                  "skip": [
+                    1,
+                    2,
+                    3,
+                    4,
+                    5
+                  ],
+                  "md": "Neither the order nor the job exists, and the shopper sees an error: annoying, but consistent. They can try again."
+                },
+                {
+                  "id": "after-commit",
+                  "kind": "crash",
+                  "at": "co",
+                  "after": 2,
+                  "label": "Crash after the commit",
+                  "outcome": "order, no job",
+                  "skip": [
+                    3,
+                    4,
+                    5
+                  ],
+                  "md": "The order is saved and the queue is empty: no print job is scheduled. The order looks normal in every list; unless something checks orders against print jobs, nobody notices until the customer asks where the book is."
+                },
+                {
+                  "id": "after-confirm",
+                  "kind": "crash",
+                  "at": "co",
+                  "after": 5,
+                  "label": "Crash after the confirm",
+                  "outcome": "both saved",
+                  "md": "Both exist by then. The shopper may see an error, because checkout died before replying, but the order and its print job are both safe."
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-publish-first",
+        "form": "pick",
+        "prompt_md": "Would publishing first and committing second fix it?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Yes: the job is safe on the queue before anything else happens",
+              "why_md": "The job is safe, but the order may never commit. Then a worker prints a book nobody bought."
+            },
+            {
+              "id": "b",
+              "md": "No: a crash after the queue stores the job and before the commit leaves a print job for an order that does not exist",
+              "why_md": "Right. Whichever write comes first, a crash can land before the second.",
+              "correct": true
+            }
+          ]
+        }
+      },
+      "after_md": "Two separate systems, two separate writes, and a crash can land between them. This is the **dual write** problem. Swapping the order moves the gap; it does not remove it."
+    },
+    {
+      "id": "s-outbox",
+      "title": "The fix: an outbox",
+      "layout": "wide",
+      "introduces": [
+        "outbox"
+      ],
+      "md": "The usual fix is an **outbox**: a table in the same database, written in the same transaction as the order. Both rows commit together or neither does, so checkout can reply \"Order placed\" once the transaction commits, even if the queue is down: the job is safely recorded.\n\nA small program, the relay, publishes each pending row, trying again with a pause until the queue confirms, then marks the row sent. If it crashes after the confirm and before marking, it publishes the row again on restart: the queue can hold #8812 twice, with the same job ID. The consumer already handles that.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-outbox",
+          "kind": "flow",
+          "title": "The order and its job commit together",
+          "alt": "One transaction holds two rows: the order 8812 and an outbox row for job 8812, pending. A relay publishes the pending row; when the queue confirms, the row is confirmed, and the relay then marks it sent.",
+          "spec": {
+            "nodes": [
+              {
+                "id": "o",
+                "label": "orders: #8812"
+              },
+              {
+                "id": "p",
+                "label": "outbox: job #8812",
+                "sub": "pending"
+              },
+              {
+                "id": "c",
+                "label": "confirm received"
+              },
+              {
+                "id": "s",
+                "label": "outbox row: sent"
+              }
+            ],
+            "edges": [
+              {
+                "from": "p",
+                "to": "c",
+                "label": "relay publishes",
+                "detail": "The relay keeps trying, with a pause, until the queue confirms."
+              },
+              {
+                "from": "c",
+                "to": "s",
+                "label": "relay marks it"
+              }
+            ],
+            "groups": [
+              {
+                "label": "one transaction",
+                "nodes": [
+                  "o",
+                  "p"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-relay-down",
+        "form": "pick",
+        "prompt_md": "The relay is down for 10 minutes during the sale. What happens to orders placed in those minutes?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Checkout fails them, because it cannot publish",
+              "why_md": "Checkout no longer publishes; it only writes two rows in one transaction."
+            },
+            {
+              "id": "b",
+              "md": "They commit and the shoppers see \"Order placed\"; their jobs wait in the outbox until the relay is back",
+              "why_md": "Right. The wait moved into the outbox.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "Their print jobs are lost",
+              "why_md": "The job rows are committed; they wait for the relay."
+            }
+          ]
+        }
+      },
+      "after_md": "So the honest answer to \"when is the order accepted?\" is: *when the transaction holding the order and its job has committed.* From then on the job reaches the queue at least once, as soon as the relay and the queue are running."
+    },
+    {
+      "id": "s-walk-me-through",
+      "title": "Say it to the interviewer",
+      "md": "The interviewer: *\"The shop's sale sends 300 orders a second for a minute, then 20 a second. A print worker handles 2 jobs a second. Print jobs must start within 60 seconds of the order. Walk me through your design for the print jobs, and what can go wrong.\"*\n\nSay it out loud or type it; notes are fine.",
+      "blocks": [
+        {
+          "type": "carried",
+          "title": "Your answers so far",
+          "turns": [
+            "tn-sale-backlog",
+            "tn-no-jobs-waiting",
+            "tn-two-minute-sale"
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-walk-me-through",
+        "form": "open",
+        "prompt_md": "Walk the interviewer through your design for the print jobs: when an order counts as accepted, how a job gets done, what can go wrong, and how many workers you run for the sale.",
+        "spec": {
+          "lines": 8,
+          "rubric": [
+            {
+              "id": "mechanism",
+              "md": "Order and job committed together (an outbox), then the reply; a relay publishes; workers do the job, then ack."
+            },
+            {
+              "id": "accepted",
+              "md": "The shopper is told only after the order and its job are durably recorded."
+            },
+            {
+              "id": "twice",
+              "md": "At least once: work done but not acked within the lease is redone, so printing must be safe to repeat."
+            },
+            {
+              "id": "numbers",
+              "md": "75 workers for the 60-second target: backlog 9,000, last sale order starts 60 s later (or a reasoned alternative)."
+            },
+            {
+              "id": "cost",
+              "md": "Half the workers the peak needs, paid for with waiting; workers running before the sale."
+            }
+          ],
+          "model_md": "\"Checkout charges the card, then writes the order and its print job in one transaction (an outbox), and only then tells the shopper the order is placed. A relay publishes the job to a queue that stores it on two machines before confirming; workers send the files to the printer, then ack. Delivery is at least once: a worker that dies or stalls after sending the files but before acking gets the job redone, and the relay can publish twice, so the printer must recognise a repeated order number. For the sale, 18,000 orders must start within 120 seconds: 150 a second, about 75 workers, running before the sale. The backlog peaks at 9,000 and the last order waits a minute: half the workers the peak needs, paid for with that minute.\"",
+          "pushback": {
+            "md": "The sale runs for an hour, not a minute. What happens, and what would you do?",
+            "model_md": "With 75 workers the backlog grows by 150 a second for an hour: 540,000 jobs, and the last sale order waits an hour. Pick a response and name its cost: 150 workers for the hour (twice the workers, started before the sale); bound the queue and slow or refuse orders when it is full (delayed or lost sales: the back-pressure lesson); or relax the target and tell shoppers honestly (the promise)."
+          }
+        }
+      },
+      "after_md": "Next: background jobs that answer `202 Accepted`, then what to do when the backlog never stops growing."
     }
   ],
   "recap": {
-    "ask": "Why can five workers cope with a burst of 300 orders per second when they drain only 200?",
+    "ask": "When may a producer say \"accepted\", and why can a job's work run twice?",
     "points": [
-      "A queue keeps each message until a consumer acknowledges it.",
-      "Competing consumers split messages. An unacknowledged message may be redelivered, possibly to another worker.",
-      "The backlog grows by arrivals minus drain each second, then shrinks after the burst."
+      "Promise only after the queue confirms it stored the job, or after the order and its outbox row commit.",
+      "No ack before the lease runs out means the job is handed out again: at least once, so be idempotent.",
+      "Size workers for the wait you accept: every burst job must start within the burst plus that wait."
     ],
-    "pitfall": "A queue does not make work faster. It moves the waiting from the shopper to the backlog.",
-    "formula": "backlog growth per second = arrival rate − drain rate"
+    "pitfall": "A job's wait (backlog ahead ÷ drain) is not the time until no jobs wait (backlog ÷ (drain − arrivals)), and that one is never when drain ≤ arrivals.",
+    "formula": "wait = backlog ahead ÷ drain · no jobs waiting after backlog ÷ (drain − arrivals) · drain ≥ burst jobs ÷ (burst seconds + accepted wait)"
   },
   "deeper": [
     {
-      "title": "How many workers keep the backlog flat",
-      "md": "To avoid any backlog at the peak, drain at least as fast as messages arrive. With 300 per second and 40 per second per worker, that is 300 ÷ 40 = 7.5, so 8 workers. A queue lets you pay for fewer workers when peaks are short. The price is waiting: the last order of the burst waits about 6,000 ÷ 200 = 30 seconds."
+      "title": "The worker count for a wait target, as a formula",
+      "md": "A burst of A jobs a second lasts T seconds; the workers start D a second, with D < A. The last job of the burst waits (A − D) × T ÷ D. To keep that at or below L, all A × T burst jobs must start within T + L seconds: D ≥ A × T ÷ (T + L), rounded up to whole workers. For the sale: 300 × 60 ÷ 120 = 150 a second, 75 workers. With L = 30 s: 200 a second, 100 workers; with L = 5 minutes: 50 a second, 25 workers.\n\nOne more condition: D must also be at least the arrival rate after the burst, or later jobs wait longer than the last burst job (and, if D is lower, without bound). For this shop every answer above is well over 20 a second."
     },
     {
-      "title": "The interview angle",
-      "md": "When writes spike, say what you gain and what you give up. You gain protection for the workers and for the database behind them, and the producer stays fast. You give up an instant result, add one more component to run and watch, and accept that a message can be processed twice."
+      "title": "A job that fails every time",
+      "md": "If a job fails every time it runs (a corrupt photo, say), at-least-once delivery keeps handing it out, wasting a worker each time, until something stops it. Queues let you cap the attempts and then move the job aside to a separate queue for a person to inspect, often called a dead-letter queue. The cap is a setting: the bill-payment queue in the next unit parks a job after 5 attempts.\n\nThe lease is a setting too. Amazon SQS calls it the visibility timeout; set it longer than your slowest job, or let workers extend it while they work."
+    },
+    {
+      "title": "A log is not a queue",
+      "md": "Kafka and similar systems keep messages after they are read, for a set time or size. A stream is split into **partitions**; each consumer group remembers, per partition, how far it has read (an offset), and reading or saving that position deletes nothing. Consumers in one group divide the partitions between them; a separate group can read the same messages from its own position. Order holds within a partition, which one consumer in a group reads at a time, and not across partitions. The publish/subscribe and event streaming lessons start there."
     }
   ],
-  "visual_fit": {
-    "kind": "architecture",
-    "why": "The queue's value is where it sits between producer and consumer, which a diagram shows at a glance."
-  },
   "glossary": [
     {
       "term": "message queue",
-      "md": "A store that keeps messages from producers until consumers take and acknowledge them."
+      "md": "A store that holds jobs (messages) between the part that creates them and the part that does them, and keeps each one until a consumer acknowledges it."
     },
     {
       "term": "producer",
-      "md": "The part of a system that creates messages and puts them on a queue."
+      "md": "The part of a system that puts messages on a queue, such as checkout putting print jobs on the print queue."
     },
     {
       "term": "consumer",
-      "md": "The part of a system that takes messages from a queue, does the work and acknowledges."
+      "md": "The part of a system that takes messages from a queue, does the work and acknowledges, such as a print worker."
     },
     {
-      "term": "queue-based load leveling",
-      "md": "Using a queue to absorb a burst, so consumers work at a steady rate and the backlog is cleared afterwards."
+      "term": "acknowledgement",
+      "md": "A consumer's message to the queue, often called an ack, saying it has finished a job, so the queue can remove it."
+    },
+    {
+      "term": "lease",
+      "md": "The time a queue gives a consumer to finish a job it handed out. If no ack arrives before it runs out, the job can be handed out again. Amazon SQS calls it the visibility timeout."
+    },
+    {
+      "term": "at-least-once delivery",
+      "md": "A queue that delivers each stored message one or more times: nothing stored is lost within its limits, but duplicates are possible and the queue does not remove them."
+    },
+    {
+      "term": "idempotent",
+      "md": "Work is idempotent when doing it again has the same effect as doing it once."
     },
     {
       "term": "competing consumers",
-      "md": "Several consumers on one queue that split its messages, each message going to one of them."
+      "md": "Several consumers on one queue that split its messages, each delivery going to one of them."
+    },
+    {
+      "term": "queue-based load leveling",
+      "md": "Using a queue to absorb a burst, so the workers can be sized for the wait the work can accept instead of for the peak."
+    },
+    {
+      "term": "dual write",
+      "md": "Writing the same change to two separate systems, such as a database and a queue, one after the other; a crash between the two leaves them out of step."
+    },
+    {
+      "term": "outbox",
+      "md": "A table in the same database as the data, written in the same transaction, that records messages still to publish; a relay publishes each row until the queue confirms."
+    },
+    {
+      "term": "backlog",
+      "md": "The jobs waiting in a queue for a consumer to start them."
     }
   ],
   "misconceptions": [
     {
-      "id": "mc-queue-every-consumer-copy",
-      "statement": "Every consumer on a queue gets a copy of each message.",
+      "id": "mc-queue-exactly-once",
+      "statement": "A job on the queue is handled exactly once.",
       "tags": [
-        "kc-competing-consumers"
+        "kc-competing-consumers",
+        "kc-queue-holds-until-ack"
+      ]
+    },
+    {
+      "id": "mc-sent-means-stored",
+      "statement": "Once the producer has sent a job, the queue has it, so the producer can promise the work.",
+      "tags": [
+        "kc-queue-holds-until-ack"
       ]
     },
     {
@@ -289,6 +1417,20 @@
       "tags": [
         "kc-queue-holds-until-ack",
         "kc-competing-consumers"
+      ]
+    },
+    {
+      "id": "mc-queue-every-consumer-copy",
+      "statement": "Every consumer on a queue gets a copy of each message.",
+      "tags": [
+        "kc-competing-consumers"
+      ]
+    },
+    {
+      "id": "mc-wait-equals-drain-time",
+      "statement": "A job waits as long as the queue takes to empty.",
+      "tags": [
+        "kc-load-leveling-backlog"
       ]
     },
     {
@@ -303,19 +1445,21 @@
     {
       "id": "d-queue-ack-why",
       "beat": "b-lesson",
-      "question": "Why does the queue wait for an acknowledgement before deleting?",
+      "question": "Why does the queue wait for an acknowledgement before removing a job?",
       "match": [
         "acknowledge",
         "acknowledgement",
+        "ack",
         "when is a message deleted",
-        "delete the message"
+        "delete the message",
+        "remove the job"
       ],
-      "answer_md": "The queue cannot tell whether the work was finished. If it deleted the message on delivery and the worker crashed, the order would be lost.",
-      "deeper_md": "So the queue keeps the message until the consumer says it is done. The price is that a crashed worker's message comes back and may be seen twice.",
+      "answer_md": "The queue cannot tell whether the work was finished. If it removed the job on delivery and the worker crashed, the order would be lost.",
+      "deeper_md": "So it keeps the job until the consumer says it is done. The price: a job whose ack never arrives in time is handed out again, so its work may run twice.",
       "bridge": {
         "kind": "contrast",
-        "title": "Delete on delivery or on acknowledgement",
-        "md": "On delivery: a crash loses the message. On acknowledgement: a crash means the queue sends it again to a worker.",
+        "title": "Remove on delivery or on acknowledgement",
+        "md": "On delivery: a crash loses the job. On acknowledgement: a crash, or a lease that runs out, means the job is handed out again.",
         "verify": {
           "id": "q-br-queue-ack",
           "kind": "mcq",
@@ -323,19 +1467,19 @@
           "kcs": [
             "kc-queue-holds-until-ack"
           ],
-          "prompt_md": "A worker takes a message and crashes before acknowledging. What does the queue do?",
+          "prompt_md": "A worker takes a job and crashes before acknowledging. What does the queue do?",
           "options": [
             {
               "id": "a",
-              "md": "Hands the message to a worker again",
+              "md": "Hands the job out again once its lease runs out",
               "correct": true,
-              "why_md": "Right. No acknowledgement arrived, so the message is still stored."
+              "why_md": "Right. No acknowledgement arrived, so the job is still stored."
             },
             {
               "id": "b",
-              "md": "Deletes it, because it was delivered",
+              "md": "Removes it, because it was delivered",
               "correct": false,
-              "why_md": "Delivery is not enough. Only an acknowledgement lets the queue delete."
+              "why_md": "Delivery is not enough. Only an acknowledgement lets the queue remove it."
             }
           ]
         }
@@ -351,12 +1495,12 @@
         "process more",
         "throughput"
       ],
-      "answer_md": "No. Workers still drain 200 per second. The queue lets the shopper's request return at once and holds the surplus while the workers catch up.",
-      "deeper_md": "Faster draining needs more workers or quicker work. A queue changes where the waiting happens.",
+      "answer_md": "No. 20 workers still start 40 jobs a second. The queue lets checkout answer at once and holds the extra jobs while the workers catch up.",
+      "deeper_md": "Faster draining needs more workers or quicker work. A queue changes where the waiting happens: from the shopper to the backlog.",
       "bridge": {
         "kind": "worked-example",
         "title": "Where the time goes",
-        "md": "Workers drain 200 per second either way. With a queue, 6,000 messages wait, and the shopper does not.",
+        "md": "Workers start 40 jobs a second either way. With a queue, 15,600 jobs wait at the end of the sale, and the shopper does not.",
         "verify": {
           "id": "q-br-queue-faster",
           "kind": "mcq",
@@ -364,11 +1508,11 @@
           "kcs": [
             "kc-load-leveling-backlog"
           ],
-          "prompt_md": "Workers drain 200 per second. Does adding a queue change that rate?",
+          "prompt_md": "Workers start 40 jobs a second. Does adding a queue change that rate?",
           "options": [
             {
               "id": "a",
-              "md": "No, it only holds messages while workers catch up",
+              "md": "No, it only holds jobs while workers catch up",
               "correct": true,
               "why_md": "Right. The drain rate is set by the workers."
             },
@@ -381,77 +1525,132 @@
           ]
         }
       }
-    }
-  ],
-  "depth_threads": [
-    {
-      "id": "dt-queue-delivery-guarantees",
-      "kind": "mechanism",
-      "title": "What happens when a message is delivered twice",
-      "level": 2,
-      "status": "stub"
     },
     {
-      "id": "dt-queue-sizing",
-      "kind": "math",
-      "title": "Sizing workers for a burst",
-      "level": 2,
-      "status": "stub"
-    }
-  ],
-  "schema": "adhy.topic/2",
-  "id": "sd-message-queues",
-  "version": 1,
-  "title": "Message queues and load leveling",
-  "size": "standard",
-  "est_min": 28,
-  "kcs": [
-    {
-      "id": "kc-queue-holds-until-ack",
-      "version": 1,
-      "statement": "A message queue stores messages from producers durably until a consumer acknowledges them, so producers and consumers do not need to be up at the same time."
+      "id": "d-queue-why-not-ack-first",
+      "beat": "b-lesson",
+      "question": "Why not ack as soon as the worker receives the job, so nothing ever runs twice?",
+      "match": [
+        "ack first",
+        "ack early",
+        "acknowledge first",
+        "avoid duplicates",
+        "exactly once"
+      ],
+      "answer_md": "Then a worker that crashes after acking and before doing the work loses the job: the queue already removed it. Acking first trades duplicates for losses.",
+      "deeper_md": "Most systems prefer the duplicate and make the work safe to repeat. The delivery guarantees lesson compares the two choices.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Ack first or ack after the work",
+        "md": "Ack first: a crash loses the job. Ack after: a crash repeats the work.",
+        "verify": {
+          "id": "q-br-queue-ack-first",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-queue-holds-until-ack"
+          ],
+          "prompt_md": "A worker acks job #91, then crashes before doing any work. How many times does the work happen?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Zero",
+              "correct": true,
+              "why_md": "Right. The queue removed the job when it got the ack."
+            },
+            {
+              "id": "b",
+              "md": "Once, after the lease runs out",
+              "correct": false,
+              "why_md": "The lease no longer matters once the queue has the ack."
+            }
+          ]
+        }
+      }
     },
     {
-      "id": "kc-competing-consumers",
-      "version": 2,
-      "statement": "Competing consumers on one queue split its messages between them instead of each getting a copy of every message, but a message that is not acknowledged may be redelivered, possibly to a different consumer."
+      "id": "d-queue-two-clocks",
+      "beat": "b-lesson",
+      "question": "Why does the last sale order wait 390 s when the line takes 780 s to empty?",
+      "match": [
+        "390",
+        "780",
+        "two clocks",
+        "when is the queue empty",
+        "wait time"
+      ],
+      "answer_md": "The last sale order waits only for the 15,600 jobs ahead of it, started at 40 a second. The whole line also has to absorb the 20 a second that keep joining, so it shrinks at only 20 a second.",
+      "deeper_md": "A job's wait uses the drain rate; the time until no jobs wait uses the net rate, drain minus arrivals, and is never when the drain is not faster.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Two divisions of one backlog",
+        "md": "15,600 ÷ 40 = 390 s for the last sale order; 15,600 ÷ (40 − 20) = 780 s until no jobs wait.",
+        "verify": {
+          "id": "q-br-queue-two-clocks",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-load-leveling-backlog"
+          ],
+          "prompt_md": "6,000 jobs are waiting. Workers start 200 a second and 50 a second arrive. How long does the last of the 6,000 wait?",
+          "options": [
+            {
+              "id": "a",
+              "md": "30 s",
+              "correct": true,
+              "why_md": "Right: 6,000 ÷ 200. The line itself takes 6,000 ÷ 150 = 40 s to empty."
+            },
+            {
+              "id": "b",
+              "md": "40 s",
+              "correct": false,
+              "why_md": "That is the time until no jobs wait. The last of the 6,000 only waits for those ahead of it."
+            }
+          ]
+        }
+      }
     },
     {
-      "id": "kc-load-leveling-backlog",
-      "version": 1,
-      "statement": "With queue-based load leveling, when producers enqueue faster than consumers drain, the backlog grows by the rate difference each second and is worked off after the burst ends, keeping consumer load steady."
+      "id": "d-queue-card-charge",
+      "beat": "b-lesson",
+      "question": "Can the outbox transaction include the card charge too?",
+      "match": [
+        "card charge",
+        "payment",
+        "charge the card",
+        "transaction include"
+      ],
+      "answer_md": "No. The card charge is a call to the payment company, so no database transaction can include it. If checkout crashes after charging and before committing, the shopper is charged with no order.",
+      "deeper_md": "Making that call safe to repeat, so checkout can retry it, is the idempotency-keys lesson.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "What one transaction can hold",
+        "md": "The order row and its outbox row live in one database, so one transaction holds both. The payment company is outside it.",
+        "verify": {
+          "id": "q-br-queue-card-charge",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-dual-write-outbox"
+          ],
+          "prompt_md": "Which two writes can one database transaction make atomic?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The order row and its outbox row",
+              "correct": true,
+              "why_md": "Right: both are in the same database."
+            },
+            {
+              "id": "b",
+              "md": "The order row and the card charge",
+              "correct": false,
+              "why_md": "The charge is a call to another company; no transaction of yours includes it."
+            }
+          ]
+        }
+      }
     }
-  ],
-  "mode_hint": "prediction",
-  "requires": [
-    "sd-sync-vs-async"
-  ],
-  "suggests": [
-    "sd-qps-estimate"
-  ],
-  "confusable_with": [
-    "sd-pub-sub",
-    "sd-event-streaming"
-  ],
-  "introduces": [
-    "message queue",
-    "producer",
-    "consumer",
-    "queue-based load leveling",
-    "competing consumers"
-  ],
-  "uses": [
-    "asynchronous communication",
-    "peak qps",
-    "throughput"
-  ],
-  "problem_ideas": [
-    "A flash sale enqueues 5,000 orders/s for 2 minutes; 10 workers each process 300/s. Compute the peak backlog and how long until it drains",
-    "How many workers are needed to keep the backlog flat at a peak of 12,000 messages/s if each takes 40 ms?",
-    "A queue holds 1.2 million messages with 4 KB payloads: how much storage does the backlog need?",
-    "Draw where a queue goes in a photo-upload pipeline and name the producer and consumer",
-    "A consumer crashes mid-message: what does the queue do with the unacknowledged message?",
-    "Interview prompt: 'writes spike 10× at 9 a.m.'—propose a queue and state one trade-off it introduces"
   ],
   "sources": [
     {
@@ -475,17 +1674,41 @@
       "entry": "features-2/features"
     }
   ],
-  "mode": "prediction",
   "exit_ticket": [
-    "sd-message-queues/exit-1",
-    "sd-message-queues/exit-2",
-    "sd-message-queues/exit-3"
+    "sd-message-queues/exit-4",
+    "sd-message-queues/exit-5",
+    "sd-message-queues/exit-6",
+    "sd-message-queues/exit-7"
   ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-message-queues"
+    "origin": "static",
+    "job": "manual",
+    "note": "pilot rewrite from review/design/sd-message-queues.v2.md as a screen lesson, written by hand on 2026-12-08"
   },
+  "depth_threads": [
+    {
+      "id": "dt-queue-delivery-guarantees",
+      "kind": "mechanism",
+      "title": "What happens when a message is delivered twice",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-queue-sizing",
+      "kind": "math",
+      "title": "Sizing workers for a burst",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-queue-outbox",
+      "kind": "mechanism",
+      "title": "The outbox, its relay and change data capture",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
   "parts": [
     {
       "id": "p1",
@@ -497,291 +1720,1399 @@
           "kcs": [
             "kc-queue-holds-until-ack",
             "kc-competing-consumers",
-            "kc-load-leveling-backlog"
+            "kc-load-leveling-backlog",
+            "kc-dual-write-outbox"
           ],
-          "est_minutes": 25,
+          "est_minutes": 36,
           "blocks": [
             {
-              "id": "blk-sd-message-queues-hook-01",
+              "id": "blk-sd-message-queues-order-8812-01",
               "block": {
                 "type": "prose",
-                "md": "A shop's checkout gets 300 orders per second during a one-minute sale. Its 5 workers pack and email orders at 40 per second each, 200 in total. Outside a sale, orders arrive at 50 per second. Where should the extra 100 orders per second wait?"
+                "title": "Order #8812 and a restarted worker",
+                "md": "An online shop prints photo books. Its checkout used to charge the card (300 ms), send the confirmation email (800 ms) and prepare the print files (500 ms) before answering: 1.6 seconds. Now it charges the card, saves the order, puts a print job on a print queue and an email job on an email queue, and answers in about 0.3 s: the charge, plus a few milliseconds for each queue to say it has the job.\n\nThe print queue is a **message queue**: a store that holds jobs between the part that creates them and the part that does them. Its **consumers**, the print workers, each take a job, send its files to the printing line and, once the line accepts them, tell the queue \"done\".\n\nFirst big sale, 14:02:07: a deploy restarts the worker that took **order #8812**. The printing line had already accepted #8812's files; the worker had not yet told the queue \"done\"."
               }
             },
             {
-              "id": "blk-sd-message-queues-hook-02",
+              "id": "blk-sd-message-queues-order-8812-03",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-wait",
+                "id": "tn-two-copies",
                 "form": "pick",
-                "prompt_md": "Where do the extra orders wait?",
+                "prompt_md": "Can the customer end up with two copies of the book?",
                 "spec": {
                   "options": [
                     {
                       "id": "a",
-                      "md": "In a store between checkout and the workers",
-                      "why_md": "Right idea: a store in the middle holds each order until a worker is ready.",
+                      "md": "No: the job left the queue when the worker took it, so nothing runs it again",
+                      "why_md": "A queue that deleted jobs on hand-out would lose every job a worker dies on. This one keeps the job until it hears \"done\".",
+                      "misconception": "mc-queue-deleted-on-delivery"
+                    },
+                    {
+                      "id": "b",
+                      "md": "No: another worker picks the job up and finishes it, so it is still done once",
+                      "why_md": "Another worker does pick it up. But it has no way to know the files were already accepted, so it sends them again.",
+                      "misconception": "mc-queue-exactly-once"
+                    },
+                    {
+                      "id": "c",
+                      "md": "Yes: the job can be handed out again, and the first copy is already at the printer",
+                      "why_md": "Right: the queue never heard \"done\", so the job is still there to hand out.",
+                      "correct": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-order-8812-04",
+              "block": {
+                "type": "prose",
+                "md": "That is what happened: two books. Two choices in the shop's setup made it possible: the queue hands a job out again if it hears no \"done\" within 30 seconds, and the printing line prints every set of files it accepts, even a repeat.\n\nThe queue cannot tell \"died before doing anything\" from \"died just before saying done\". It only knows it never heard \"done\", so it hands the job out again: sometimes a rescue, sometimes a second book. The interview question behind this: *when exactly is a job safe, and when can it run twice?*"
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-life-of-one-job-01",
+              "block": {
+                "type": "prose",
+                "title": "The life of one job",
+                "md": "Step through one order, from the shopper's click to the moment the job leaves the queue. The picture stops three times to ask you what comes next."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-life-of-one-job-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-life-of-one-job",
+                "kind": "sequence",
+                "title": "One job, from click to removal",
+                "caption_md": "One possible run. Press Next to play it.",
+                "alt": "The shopper places an order. Checkout publishes job 8812 to the queue, which stores it on 2 machines and confirms; checkout replies \"Order placed\". The queue delivers 8812 to Worker A with a 30-second lease; A sends the files to the printer, which accepts them; A acks 8812 and the queue removes it.",
+                "start": 1,
+                "pauses": [
+                  {
+                    "before": 2,
+                    "turn": {
+                      "type": "turn",
+                      "id": "tn-when-placed",
+                      "form": "pick",
+                      "prompt_md": "Checkout has saved the order. When may it tell the shopper \"Order placed\"?",
+                      "spec": {
+                        "options": [
+                          {
+                            "id": "a",
+                            "md": "As soon as it has sent the job to the queue",
+                            "why_md": "Sending is not storing. If the queue loses the job first, you promised something nobody holds.",
+                            "misconception": "mc-sent-means-stored"
+                          },
+                          {
+                            "id": "b",
+                            "md": "Once the queue confirms it has stored the job",
+                            "why_md": "Right. Watch the next three steps.",
+                            "correct": true
+                          },
+                          {
+                            "id": "c",
+                            "md": "Once a worker has finished the job",
+                            "why_md": "That makes the shopper wait for the printing, which is exactly what the queue removed."
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "before": 5,
+                    "turn": {
+                      "type": "turn",
+                      "id": "tn-recall-promoted",
+                      "form": "pick",
+                      "prompt_md": "From the replication lessons: a database leader acknowledges a write, then crashes before any follower has a copy. A follower is promoted to leader. What can happen?",
+                      "spec": {
+                        "options": [
+                          {
+                            "id": "a",
+                            "md": "The write is lost",
+                            "why_md": "Right. The acknowledgement came from one machine, and the new leader never received the write.",
+                            "correct": true
+                          },
+                          {
+                            "id": "b",
+                            "md": "Nothing: it was acknowledged, so it is safe",
+                            "why_md": "The acknowledgement came from one machine; the new leader never received the write."
+                          },
+                          {
+                            "id": "c",
+                            "md": "Nothing: the client sends the write again",
+                            "why_md": "The client saw success, so it has no reason to send it again."
+                          }
+                        ]
+                      },
+                      "explain_md": "A queue's confirm is the same kind of promise: it is worth as much as the copies behind it. That is why this queue confirms only after storing the job on two machines."
+                    }
+                  },
+                  {
+                    "before": 6,
+                    "turn": {
+                      "type": "turn",
+                      "id": "tn-when-removed",
+                      "form": "pick",
+                      "prompt_md": "The queue has stored #8812. When may it remove the job?",
+                      "spec": {
+                        "options": [
+                          {
+                            "id": "a",
+                            "md": "When it hands the job to a worker",
+                            "why_md": "Then a worker that dies mid-job takes the job with it.",
+                            "misconception": "mc-queue-deleted-on-delivery"
+                          },
+                          {
+                            "id": "b",
+                            "md": "When it receives the worker's \"done\"",
+                            "why_md": "Right: only \"done\" says the work happened.",
+                            "correct": true
+                          },
+                          {
+                            "id": "c",
+                            "md": "After a fixed time, say 30 seconds",
+                            "why_md": "A timer cannot tell whether the work happened. This queue has a 30-second timer, but for something else: next step."
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ],
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "sh",
+                      "label": "Shopper",
+                      "type": "user"
+                    },
+                    {
+                      "id": "co",
+                      "label": "Checkout",
+                      "type": "server"
+                    },
+                    {
+                      "id": "q",
+                      "label": "Queue",
+                      "type": "queue"
+                    },
+                    {
+                      "id": "wa",
+                      "label": "Worker A",
+                      "type": "server"
+                    },
+                    {
+                      "id": "pr",
+                      "label": "Printer",
+                      "type": "external"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "sh",
+                      "to": "co",
+                      "label": "place order",
+                      "detail": "Checkout charges the card and saves the order."
+                    },
+                    {
+                      "from": "co",
+                      "to": "q",
+                      "label": "publish #8812"
+                    },
+                    {
+                      "from": "q",
+                      "kind": "note",
+                      "label": "stored on 2 machines"
+                    },
+                    {
+                      "from": "q",
+                      "to": "co",
+                      "kind": "reply",
+                      "label": "confirmed"
+                    },
+                    {
+                      "from": "co",
+                      "to": "sh",
+                      "kind": "reply",
+                      "label": "Order placed"
+                    },
+                    {
+                      "from": "q",
+                      "to": "wa",
+                      "label": "deliver #8812",
+                      "detail": "Handed out with a 30-second lease."
+                    },
+                    {
+                      "from": "wa",
+                      "to": "pr",
+                      "label": "send files"
+                    },
+                    {
+                      "from": "pr",
+                      "to": "wa",
+                      "kind": "reply",
+                      "label": "accepted"
+                    },
+                    {
+                      "from": "wa",
+                      "to": "q",
+                      "label": "ack #8812",
+                      "detail": "Sent only after the printer accepted the files."
+                    },
+                    {
+                      "from": "q",
+                      "kind": "note",
+                      "label": "remove #8812"
+                    }
+                  ],
+                  "frames": [
+                    {
+                      "kind": "group",
+                      "label": "checkout's chain",
+                      "from": 1,
+                      "to": 5
+                    },
+                    {
+                      "kind": "group",
+                      "label": "the worker's chain",
+                      "from": 6,
+                      "to": 10
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-life-of-one-job-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-worker-first",
+                "form": "pick",
+                "prompt_md": "Could Worker A start printing #8812 before the shopper sees \"Order placed\"?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "No: the reply to the shopper always comes first",
+                      "why_md": "The queue knows nothing about the shopper; once the job is stored it may hand it out."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Yes: once the job is stored, the queue may hand it out; the reply travels separately",
+                      "why_md": "Right: a fast worker can be printing while the reply is still on its way.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "No: the queue waits for checkout to reply before handing anything out",
+                      "why_md": "The queue never hears that reply, so it cannot wait for it."
+                    }
+                  ]
+                },
+                "explain_md": "Two chains, each in a fixed order: publish, stored, confirm, reply; and hand out, printer accepts, ack, remove. The second can start once the job is stored."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-life-of-one-job-04",
+              "block": {
+                "type": "prose",
+                "md": "Two moments matter. When the queue **confirms**, it has written the job to disk on two machines: disk survives a restart, two machines survive losing one. From then on the queue holds the job, and checkout may tell the shopper.\n\nThe worker sends an **acknowledgement** (an ack), \"done with #8812\", only after the printer accepted the files. When the queue receives it, it removes the job.\n\nThe job went out with a 30-second **lease**: while it runs, nobody else gets the job. If it runs out with no ack, the queue can hand the job out again, to any worker, even while Worker A is still busy."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-break-the-job-01",
+              "block": {
+                "type": "prose",
+                "title": "Break it: put the fault somewhere",
+                "md": "The same job, now with something going wrong. Pick a place for the fault, say what you expect, then read what happened. Try every place: the outcome depends on where the fault lands."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-break-the-job-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-break-the-job",
+                "kind": "sequence",
+                "title": "Break the print job",
+                "alt": "Checkout publishes job 8812; the queue stores it on 2 machines and confirms, and checkout says \"Order placed\". The queue delivers 8812 to Worker A, which sends the files to the printer, gets \"accepted\", acks, and the queue removes the job. You can put a crash, a slow step or a lost ack at five places.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "co",
+                      "label": "Checkout",
+                      "type": "server"
+                    },
+                    {
+                      "id": "q",
+                      "label": "Queue",
+                      "type": "queue"
+                    },
+                    {
+                      "id": "wa",
+                      "label": "Worker A",
+                      "type": "server"
+                    },
+                    {
+                      "id": "pr",
+                      "label": "Printer",
+                      "type": "external"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "co",
+                      "to": "q",
+                      "label": "publish #8812"
+                    },
+                    {
+                      "from": "q",
+                      "kind": "note",
+                      "label": "stored on 2 machines"
+                    },
+                    {
+                      "from": "q",
+                      "to": "co",
+                      "kind": "reply",
+                      "label": "confirmed"
+                    },
+                    {
+                      "from": "co",
+                      "kind": "note",
+                      "label": "Order placed"
+                    },
+                    {
+                      "from": "q",
+                      "to": "wa",
+                      "label": "deliver #8812",
+                      "detail": "Handed out with a 30-second lease."
+                    },
+                    {
+                      "from": "wa",
+                      "to": "pr",
+                      "label": "send files"
+                    },
+                    {
+                      "from": "pr",
+                      "to": "wa",
+                      "kind": "reply",
+                      "label": "accepted"
+                    },
+                    {
+                      "from": "wa",
+                      "to": "q",
+                      "label": "ack #8812"
+                    },
+                    {
+                      "from": "q",
+                      "kind": "note",
+                      "label": "remove #8812"
+                    }
+                  ],
+                  "faults": {
+                    "prompt_md": "Only the fault you pick goes wrong; everything else works, including the next attempt. The printing line prints every set of files it accepts, even a repeat. **How many books does the customer get?**",
+                    "outcomes": [
+                      "no book",
+                      "one book",
+                      "two books"
+                    ],
+                    "ok": "one book",
+                    "predict": true,
+                    "points": [
+                      {
+                        "id": "q-before-store",
+                        "kind": "crash",
+                        "at": "q",
+                        "after": 1,
+                        "label": "Queue crashes before storing",
+                        "outcome": "one book",
+                        "skip": [
+                          2,
+                          3,
+                          4,
+                          5,
+                          6,
+                          7,
+                          8,
+                          9
+                        ],
+                        "md": "Checkout was waiting for the confirm and none came, so it sent #8812 again with the same job ID, and that attempt worked. Nothing had been promised yet, so nothing was lost."
+                      },
+                      {
+                        "id": "a-before-send",
+                        "kind": "crash",
+                        "at": "wa",
+                        "after": 5,
+                        "label": "A crashes before sending",
+                        "outcome": "one book",
+                        "skip": [
+                          6,
+                          7,
+                          8,
+                          9
+                        ],
+                        "md": "Nothing reached the printer. The lease ran out after 30 s, the queue handed #8812 to Worker B, and B printed it once. This is the rescue a queue is for."
+                      },
+                      {
+                        "id": "a-slow",
+                        "kind": "slow",
+                        "at": "wa",
+                        "after": 5,
+                        "label": "A is slow",
+                        "outcome": "two books",
+                        "md": "Nobody crashed. A stalled for 40 s and did not ask for more time. At 30 s its lease ran out: Worker B got #8812, printed it and acked. Then A woke up and sent its files too. The queue never sees crashes; it sees no ack before the lease ran out."
+                      },
+                      {
+                        "id": "a-after-ok",
+                        "kind": "crash",
+                        "at": "wa",
+                        "after": 7,
+                        "label": "A crashes after printer OK",
+                        "outcome": "two books",
+                        "skip": [
+                          8,
+                          9
+                        ],
+                        "md": "The opening incident. The printing line had A's files, but no ack reached the queue. The lease ran out and Worker B sent the files again."
+                      },
+                      {
+                        "id": "ack-lost",
+                        "kind": "cut",
+                        "between": [
+                          "wa",
+                          "q"
+                        ],
+                        "after": 7,
+                        "label": "The ack is lost",
+                        "outcome": "two books",
+                        "skip": [
+                          8,
+                          9
+                        ],
+                        "md": "A did everything right, but its ack never arrived. To the queue a lost ack looks just like a crash: when the lease runs out it hands #8812 to Worker B, which prints it again."
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-break-the-job-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-checkout-does-not-wait",
+                "form": "pick",
+                "prompt_md": "Now change the design, not the fault: checkout replies \"Order placed\" without waiting for the confirm, and the queue machine crashes before storing #8812. How many books does the customer get?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "No book",
+                      "why_md": "Right. Nobody waited for the confirm, so nobody sent the job again.",
                       "correct": true
                     },
                     {
                       "id": "b",
-                      "md": "Nowhere: checkout drops them",
-                      "why_md": "That would lose paid orders. The shop wants every order kept."
+                      "md": "One book",
+                      "why_md": "That is what happens when checkout waits: no confirm comes, so it sends #8812 again. Here nobody is waiting.",
+                      "misconception": "mc-sent-means-stored"
                     },
                     {
                       "id": "c",
-                      "md": "The workers speed up to 300 per second",
-                      "why_md": "That would mean workers go beyond their limit of 40 each. They cannot."
+                      "md": "Two books",
+                      "why_md": "No worker ever got #8812, so nothing reached the printer even once."
                     }
                   ]
-                },
-                "explain_md": "Workers handle 200 per second and 300 arrive, so 100 per second are extra. A store in the middle holds them until the workers catch up."
+                }
               }
             },
             {
-              "id": "blk-sd-message-queues-hook-03",
+              "id": "blk-sd-message-queues-break-the-job-04",
               "block": {
                 "type": "prose",
-                "md": "A **message queue** is a store that keeps each message from a **producer** until a **consumer** takes it and acknowledges it. Producer and consumer do not have to be running at the same time."
+                "md": "The shopper was told \"Order placed\" and the order is saved, but no print job exists anywhere, and nothing tries again. Unless something checks orders against print jobs, this book is never printed.\n\nSame crash, two designs: one book when checkout waits for the confirm, none when it doesn't. The fault did not move; the promise did."
               }
             },
             {
-              "id": "blk-sd-message-queues-queue-between-producer-consumer-01",
+              "id": "blk-sd-message-queues-what-decided-01",
               "block": {
                 "type": "prose",
-                "title": "A queue holds each message until acknowledged",
-                "md": "Checkout puts one message per order on a queue and replies to the shopper at once.\n\n1. The producer sends the message. The queue stores it.\n2. The queue delivers it to a consumer.\n3. The consumer finishes the work and acknowledges. Only then does the queue delete the message.\n\nIf every worker is down, messages wait."
+                "title": "Say what decided the outcome",
+                "md": "You have seen a job lost, printed once and printed twice. Before the rule gets a name, put it in your own words."
               }
             },
             {
-              "id": "blk-sd-message-queues-queue-between-producer-consumer-02",
+              "id": "blk-sd-message-queues-what-decided-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-what-decided",
+                "form": "open",
+                "prompt_md": "In a line or two: across these rounds, what decided whether the book was lost, printed once or printed twice?",
+                "spec": {
+                  "lines": 3,
+                  "rubric": [
+                    {
+                      "id": "lost",
+                      "md": "Lost when the promise came before the queue had stored the job."
+                    },
+                    {
+                      "id": "twice",
+                      "md": "Twice when the work was done but no ack reached the queue before the lease ran out."
+                    },
+                    {
+                      "id": "slow",
+                      "md": "A slow worker counts too, not only a crash."
+                    }
+                  ],
+                  "model_md": "Where the fault fell. A promise made before the queue stored the job could be lost. Work done but not acked in time, by a crash, a lost ack or a slow worker, was handed out again and done twice.",
+                  "pushback": {
+                    "md": "In the slow round nobody crashed. Why was the book printed twice?",
+                    "model_md": "The queue cannot see crashes, only that no ack arrived before the lease ran out. A worker slower than its lease looks just like a dead one."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-what-decided-04",
+              "block": {
+                "type": "prose",
+                "md": "Duplicates come from work done without an ack in time; losses come from a promise made before the job was stored."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-two-moments-01",
+              "block": {
+                "type": "prose",
+                "title": "The rule: responsibility moves at two moments",
+                "md": "Before the queue confirms, the job is the **producer**'s problem (the producer puts jobs on the queue: here, checkout); a promise made earlier can be broken. After the confirm, the queue keeps the job and keeps handing it out until it receives an ack, within its limits (how long it keeps jobs, how many, how many attempts). Between hand-out and ack the job is not lost, but its work may run twice.\n\nThis is **at-least-once delivery**, and most queues work this way: each stored job is delivered one or more times, and the queue does not remove duplicates for you. So the work must be *idempotent*: doing it again has the same effect as doing it once. Here, the printing line must recognise #8812 the second time; the idempotency lesson shows how."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-two-moments-11",
               "block": {
                 "type": "diagram",
-                "id": "dg-queue-between",
-                "kind": "architecture",
-                "title": "A queue between checkout and workers",
-                "alt": "Checkout, the producer, sends a message to a queue. The queue delivers it to a worker, the consumer. The worker sends back an acknowledgement and the queue then removes the message.",
+                "id": "dg-two-moments",
+                "kind": "flow",
+                "title": "Responsibility moves at two moments",
+                "alt": "A job goes from checkout has it, to stored and confirmed (the first moment), to the queue holds it, to handed out with a lease, to ack received (the second moment), to removed. Before the first moment it can be lost; between the two it is kept but may be handed out again; after the second it is finished.",
                 "spec": {
                   "nodes": [
                     {
-                      "id": "p",
-                      "type": "service",
-                      "label": "Checkout",
-                      "sub": "producer"
+                      "id": "c",
+                      "label": "checkout has it"
                     },
                     {
-                      "id": "q",
-                      "type": "queue",
-                      "label": "Queue"
+                      "id": "s",
+                      "label": "stored, confirmed",
+                      "shape": "pill"
+                    },
+                    {
+                      "id": "h",
+                      "label": "queue holds it"
+                    },
+                    {
+                      "id": "l",
+                      "label": "handed out, leased"
+                    },
+                    {
+                      "id": "a",
+                      "label": "ack received",
+                      "shape": "pill"
+                    },
+                    {
+                      "id": "r",
+                      "label": "removed"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "c",
+                      "to": "s"
+                    },
+                    {
+                      "from": "s",
+                      "to": "h"
+                    },
+                    {
+                      "from": "h",
+                      "to": "l"
+                    },
+                    {
+                      "from": "l",
+                      "to": "a"
+                    },
+                    {
+                      "from": "a",
+                      "to": "r"
+                    }
+                  ],
+                  "groups": [
+                    {
+                      "label": "can be lost",
+                      "nodes": [
+                        "c"
+                      ]
+                    },
+                    {
+                      "label": "kept, may run again",
+                      "nodes": [
+                        "h",
+                        "l"
+                      ]
+                    },
+                    {
+                      "label": "finished",
+                      "nodes": [
+                        "r"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-two-moments-12",
+              "block": {
+                "type": "callout",
+                "kind": "warning",
+                "title": "\"Stored\" must mean stored safely",
+                "md": "A queue that keeps jobs only in one machine's memory confirms fast and loses them when that machine dies, like the database leader. Disk survives a restart; copies on several machines survive losing one.\n\nAnd no confirm does not mean \"not stored\": the confirm itself can be lost. Checkout should resend with the same job ID, which can put #8812 on the queue twice: one more source of duplicates."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-two-moments-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-ack-first",
+                "form": "pick",
+                "prompt_md": "Another team's workers ack a job the moment they receive it, then do the work. A worker acks job #91, then crashes before doing anything. How many times does #91's work happen?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Zero",
+                      "why_md": "Right. The ack told the queue the job was done, so it removed it.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Once: the lease brings it back",
+                      "why_md": "The lease matters only while the queue still waits for an ack. It already had one, so it removed the job."
                     },
                     {
                       "id": "c",
-                      "type": "service",
-                      "label": "Worker",
-                      "sub": "consumer"
+                      "md": "Twice",
+                      "why_md": "Nothing ran even once: the worker crashed before doing anything."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-two-moments-04",
+              "block": {
+                "type": "prose",
+                "md": "Acking first trades duplicates for losses; the delivery guarantees lesson compares the two choices. This shop acks after the printer accepts, and makes printing safe to repeat.\n\nIn the interview, say it in one line: *\"Delivery is at least once, so the consumer has to be idempotent.\"*"
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-many-workers-01",
+              "block": {
+                "type": "prose",
+                "title": "Many workers, one queue",
+                "md": "The shop runs 20 workers on the print queue. Each delivery goes to one worker; together they share the jobs. These are **competing consumers**, and adding workers is how you drain faster: at 0.5 s per job, 20 workers finish 40 jobs a second.\n\nJobs can finish out of order: a later order can finish before an earlier one whose worker is slow or dies. Order holds only when the queue keeps arrival order and one worker takes one job at a time; even then, a job handed out again comes after the ones behind it.\n\nIf every service needs its own copy of an event (email, warehouse and analytics), that is a different tool: publish/subscribe, later in this unit."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-many-workers-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-thirty-workers",
+                "form": "pick",
+                "prompt_md": "The shop adds 10 more workers to the print queue, 30 in all, and the printing line keeps up. Which are true? Select all that apply.",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The queue can drain up to 60 jobs a second instead of 40",
+                      "why_md": "Right: 30 workers × 2 jobs a second.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Each job is now printed by two workers",
+                      "why_md": "Each delivery goes to one worker. A job runs twice only when it is handed out again after a lease runs out with no ack."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Order #8813 can finish before #8812",
+                      "why_md": "Right: different workers, different speeds.",
+                      "correct": true
+                    },
+                    {
+                      "id": "d",
+                      "md": "Every worker gets a copy of each job, so nothing is lost if one dies",
+                      "why_md": "Workers on one queue share the jobs. A dead worker's job comes back when its lease runs out.",
+                      "misconception": "mc-queue-every-consumer-copy"
+                    }
+                  ],
+                  "multi": true
+                }
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-sale-backlog-01",
+              "block": {
+                "type": "prose",
+                "title": "The sale: how big is the backlog?",
+                "md": "The sale sends **300 orders a second for 60 seconds**, then orders fall back to **20 a second**. The shop planned **20 workers**: 40 jobs a second.\n\nEvery number in this part uses one simple model: the line is empty when the sale starts, orders arrive at a steady rate into one line, jobs start in arrival order, and each worker does exactly 2 jobs a second, with no retries. A job's **wait** is the time until a worker starts it."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-sale-backlog-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sale-backlog",
+                "form": "number",
+                "prompt_md": "How many jobs are waiting when the sale ends?",
+                "spec": {
+                  "typed": true,
+                  "answer": 15600,
+                  "unit": "jobs",
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 18000,
+                      "why_md": "That is every sale order. The workers start 40 a second during the sale too."
+                    },
+                    {
+                      "value": 2400,
+                      "why_md": "That is what the workers started. The backlog is what is left."
+                    },
+                    {
+                      "value": 260,
+                      "why_md": "That is the growth per second. Multiply by the 60 seconds."
+                    }
+                  ]
+                },
+                "explain_md": "(300 − 40) × 60 = 15,600. The same move as last lesson: 500 a second in, 200 out, for 60 s, left (500 − 200) × 60 = 18,000 waiting.",
+                "carry": "Backlog when the sale ends"
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-last-order-wait-01",
+              "block": {
+                "type": "prose",
+                "title": "How long does the last sale order wait?",
+                "md": "The last order of the sale joins the line. Jobs start in arrival order, so every job already waiting starts before it, and the orders that arrive after it join behind it."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-last-order-wait-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-last-order-wait",
+                "form": "pick",
+                "prompt_md": "How long until a worker starts that last order's job?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "About 1 minute",
+                      "why_md": "That is the length of the sale, not of the line ahead of it."
+                    },
+                    {
+                      "id": "b",
+                      "md": "About 6.5 minutes",
+                      "why_md": "Right: 15,600 jobs ahead, started at 40 a second, is 390 seconds.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "About 13 minutes",
+                      "why_md": "That is a different clock: the next question.",
+                      "misconception": "mc-wait-equals-drain-time"
+                    }
+                  ]
+                },
+                "explain_md": "15,600 ÷ 40 = 390 s, about 6.5 minutes."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-no-jobs-waiting-01",
+              "block": {
+                "type": "prose",
+                "title": "When are no jobs waiting?",
+                "md": "Same sale, same model. After the sale, 20 new orders a second keep joining the line while the 20 workers start 40 jobs a second."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-no-jobs-waiting-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-no-jobs-waiting",
+                "form": "number",
+                "prompt_md": "How many seconds after the sale until no jobs are waiting?",
+                "spec": {
+                  "typed": true,
+                  "answer": 780,
+                  "unit": "s",
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 390,
+                      "why_md": "That is the wait of the last sale order. New orders keep joining, so the line shrinks by only 40 − 20 = 20 a second."
+                    }
+                  ]
+                },
+                "explain_md": "15,600 ÷ (40 − 20) = 780 s, 13 minutes.",
+                "carry": "Seconds until no jobs wait"
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-two-clocks-01",
+              "block": {
+                "type": "prose",
+                "title": "Two clocks: one job, and the whole line",
+                "md": "You now have two numbers for the same sale: 390 s for the last sale order, and 780 s for the whole line."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-two-clocks-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-why-two-clocks",
+                "form": "pick",
+                "prompt_md": "Why are 390 s and 780 s different?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The last sale order waits only for the 15,600 ahead of it; the whole line must also absorb the 20 a second that keep joining behind it",
+                      "why_md": "Right: the line shrinks at only 40 − 20 = 20 a second.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "After the sale the workers start only 20 jobs a second",
+                      "why_md": "They still start 40 a second. The line shrinks by only 20 because 20 join each second."
+                    },
+                    {
+                      "id": "c",
+                      "md": "The last sale order also has to wait for the orders that arrive after it",
+                      "why_md": "Those join behind it. Jobs start in arrival order, so they never hold it up.",
+                      "misconception": "mc-wait-equals-drain-time"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-two-clocks-04",
+              "block": {
+                "type": "prose",
+                "md": "Two clocks. **A job's wait** is the backlog ahead of it ÷ how fast the workers start jobs: 15,600 ÷ 40 = 390 s. **The time until no jobs are waiting** uses the net rate, because new jobs keep joining: 15,600 ÷ (40 − 20) = 780 s. Say which one you mean: the customer feels the first; your dashboard shows the second.\n\nThe second works only when the workers are faster than what keeps arriving. At 20 a second the line would never shrink; slower, it would grow forever."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-guess-the-workers-01",
+              "block": {
+                "type": "prose",
+                "title": "The team wants a 60-second wait",
+                "md": "The team wants every print job to start within 60 seconds of its order. Same sale and model: 300 orders a second for 60 s, then 20 a second; 2 jobs a second per worker."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-guess-the-workers-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-workers",
+                "form": "pick",
+                "prompt_md": "To keep every wait at 60 s or less, how many workers? Guess first: there are no marks.",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "About 25",
+                      "why_md": "Noted: you can check it next."
+                    },
+                    {
+                      "id": "b",
+                      "md": "About 75",
+                      "why_md": "Noted: you can check it next.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "150, enough to keep up with 300 a second",
+                      "why_md": "Noted: you can check it next."
+                    }
+                  ]
+                },
+                "explain_md": "The next screen finds the exact number; the one after shows how to get it by hand."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-guess-the-workers-04",
+              "block": {
+                "type": "prose",
+                "md": "Keep your guess in mind and check it on the next screen."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-find-the-fewest-workers-01",
+              "block": {
+                "type": "prose",
+                "title": "Find the fewest workers",
+                "md": "The chart shows jobs waiting against time since the sale started. The readouts below it count seconds after the sale. Move the workers and do the three tasks."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-find-the-fewest-workers-11",
+              "block": {
+                "type": "visual",
+                "id": "v-sale-workers",
+                "widget": "queue-sim",
+                "title": "How many workers?",
+                "goal_md": "Watch two things as you add workers: how high the hump gets, and what happens after the sale ends.",
+                "alt": "A chart of jobs waiting against seconds since the sale started, 0 to 900, for 300 orders a second during a 60-second sale and 20 a second after, with a workers slider from 5 to 160 and readouts for the backlog when the sale ends, the wait of its last job and when no jobs are waiting again.",
+                "params": {
+                  "profile": [
+                    {
+                      "until": 60,
+                      "rate": 300
+                    }
+                  ],
+                  "arrivals": 20,
+                  "workers": {
+                    "value": 20,
+                    "min": 5,
+                    "max": 160,
+                    "step": 1,
+                    "label": "Workers"
+                  },
+                  "job_s": 0.5,
+                  "horizon": 900,
+                  "y_max": 30000,
+                  "peak_word": "the sale",
+                  "peak_label": "sale ends",
+                  "last_label": "last sale order starts",
+                  "x_label": "seconds since the sale started",
+                  "y_label": "jobs",
+                  "answer": "This is my answer"
+                },
+                "tasks": [
+                  {
+                    "id": "t1",
+                    "prompt": "Find the fewest workers whose last sale order starts within 60 s, then press **This is my answer**.",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "answered",
+                          "op": "==",
+                          "value": 75
+                        }
+                      ]
+                    },
+                    "aha_md": "75 workers start 150 jobs a second. The backlog peaks at 9,000 when the sale ends, and the last sale order starts 60 s later; 74 workers miss by 1.6 s. That is half the 150 workers you would need to keep up with the peak. How close was your guess?"
+                  },
+                  {
+                    "id": "t2",
+                    "prompt": "Now set enough workers that no job ever waits.",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "workers",
+                          "op": ">=",
+                          "value": 150
+                        }
+                      ]
+                    },
+                    "aha_md": "150 workers start 300 a second, so no line ever builds. You would run twice the workers to save at most a minute of waiting, on a book that ships in days."
+                  },
+                  {
+                    "id": "t3",
+                    "prompt": "Set 10 workers and look after the sale. Then try 9.",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "grows",
+                          "op": "==",
+                          "value": 1
+                        }
+                      ]
+                    },
+                    "aha_md": "At 10 workers the backlog of 16,800 never shrinks: they start exactly the 20 a second that arrive, and every later order waits 14 minutes. Below 10 it grows and never stops, and each order waits longer than the one before. That is the back-pressure lesson's problem."
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-size-for-the-wait-01",
+              "block": {
+                "type": "prose",
+                "title": "Size the workers for the wait, not the peak",
+                "md": "This is **queue-based load leveling**: the queue absorbs the burst, and you size the workers for the wait you can accept, not for the peak. The shop can run 75 workers during a sale instead of 150; the price is that the last sale orders wait a minute.\n\nYou can get 75 by hand. Jobs start in arrival order, so all 18,000 sale orders (300 × 60) must start within the 60 s of the sale plus the 60 s the last one may wait: 18,000 ÷ 120 = 150 a second, which is 75 workers.\n\nTwo costs hide behind \"75\". The workers must be running when the sale starts (added late, they leave a bigger backlog), and they stay busy about 70 s after the sale ends."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-size-for-the-wait-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-two-minute-sale",
+                "form": "number",
+                "prompt_md": "Marketing plans a two-minute sale at 300 orders a second, then 20 a second as before. Same model, same target: every print job starts within 60 s. What is the fewest workers?",
+                "spec": {
+                  "typed": true,
+                  "answer": 100,
+                  "unit": "workers",
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 150,
+                      "why_md": "That keeps up with the peak, so nothing waits. The target allows a 60-second wait."
+                    },
+                    {
+                      "value": 75,
+                      "why_md": "That was the one-minute sale. Now 36,000 orders must start within 180 s."
+                    }
+                  ]
+                },
+                "explain_md": "All 300 × 120 = 36,000 sale orders must start within 120 + 60 = 180 s: 200 a second, 100 workers. Check: 12,000 ÷ 200 = 60 s. With 99 the last order waits 61.8 s.",
+                "carry": "Workers for a two-minute sale"
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-size-for-the-wait-04",
+              "block": {
+                "type": "prose",
+                "md": "Is six and a half minutes wrong, then? Not by itself. Photo books ship in days; nobody notices their print files waiting six minutes. The team asked for 60 seconds, so it needs 75 workers during sales. **Ask how long the work may wait. That number, not the peak, decides the workers.**"
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-save-then-publish-01",
+              "block": {
+                "type": "prose",
+                "title": "The interviewer's push: save, then publish",
+                "md": "The interviewer: *\"Look back at your checkout. It saves the order in PostgreSQL, then publishes the print job. Walk me through what can go wrong between those two.\"*\n\nPut a crash in checkout's process at each point, and say what is left."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-save-then-publish-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-save-then-publish",
+                "kind": "sequence",
+                "title": "Save the order, then publish",
+                "alt": "Checkout commits order 8812 to the database and gets \"committed\", then publishes job 8812 to the queue, which stores it on 2 machines and confirms. You can put a crash in checkout before the commit, after the commit, or after the confirm.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "co",
+                      "label": "Checkout",
+                      "type": "server"
+                    },
+                    {
+                      "id": "db",
+                      "label": "Database",
+                      "type": "db"
+                    },
+                    {
+                      "id": "q",
+                      "label": "Queue",
+                      "type": "queue"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "co",
+                      "to": "db",
+                      "label": "commit order #8812"
+                    },
+                    {
+                      "from": "db",
+                      "to": "co",
+                      "kind": "reply",
+                      "label": "committed"
+                    },
+                    {
+                      "from": "co",
+                      "to": "q",
+                      "label": "publish #8812"
+                    },
+                    {
+                      "from": "q",
+                      "kind": "note",
+                      "label": "stored on 2 machines"
+                    },
+                    {
+                      "from": "q",
+                      "to": "co",
+                      "kind": "reply",
+                      "label": "confirmed"
+                    }
+                  ],
+                  "faults": {
+                    "prompt_md": "Checkout's process crashes at the point you pick. Nothing else goes wrong, and nothing tries again. **What is left?**",
+                    "outcomes": [
+                      "neither saved",
+                      "order, no job",
+                      "both saved"
+                    ],
+                    "ok": "both saved",
+                    "predict": true,
+                    "points": [
+                      {
+                        "id": "before-commit",
+                        "kind": "crash",
+                        "at": "co",
+                        "after": 0,
+                        "label": "Crash before the commit",
+                        "outcome": "neither saved",
+                        "skip": [
+                          1,
+                          2,
+                          3,
+                          4,
+                          5
+                        ],
+                        "md": "Neither the order nor the job exists, and the shopper sees an error: annoying, but consistent. They can try again."
+                      },
+                      {
+                        "id": "after-commit",
+                        "kind": "crash",
+                        "at": "co",
+                        "after": 2,
+                        "label": "Crash after the commit",
+                        "outcome": "order, no job",
+                        "skip": [
+                          3,
+                          4,
+                          5
+                        ],
+                        "md": "The order is saved and the queue is empty: no print job is scheduled. The order looks normal in every list; unless something checks orders against print jobs, nobody notices until the customer asks where the book is."
+                      },
+                      {
+                        "id": "after-confirm",
+                        "kind": "crash",
+                        "at": "co",
+                        "after": 5,
+                        "label": "Crash after the confirm",
+                        "outcome": "both saved",
+                        "md": "Both exist by then. The shopper may see an error, because checkout died before replying, but the order and its print job are both safe."
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-save-then-publish-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-publish-first",
+                "form": "pick",
+                "prompt_md": "Would publishing first and committing second fix it?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Yes: the job is safe on the queue before anything else happens",
+                      "why_md": "The job is safe, but the order may never commit. Then a worker prints a book nobody bought."
+                    },
+                    {
+                      "id": "b",
+                      "md": "No: a crash after the queue stores the job and before the commit leaves a print job for an order that does not exist",
+                      "why_md": "Right. Whichever write comes first, a crash can land before the second.",
+                      "correct": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-save-then-publish-04",
+              "block": {
+                "type": "prose",
+                "md": "Two separate systems, two separate writes, and a crash can land between them. This is the **dual write** problem. Swapping the order moves the gap; it does not remove it."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-outbox-01",
+              "block": {
+                "type": "prose",
+                "title": "The fix: an outbox",
+                "md": "The usual fix is an **outbox**: a table in the same database, written in the same transaction as the order. Both rows commit together or neither does, so checkout can reply \"Order placed\" once the transaction commits, even if the queue is down: the job is safely recorded.\n\nA small program, the relay, publishes each pending row, trying again with a pause until the queue confirms, then marks the row sent. If it crashes after the confirm and before marking, it publishes the row again on restart: the queue can hold #8812 twice, with the same job ID. The consumer already handles that."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-outbox-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-outbox",
+                "kind": "flow",
+                "title": "The order and its job commit together",
+                "alt": "One transaction holds two rows: the order 8812 and an outbox row for job 8812, pending. A relay publishes the pending row; when the queue confirms, the row is confirmed, and the relay then marks it sent.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "o",
+                      "label": "orders: #8812"
+                    },
+                    {
+                      "id": "p",
+                      "label": "outbox: job #8812",
+                      "sub": "pending"
+                    },
+                    {
+                      "id": "c",
+                      "label": "confirm received"
+                    },
+                    {
+                      "id": "s",
+                      "label": "outbox row: sent"
                     }
                   ],
                   "edges": [
                     {
                       "from": "p",
-                      "to": "q",
-                      "label": "send",
-                      "async": true,
-                      "step": 1
-                    },
-                    {
-                      "from": "q",
                       "to": "c",
-                      "label": "deliver",
-                      "step": 2
+                      "label": "relay publishes",
+                      "detail": "The relay keeps trying, with a pause, until the queue confirms."
                     },
                     {
                       "from": "c",
-                      "to": "q",
-                      "label": "acknowledge",
-                      "step": 3
+                      "to": "s",
+                      "label": "relay marks it"
+                    }
+                  ],
+                  "groups": [
+                    {
+                      "label": "one transaction",
+                      "nodes": [
+                        "o",
+                        "p"
+                      ]
                     }
                   ]
                 }
               }
             },
             {
-              "id": "blk-sd-message-queues-workers-share-the-queue-01",
-              "block": {
-                "type": "prose",
-                "title": "Competing consumers split the messages",
-                "md": "Put several workers on one queue and they become **competing consumers**. Each message goes to one of them, so they split the work instead of each getting a copy. Five workers at 40 per second drain 200 per second."
-              }
-            },
-            {
-              "id": "blk-sd-message-queues-workers-share-the-queue-02",
-              "block": {
-                "type": "callout",
-                "kind": "warning",
-                "title": "A crash means redelivery",
-                "md": "A worker takes a message and crashes before acknowledging. The queue never saw an acknowledgement, so it hands the message to another worker. Processing must tolerate seeing a message twice."
-              }
-            },
-            {
-              "id": "blk-sd-message-queues-count-the-copies-01",
-              "block": {
-                "type": "prose",
-                "title": "Count the copies",
-                "md": "Three workers share one queue holding six messages. Nobody crashes."
-              }
-            },
-            {
-              "id": "blk-sd-message-queues-count-the-copies-03",
+              "id": "blk-sd-message-queues-outbox-03",
               "block": {
                 "type": "turn",
-                "id": "tn-copies",
+                "id": "tn-relay-down",
                 "form": "pick",
-                "prompt_md": "How many times is each message processed?",
+                "prompt_md": "The relay is down for 10 minutes during the sale. What happens to orders placed in those minutes?",
                 "spec": {
                   "options": [
                     {
                       "id": "a",
-                      "md": "Once, by one worker",
-                      "why_md": "Each message goes to one consumer, and no crash means no redelivery.",
-                      "correct": true
+                      "md": "Checkout fails them, because it cannot publish",
+                      "why_md": "Checkout no longer publishes; it only writes two rows in one transaction."
                     },
                     {
                       "id": "b",
-                      "md": "Three times, once per worker",
-                      "why_md": "That would mean every worker gets a copy. Competing consumers split the messages.",
-                      "misconception": "mc-queue-every-consumer-copy"
+                      "md": "They commit and the shoppers see \"Order placed\"; their jobs wait in the outbox until the relay is back",
+                      "why_md": "Right. The wait moved into the outbox.",
+                      "correct": true
                     },
                     {
                       "id": "c",
-                      "md": "Not at all until all three workers are free",
-                      "why_md": "That would mean workers must wait for each other. Each takes the next message when it is ready."
-                    }
-                  ]
-                },
-                "explain_md": "The queue gives each message to one worker. Six messages across three workers is six messages processed, each once."
-              }
-            },
-            {
-              "id": "blk-sd-message-queues-backlog-grows-by-the-gap-01",
-              "block": {
-                "type": "prose",
-                "title": "The backlog grows by the rate gap",
-                "md": "When producers enqueue faster than consumers drain, the backlog grows by the difference each second: 300 − 200 = 100 messages per second. After the burst it shrinks again. This is **queue-based load leveling**: 5 workers stay at a steady 200 per second, not 8 (300 ÷ 40 = 7.5) for a one-minute peak."
-              }
-            },
-            {
-              "id": "blk-sd-message-queues-backlog-grows-by-the-gap-02",
-              "block": {
-                "type": "diagram",
-                "id": "dg-backlog-over-time",
-                "kind": "chart",
-                "title": "The backlog during and after a burst",
-                "alt": "Backlog in messages against time in seconds. It rises in a straight line to 6,000 messages at 60 seconds, then falls back to zero at 100 seconds.",
-                "spec": {
-                  "type": "line",
-                  "x": {
-                    "label": "Time",
-                    "unit": "s",
-                    "min": 0,
-                    "max": 100
-                  },
-                  "y": {
-                    "label": "Backlog",
-                    "unit": "messages",
-                    "min": 0,
-                    "max": 6500
-                  },
-                  "series": [
-                    {
-                      "label": "Backlog",
-                      "points": [
-                        [
-                          0,
-                          0
-                        ],
-                        [
-                          60,
-                          6000
-                        ],
-                        [
-                          100,
-                          0
-                        ]
-                      ]
-                    }
-                  ],
-                  "annotations": [
-                    {
-                      "x": 60,
-                      "y": 6000,
-                      "label": "6,000 waiting"
+                      "md": "Their print jobs are lost",
+                      "why_md": "The job rows are committed; they wait for the relay."
                     }
                   ]
                 }
               }
             },
             {
-              "id": "blk-sd-message-queues-clear-a-second-burst-01",
+              "id": "blk-sd-message-queues-outbox-04",
               "block": {
                 "type": "prose",
-                "title": "Clear the backlog of a second burst",
-                "md": "The same 5 workers drain 200 per second. Another sale sends 300 per second for 30 seconds, then 80 per second."
+                "md": "So the honest answer to \"when is the order accepted?\" is: *when the transaction holding the order and its job has committed.* From then on the job reaches the queue at least once, as soon as the relay and the queue are running."
               }
             },
             {
-              "id": "blk-sd-message-queues-clear-a-second-burst-02",
+              "id": "blk-sd-message-queues-walk-me-through-01",
               "block": {
-                "type": "worked_example",
-                "title": "Backlog and drain time",
-                "problem_md": "How long after the sale ends is the backlog gone?",
-                "steps": [
-                  {
-                    "md": "The backlog grows by 300 − 200 = **100 per second**.",
-                    "why_md": "Only the surplus over the drain rate is added."
-                  },
-                  {
-                    "md": "After 30 seconds: 100 × 30 = **3,000 messages** waiting."
-                  },
-                  {
-                    "md": "After the sale the net drain is 200 − 80 = **120 per second**, because 80 still arrive."
-                  }
-                ],
-                "answer_md": "The backlog peaks at 3,000 messages. The drain time is left to you."
+                "type": "prose",
+                "title": "Say it to the interviewer",
+                "md": "The interviewer: *\"The shop's sale sends 300 orders a second for a minute, then 20 a second. A print worker handles 2 jobs a second. Print jobs must start within 60 seconds of the order. Walk me through your design for the print jobs, and what can go wrong.\"*\n\nSay it out loud or type it; notes are fine."
               }
             },
             {
-              "id": "blk-sd-message-queues-clear-a-second-burst-03",
+              "id": "blk-sd-message-queues-walk-me-through-11",
+              "block": {
+                "type": "carried",
+                "title": "Your answers so far",
+                "turns": [
+                  "tn-sale-backlog",
+                  "tn-no-jobs-waiting",
+                  "tn-two-minute-sale"
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-walk-me-through-03",
               "block": {
                 "type": "turn",
-                "id": "tn-drain-time",
-                "form": "fill",
-                "prompt_md": "Finish it.",
+                "id": "tn-walk-me-through",
+                "form": "open",
+                "prompt_md": "Walk the interviewer through your design for the print jobs: when an order counts as accepted, how a job gets done, what can go wrong, and how many workers you run for the sale.",
                 "spec": {
-                  "text": "The backlog is gone {{1}} seconds after the sale ends.",
-                  "blanks": [
+                  "lines": 8,
+                  "rubric": [
                     {
-                      "id": "1",
-                      "answer": "25",
-                      "numeric": true,
-                      "tolerance": 0
+                      "id": "mechanism",
+                      "md": "Order and job committed together (an outbox), then the reply; a relay publishes; workers do the job, then ack."
+                    },
+                    {
+                      "id": "accepted",
+                      "md": "The shopper is told only after the order and its job are durably recorded."
+                    },
+                    {
+                      "id": "twice",
+                      "md": "At least once: work done but not acked within the lease is redone, so printing must be safe to repeat."
+                    },
+                    {
+                      "id": "numbers",
+                      "md": "75 workers for the 60-second target: backlog 9,000, last sale order starts 60 s later (or a reasoned alternative)."
+                    },
+                    {
+                      "id": "cost",
+                      "md": "Half the workers the peak needs, paid for with waiting; workers running before the sale."
                     }
-                  ]
-                },
-                "explain_md": "3,000 messages ÷ 120 per second = 25 seconds."
+                  ],
+                  "model_md": "\"Checkout charges the card, then writes the order and its print job in one transaction (an outbox), and only then tells the shopper the order is placed. A relay publishes the job to a queue that stores it on two machines before confirming; workers send the files to the printer, then ack. Delivery is at least once: a worker that dies or stalls after sending the files but before acking gets the job redone, and the relay can publish twice, so the printer must recognise a repeated order number. For the sale, 18,000 orders must start within 120 seconds: 150 a second, about 75 workers, running before the sale. The backlog peaks at 9,000 and the last order waits a minute: half the workers the peak needs, paid for with that minute.\"",
+                  "pushback": {
+                    "md": "The sale runs for an hour, not a minute. What happens, and what would you do?",
+                    "model_md": "With 75 workers the backlog grows by 150 a second for an hour: 540,000 jobs, and the last sale order waits an hour. Pick a response and name its cost: 150 workers for the hour (twice the workers, started before the sale); bound the queue and slow or refuse orders when it is full (delayed or lost sales: the back-pressure lesson); or relax the target and tell shoppers honestly (the promise)."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-walk-me-through-04",
+              "block": {
+                "type": "prose",
+                "md": "Next: background jobs that answer `202 Accepted`, then what to do when the backlog never stops growing."
               }
             },
             {
               "id": "blk-sd-message-queues-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "Why can five workers cope with a burst of 300 orders per second when they drain only 200?",
+                "ask": "When may a producer say \"accepted\", and why can a job's work run twice?",
                 "points": [
-                  "A queue keeps each message until a consumer acknowledges it.",
-                  "Competing consumers split messages. An unacknowledged message may be redelivered, possibly to another worker.",
-                  "The backlog grows by arrivals minus drain each second, then shrinks after the burst."
+                  "Promise only after the queue confirms it stored the job, or after the order and its outbox row commit.",
+                  "No ack before the lease runs out means the job is handed out again: at least once, so be idempotent.",
+                  "Size workers for the wait you accept: every burst job must start within the burst plus that wait."
                 ],
-                "pitfall": "A queue does not make work faster. It moves the waiting from the shopper to the backlog.",
-                "formula": "backlog growth per second = arrival rate − drain rate"
+                "pitfall": "A job's wait (backlog ahead ÷ drain) is not the time until no jobs wait (backlog ÷ (drain − arrivals)), and that one is never when drain ≤ arrivals.",
+                "formula": "wait = backlog ahead ÷ drain · no jobs waiting after backlog ÷ (drain − arrivals) · drain ≥ burst jobs ÷ (burst seconds + accepted wait)"
               }
             },
             {
@@ -789,8 +3120,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "How many workers keep the backlog flat",
-                "md": "To avoid any backlog at the peak, drain at least as fast as messages arrive. With 300 per second and 40 per second per worker, that is 300 ÷ 40 = 7.5, so 8 workers. A queue lets you pay for fewer workers when peaks are short. The price is waiting: the last order of the burst waits about 6,000 ÷ 200 = 30 seconds."
+                "title": "The worker count for a wait target, as a formula",
+                "md": "A burst of A jobs a second lasts T seconds; the workers start D a second, with D < A. The last job of the burst waits (A − D) × T ÷ D. To keep that at or below L, all A × T burst jobs must start within T + L seconds: D ≥ A × T ÷ (T + L), rounded up to whole workers. For the sale: 300 × 60 ÷ 120 = 150 a second, 75 workers. With L = 30 s: 200 a second, 100 workers; with L = 5 minutes: 50 a second, 25 workers.\n\nOne more condition: D must also be at least the arrival rate after the burst, or later jobs wait longer than the last burst job (and, if D is lower, without bound). For this shop every answer above is well over 20 a second."
               }
             },
             {
@@ -798,8 +3129,17 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "The interview angle",
-                "md": "When writes spike, say what you gain and what you give up. You gain protection for the workers and for the database behind them, and the producer stays fast. You give up an instant result, add one more component to run and watch, and accept that a message can be processed twice."
+                "title": "A job that fails every time",
+                "md": "If a job fails every time it runs (a corrupt photo, say), at-least-once delivery keeps handing it out, wasting a worker each time, until something stops it. Queues let you cap the attempts and then move the job aside to a separate queue for a person to inspect, often called a dead-letter queue. The cap is a setting: the bill-payment queue in the next unit parks a job after 5 attempts.\n\nThe lease is a setting too. Amazon SQS calls it the visibility timeout; set it longer than your slowest job, or let workers extend it while they work."
+              }
+            },
+            {
+              "id": "blk-sd-message-queues-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "A log is not a queue",
+                "md": "Kafka and similar systems keep messages after they are read, for a set time or size. A stream is split into **partitions**; each consumer group remembers, per partition, how far it has read (an offset), and reading or saving that position deletes nothing. Consumers in one group divide the partitions between them; a separate group can read the same messages from its own position. Order holds within a partition, which one consumer in a group reads at a time, and not across partitions. The publish/subscribe and event streaming lessons start there."
               }
             }
           ]

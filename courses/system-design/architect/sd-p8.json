@@ -161,25 +161,25 @@
       "id": "sd-case-url-shortener",
       "title": "Case study: URL shortener",
       "size": "big",
-      "est_min": 38,
+      "est_min": 40,
       "section": "core-cases",
       "mode_hint": "prediction",
       "kcs": [
         {
-          "id": "kc-url-base62-length",
-          "statement": "Base62 encoding with 7 characters gives 62^7 ≈ 3.5 trillion distinct short codes, enough for about 1,000 new URLs per second for over 100 years."
+          "id": "kc-url-walkthrough",
+          "statement": "In a case study, each component is justified by a requirement or an estimate, each deep dive is forced by a named bottleneck or failure, and each fix's cost is the next question: for Hopl, 5,800 peak redirects a second outgrow one store node's 4,000 reads, while 58 creates a second and 1.5 TB over five years fit one node."
         },
         {
           "id": "kc-url-key-generation-service",
-          "statement": "A key generation service hands out pre-generated unique codes (or counter ranges) to app servers. This avoids the hash collisions and check-then-insert races of hashing the long URL."
-        },
-        {
-          "id": "kc-url-301-vs-302",
-          "statement": "A 301 (permanent) redirect is cacheable by default, so browsers and proxies may serve repeat clicks without reaching the service. A 302 is not cached by default but can be when caching headers allow it, so a shortener that must count every click returns a 302 with Cache-Control: no-store (or private, max-age=0) rather than relying on the status code alone."
+          "statement": "Counters and counter ranges give unique but guessable codes; random codes from a cryptographically secure source, stored with insert-if-free and drawn again when taken, are unique and unpredictable, and a create replies only after the insert commits. A code length must give far more codes than will ever be issued (62⁷ ≈ 3.5 trillion against 3 billion). For private links the length comes from a risk target: expected finds a day = guesses a day × links that could be hit ÷ 62ⁿ; each extra character divides it by 62; choose the shortest length that meets the target and show that one fewer fails."
         },
         {
           "id": "kc-url-read-heavy-cache",
-          "statement": "Redirect traffic is read-heavy (often around 100:1). A cache-aside cache holding the hottest ~20% of mappings in front of a key-value store sharded by short code serves most redirects."
+          "statement": "The redirect path needs a cache or read copies when peak redirects exceed what one store node serves. Compute the minimum hit ratio that still works first (31% for 5,800 against 4,000), then treat the expected hit ratio (about 90% from a 5 GB cache of hot mappings) as an assumption to check. Size the store for the day the cache fails (read replicas); with replicas a brand-new link can 404, so ask the leader before answering 404, cap those checks, never let a 404 be kept, and answer 503, not 404, when the store times out."
+        },
+        {
+          "id": "kc-url-301-vs-302",
+          "statement": "Settle what counts as a click first. A 301 may be stored and reused by browsers, so repeat clicks and later edits never reach the service; a 302 with Cache-Control: no-store keeps compliant browsers and caches from storing it. Approximate counts are recorded off the redirect path (buffer, queue, aggregator writing totals in bulk), where at-least-once delivery can count a batch twice. Edits delete the cached entry, delete it again after the longest lag, and keep a TTL as the backstop, with the worst case stated."
         }
       ],
       "serves": [
@@ -190,35 +190,54 @@
       ],
       "requires": [
         {
-          "topic": "sd-qps-estimate",
-          "reason": "Sizing the cache and the code space starts from the stated QPS and the read/write split."
+          "topic": "sd-bottlenecks",
+          "reason": "Every deep dive in the case is forced by a named bottleneck or failure, the method that lesson teaches (it brings requirements, estimates and the high-level design with it)"
         },
         {
           "topic": "sd-cache-aside",
           "reason": "The redirect read path is cache-aside over the mapping store."
+        },
+        {
+          "topic": "sd-replication-lag",
+          "reason": "The brand-new-link and editable-link screens rest on read replicas that lag behind the store"
         }
       ],
       "suggests": [
+        "sd-api-design",
+        "sd-message-queues",
         "sd-key-value-store",
-        "sd-sharding-strategies"
+        "sd-sharding-strategies",
+        "sd-rate-limiting"
       ],
       "confusable_with": [],
       "introduces": [
         "url shortener design",
         "base62 encoding",
         "key generation service",
-        "http redirect"
+        "http redirect",
+        "bearer link",
+        "insert-if-free",
+        "risk target"
       ],
       "uses": [
+        "functional requirements",
+        "non-functional requirements",
         "read-to-write ratio",
         "peak qps",
         "storage estimate",
+        "endpoint",
+        "http status code",
+        "http header",
+        "http 429",
         "cache-aside",
+        "cache hit ratio",
         "key-value store",
         "shard key",
-        "80/20 rule",
-        "http status code",
-        "http header"
+        "read replica",
+        "replication lag",
+        "message queue",
+        "at-least-once delivery",
+        "acknowledgement"
       ],
       "sources": [
         {
@@ -1506,7 +1525,7 @@
       "kcs": [
         {
           "id": "kc-mock-url-requirements",
-          "statement": "In the URL shortener mock, the stated requirements include create, redirect and optional expiry and analytics. The non-functional requirements are low redirect latency, high availability and non-guessable codes."
+          "statement": "In the URL shortener mock, the requirement of non-guessable codes is separate from uniqueness: codes from a counter or sequential key ranges are unique but predictable, so they do not meet it. Codes meet it when they come from a cryptographically secure random generator, are long enough that the codes in use fill only a tiny fraction of all possible codes, and are stored with an atomic insert-if-absent that retries when a code is already taken."
         },
         {
           "id": "kc-mock-url-estimates",
@@ -1514,11 +1533,11 @@
         },
         {
           "id": "kc-mock-url-deep-dive",
-          "statement": "In the URL shortener mock, the deep dive defends code generation (key generation service vs hashing) and the redirect status plus cache headers, each with one stated trade-off."
+          "statement": "In the URL shortener mock, the deep dive defends its code generator (random codes with insert-if-absent, codes pre-made by a key generation service, or hashing the long URL) against uniqueness and guessability, and the redirect status plus cache headers, each with one stated trade-off."
         },
         {
           "id": "kc-mock-url-bottlenecks",
-          "statement": "In the URL shortener mock, the bottleneck review names the key generation service and the cache as single points of failure and gives a fix for each: replicas with failover and pre-allocated key ranges."
+          "statement": "In the URL shortener mock, the bottleneck review names the parts whose failure stops a path (the cache; a key generation service, if the design uses one) and gives a fix for each with its cost: cache replicas, and a store or read replicas sized for the reads that fall through when the cache is down; for a key service, a replica with failover and batches of codes handed out in advance."
         }
       ],
       "serves": [
