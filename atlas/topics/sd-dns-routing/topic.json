@@ -1,156 +1,1082 @@
 {
-  "hook": {
-    "md": "Wikipedia runs data centres in Amsterdam and Singapore, among others. A resolver in the UK and a resolver in Australia each ask Wikipedia's DNS servers for `wikipedia.org` at the same moment. Can the same name come back with different IP addresses for these two queries?",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-same-ip",
-      "form": "pick",
-      "prompt_md": "Can the two queries get different addresses?",
-      "spec": {
-        "options": [
-          {
-            "id": "a",
-            "md": "Yes: the DNS server can choose an answer per query",
-            "correct": true,
-            "why_md": "An authoritative server is a program. It can look at who is asking and pick a different address for each query."
-          },
-          {
-            "id": "b",
-            "md": "No: a name's records must be identical for everyone",
-            "why_md": "That would mean DNS is a fixed lookup table. Many authoritative servers compute their answer for each query, for example from where it comes from."
-          }
-        ]
-      },
-      "explain_md": "Wikipedia's DNS servers can answer the same name differently depending on where the query comes from, so each reader is steered towards a data centre that suits them."
-    }
+  "schema": "adhy.topic/2",
+  "id": "sd-dns-routing",
+  "version": 4,
+  "title": "DNS routing: one name, many answers, and what a failure costs",
+  "size": "big",
+  "est_min": 39,
+  "mode_hint": "prediction",
+  "mode": "prediction",
+  "requires": [
+    "sd-dns",
+    "sd-dns-records"
+  ],
+  "suggests": [],
+  "confusable_with": [],
+  "introduces": [
+    "routing policy",
+    "geolocation routing",
+    "client subnet hint",
+    "weighted routing",
+    "latency-based routing",
+    "health check",
+    "failover"
+  ],
+  "uses": [
+    "dns",
+    "authoritative dns server",
+    "dns resolver",
+    "dns caching"
+  ],
+  "format": "protocol-stepper",
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "What the DNS server sees, and how a failure travels from probe to declaration to expiring caches, are steps over time, which a stepped sequence shows and a box-and-arrow picture cannot."
   },
-  "answer": "**DNS-based routing** means a domain's authoritative DNS server gives different users different IP addresses for the same name. Sites use it to spread traffic across servers or send each user to a nearby region.",
-  "flow": [
+  "problem_ideas": [
+    "A Berlin fan uses a public resolver in Virginia with no hint: which region does geolocation routing give, and what changes with a hint?",
+    "Pick a routing policy for sending 5% of lookups to a new build, and one for steering Europe to eu-west",
+    "A 50:50 weighted rule and a resolver serving 20% of the fans: how many requests per second reach each region?",
+    "Probes every 10 s, 3 misses, TTL 300: the worst-case time until the last resolver stops giving the dead address",
+    "A region fails at peak: load per surviving server, and how many requests per second are turned away",
+    "Explain why \"we use DNS failover so a region failure costs nothing\" is wrong"
+  ],
+  "kcs": [
     {
-      "id": "s-one-name-two-answers-two-data-centres",
-      "kind": "example",
-      "title": "One name, two answers, two data centres",
-      "md": "Wikipedia uses this. A query from a resolver in the UK may get `185.15.59.224`, in Amsterdam; one from a resolver in Australia may get `103.102.166.224`, in Singapore.\n\nThe authoritative server never talks to the reader. It normally sees the resolver's address, and some resolvers add a hint about the reader's network.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-dns-routing",
-        "kind": "sequence",
-        "title": "Same name, different answers by region",
-        "alt": "A resolver in the UK and a resolver in Australia both ask wikipedia.org's authoritative server for wikipedia.org. Using its routing policy, the server answers the UK resolver with 185.15.59.224 in Amsterdam and the Australian resolver with 103.102.166.224 in Singapore.",
+      "id": "kc-dns-routing",
+      "version": 2,
+      "statement": "A DNS server picks one of several answers for a name by a routing policy (geolocation, latency-based, weighted, main with backup); it sees the resolver's address, or a client subnet hint, not the fan, so DNS steers lookups and cannot enforce where data is served."
+    },
+    {
+      "id": "kc-dns-failover-window",
+      "version": 1,
+      "statement": "A DNS failover first detects the failure and then waits for caches: the worst-case stale window is detection time plus TTL (a busy resolver can fetch a fresh copy just before DNS stops answering with the dead region), minutes and not instant; a shorter TTL shrinks it and raises the number of lookups."
+    },
+    {
+      "id": "kc-failover-capacity",
+      "version": 1,
+      "statement": "After a region fails the survivor carries the whole load: failover moves traffic, not capacity; each surviving server's load is the total divided by the servers left, and servers over their limit turn requests away."
+    },
+    {
+      "id": "kc-dns-lumpy-weights",
+      "version": 1,
+      "statement": "One resolver is one question for many fans, so a weighted split of lookups is lumpy in any one TTL window and only averages out over many; weights are shares of lookups, not of fans."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-berlin-fan-reaches-eu-west",
+      "sitting": {
+        "title": "One name, many answers",
+        "recap": {
+          "ask": "A Berlin fan reaches eu-west. What did Stubwhistle's DNS see, and what does that mean for geolocation?",
+          "points": [
+            "The DNS server sees the resolver's address, or a hint the resolver adds, not the fan.",
+            "A routing policy picks one answer per question: geolocation by place, weighted by share.",
+            "One resolver is one question for a crowd, so a single draw can move many fans."
+          ],
+          "pitfall": "Treating a lookup as a fan. Many fans stand behind one resolver."
+        }
+      },
+      "title": "How does the Berlin fan end up at eu-west?",
+      "md": "One fan in Berlin opens `https://www.stubwhistle.example/events/42` on a laptop at `192.168.1.23`. Stubwhistle runs in two regions, us-east and eu-west. Each region has an **edge proxy**: the front door that takes a fan's connection and passes requests to the four app servers behind it. The Berlin fan ends up at eu-west's proxy.\n\nNothing in the web address names a region. An interviewer asks: how did he end up there? Write the answer you would give now. There are no marks. You will answer a wider question at the end and compare.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-first-answer",
+        "form": "open",
+        "prompt_md": "How does the Berlin fan end up at eu-west? Say who makes the choice, when it happens, and what it is based on.",
         "spec": {
-          "participants": [
+          "lines": 5,
+          "rubric": [
             {
-              "id": "uk",
-              "label": "Resolver in the UK",
-              "type": "dns"
+              "id": "who",
+              "md": "Says DNS makes the choice, before any connection, when the name becomes an address"
             },
             {
-              "id": "auth",
-              "label": "wikipedia.org's server",
-              "sub": "authoritative",
-              "type": "dns"
+              "id": "differs",
+              "md": "Says Stubwhistle's DNS gives different askers different addresses, one per region"
             },
             {
-              "id": "au",
-              "label": "Resolver in Australia",
-              "type": "dns"
+              "id": "basis",
+              "md": "Says what the server bases the choice on (the asker's place or address, in some form)"
+            },
+            {
+              "id": "ttl",
+              "md": "Mentions the answer is kept for a while: its TTL"
             }
           ],
-          "messages": [
+          "model_md": "The browser first turns the name into an address. Stubwhistle's DNS server holds an address for each region and picks one for each question it answers: for a Berlin asker it gives eu-west's proxy, `198.51.100.20`. It decides from where the question seems to come. The answer is kept for 300 seconds, so the next requests reuse it. The choice is made at lookup time, before any connection exists, so the app servers take no part in it."
+        },
+        "carry": "My first answer"
+      }
+    },
+    {
+      "id": "s-who-does-dns-think-is-asking",
+      "title": "Who does Stubwhistle's DNS think is asking?",
+      "layout": "wide",
+      "introduces": [
+        "geolocation routing",
+        "routing policy"
+      ],
+      "md": "Follow the question for `www.stubwhistle.example`. The fan's laptop (`192.168.1.23`, behind a home router whose public address is `192.0.2.77`) asks a **resolver**: a server run by the fan's internet provider. This resolver is in Germany. It then asks Stubwhistle's DNS server.\n\nThat server holds an address for each region and must pick one. The rule it follows to pick among several answers for one name is a **routing policy**. Stubwhistle's is **geolocation routing**: the answer depends on where the question comes from.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-who-is-asking",
+          "kind": "sequence",
+          "title": "One lookup for www.stubwhistle.example",
+          "caption_md": "The scenario's picture. Press Next to play it.",
+          "alt": "The fan's laptop asks its resolver in Germany for the address of www. The resolver asks Stubwhistle's DNS server. The DNS server answers the resolver with A 198.51.100.20, TTL 300, eu-west's proxy. The resolver passes 198.51.100.20 to the laptop.",
+          "start": 1,
+          "pauses": [
             {
-              "from": "uk",
-              "to": "auth",
-              "label": "wikipedia.org?"
+              "before": 3,
+              "guess": true,
+              "turn": {
+                "type": "turn",
+                "id": "tn-source-address",
+                "form": "pick",
+                "prompt_md": "The question reaches Stubwhistle's DNS with a source address on it. Model: the resolver is a server run by the internet provider and sends this question itself. Guess: which address does the DNS server see as the source?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The laptop's, `192.168.1.23`",
+                      "why_md": "A private address: it only means something on the fan's own network.",
+                      "misconception": "mc-geo-user-ip"
+                    },
+                    {
+                      "id": "b",
+                      "md": "The resolver's own address",
+                      "why_md": "The resolver sent this question, so its address is on it.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "The home router's public address, `192.0.2.77`",
+                      "why_md": "That is where the fan's web requests leave from. The resolver, not the laptop, sent this question.",
+                      "misconception": "mc-geo-user-ip"
+                    }
+                  ]
+                },
+                "explain_md": "The server sees the resolver's address. It places the resolver, not the fan: geolocation routing works well when the two are near each other. The next screen is about when they are not."
+              }
+            }
+          ],
+          "spec": {
+            "participants": [
+              {
+                "id": "lap",
+                "label": "Fan's laptop",
+                "type": "user"
+              },
+              {
+                "id": "res",
+                "label": "Resolver (Germany)",
+                "type": "dns"
+              },
+              {
+                "id": "dns",
+                "label": "Stubwhistle DNS",
+                "type": "dns"
+              }
+            ],
+            "messages": [
+              {
+                "from": "lap",
+                "to": "res",
+                "label": "address of www?",
+                "detail": "The laptop asks the resolver it was set up with."
+              },
+              {
+                "from": "res",
+                "to": "dns",
+                "label": "address of www?",
+                "detail": "The resolver asks for the laptop."
+              },
+              {
+                "from": "dns",
+                "to": "res",
+                "kind": "reply",
+                "label": "A 198.51.100.20, TTL 300",
+                "detail": "eu-west's proxy."
+              },
+              {
+                "from": "res",
+                "to": "lap",
+                "kind": "reply",
+                "label": "198.51.100.20"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-a-hint-shows-where-the-fan-is",
+      "title": "A hint lets the server see where the fan is",
+      "layout": "wide",
+      "introduces": [
+        "client subnet hint"
+      ],
+      "md": "A resolver is not always near its fans. Some fans use a public resolver whose servers are far away, so the server places the resolver and the fan gets the wrong region.\n\nA resolver may add a **client subnet hint** to its question: part of the fan's network address, such as `192.0.2.0/24` for the fan behind the router `192.0.2.77`. Each resolver chooses how much to send, or none. In the real table below we asked Wikimedia's DNS server for one name four times; only the hint changed. It is Wikipedia's setup, not Stubwhistle's.\n\nModel for the questions: the server uses the hint if the question has one, otherwise the address the question came from. In the scenario, Europe maps to eu-west and the US to us-east.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Real answers, captured on 9 December 2026 (each lasts 180 seconds)",
+          "columns": [
+            "Hint added",
+            "Address registered in",
+            "Answer"
+          ],
+          "rows": [
+            [
+              "`81.2.69.0/24`",
+              "Great Britain",
+              "`185.15.59.224`"
+            ],
+            [
+              "`200.160.0.0/20`",
+              "Brazil's internet registry",
+              "`195.200.68.224`"
+            ],
+            [
+              "`8.8.8.0/24`",
+              "Google's public resolver (US)",
+              "`208.80.153.224`"
+            ],
+            [
+              "None (a control: asked from this Mac)",
+              "Not applicable",
+              "`103.102.166.224`"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-virginia-resolver",
+        "form": "pick",
+        "prompt_md": "An alternative path, not the Berlin fan's own: suppose he used a public resolver whose servers sit in Virginia and which sends no hint. Which region does he get?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "us-east, because the question comes from Virginia",
+              "why_md": "The question comes from Virginia and carries no hint, so the server places Virginia.",
+              "correct": true
             },
             {
-              "from": "auth",
-              "kind": "note",
-              "label": "the routing policy picks a region"
+              "id": "b",
+              "md": "eu-west, because he is in Berlin",
+              "why_md": "The server would have to see Berlin. It sees only the resolver.",
+              "misconception": "mc-geo-user-ip"
             },
             {
-              "from": "auth",
-              "to": "uk",
-              "kind": "reply",
-              "label": "185.15.59.224 (Amsterdam)"
+              "id": "c",
+              "md": "Neither: the server answers with both addresses",
+              "why_md": "A geolocation rule picks one answer."
+            }
+          ]
+        }
+      },
+      "after_md": "Without a hint the server places the resolver, so a Berlin fan on a far-away public resolver gets the wrong region. That is the blind spot of geolocation routing.",
+      "then": {
+        "turn": {
+          "type": "turn",
+          "id": "tn-hint-added",
+          "form": "pick",
+          "prompt_md": "The same resolver now adds a hint, `192.0.2.0/24`, which places Berlin. Which region does the fan get now?",
+          "spec": {
+            "options": [
+              {
+                "id": "a",
+                "md": "eu-west, because the hint places Berlin",
+                "why_md": "The hint says where the fan's network is, and the server prefers it.",
+                "correct": true
+              },
+              {
+                "id": "b",
+                "md": "us-east, because the resolver is in Virginia",
+                "why_md": "That was the answer without the hint."
+              },
+              {
+                "id": "c",
+                "md": "The resolver's cached answer, so no change",
+                "why_md": "A new question with a hint is a different question."
+              }
+            ]
+          }
+        },
+        "after_md": "With the hint the server sees a Berlin network and answers eu-west. Sending a hint is the resolver's choice. In our test (one day, two public resolvers) Google's `8.8.8.8` passed one on and Cloudflare's `1.1.1.1` did not. The server can only estimate location from it, and a hint also tells the server something about the fan's network. A designer who needs place asks which resolvers will carry it."
+      }
+    },
+    {
+      "id": "s-pick-the-policy",
+      "title": "Pick the policy that fits the requirement",
+      "layout": "wide",
+      "introduces": [
+        "weighted routing",
+        "latency-based routing"
+      ],
+      "md": "A DNS server can follow different routing policies. The table has the four you will be asked about. Two requirements follow, each with one deciding factor: the single fact that makes the choice. A **canary** is a new build tested on a small share of fans first.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Four routing policies",
+          "columns": [
+            "Policy",
+            "Picks by",
+            "Fits when",
+            "Watch for"
+          ],
+          "rows": [
+            [
+              "Weighted",
+              "A set share of lookups, such as 95 to 5",
+              "Trying a new build on a small share",
+              "Shares are of lookups, not of fans"
+            ],
+            [
+              "Latency-based",
+              "The lowest measured or estimated delay to the asker",
+              "Speed matters and any region will do",
+              "The asker may be a resolver, not the fan"
+            ],
+            [
+              "Geolocation",
+              "Where the asker is, from the resolver or a hint",
+              "A rule is about place",
+              "Approximate; sees the resolver unless a hint arrives"
+            ],
+            [
+              "Main with backup",
+              "The main answer, until a check says it is down",
+              "One region serves and one waits",
+              "The switch comes only after the check, with a delay"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-canary-policy",
+        "form": "pick",
+        "prompt_md": "Requirement: before the on-sale, about 5 in 100 lookups should reach a new eu-west build, which runs behind its own address, and the rest the old build. Which setup fits?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Give the new build a small fixed share of the answers, and the old build the rest",
+              "why_md": "A set share is what the requirement states.",
+              "correct": true
             },
             {
-              "from": "au",
-              "to": "auth",
-              "label": "wikipedia.org?"
+              "id": "b",
+              "md": "Answer every lookup with the region nearest the asker",
+              "why_md": "Nearest does not give a 5 in 100 share: every Berlin lookup would go the same way."
             },
             {
-              "from": "auth",
-              "to": "au",
-              "kind": "reply",
-              "label": "103.102.166.224 (Singapore)"
+              "id": "c",
+              "md": "Keep the old build as the answer and switch only when a check fails",
+              "why_md": "That is a main-and-backup rule: the new build would get nothing until the old one failed."
+            },
+            {
+              "id": "d",
+              "md": "Answer by place, sending Europe to the new build",
+              "why_md": "That sends every European lookup there, far more than 5 in 100."
+            }
+          ]
+        }
+      },
+      "after_md": "Deciding factor: a **share** is the requirement, so weighted routing.",
+      "then": {
+        "turn": {
+          "type": "turn",
+          "id": "tn-place-policy",
+          "form": "pick",
+          "prompt_md": "Requirement: lookups from Europe should get eu-west's proxy and lookups from the US us-east's. Assume the server classifies each source correctly. Which setup fits?",
+          "spec": {
+            "options": [
+              {
+                "id": "a",
+                "md": "Choose by where the asker is: Europe to eu-west, the US to us-east",
+                "why_md": "The requirement is about place, so the policy must look at place.",
+                "correct": true
+              },
+              {
+                "id": "b",
+                "md": "Choose the region with the shortest delay",
+                "why_md": "A far region can be faster for a particular asker. Delay does not follow the map."
+              },
+              {
+                "id": "c",
+                "md": "Give each region half the answers",
+                "why_md": "Half of the lookups from Europe would go to us-east."
+              },
+              {
+                "id": "d",
+                "md": "Use eu-west as the main answer and us-east as the backup",
+                "why_md": "Then US lookups would go to eu-west."
+              }
+            ]
+          }
+        },
+        "after_md": "Deciding factor: a rule about **place**, so geolocation, with the blind spot from screen 3. Steering is not enforcement. If a legal rule says a region's data may only be served from that region, DNS cannot guarantee it: a fan on a far-away resolver lands elsewhere. The servers must check as well, and refuse when the allowed region is down."
+      }
+    },
+    {
+      "id": "s-weights-move-lookups-not-fans",
+      "title": "Weights move lookups, not fans: the lumpy split",
+      "layout": "wide",
+      "md": "Suppose Stubwhistle used a 50:50 weighted rule between us-east and eu-west, at the on-sale's 3,000 requests per second. Model: **a resolver asks once for each TTL and the server draws once for each question, 50:50; every fan sends the same number of requests.**\n\nOne big resolver, R, serves 20% of the fans: 600 of the 3,000 requests per second. The other 80% stand behind many small resolvers, whose draws average out: 1,200 each way. R's one draw sends all of its requests the same way until its copy runs out. Suppose it draws eu-west.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "One draw by resolver R (the scenario's numbers)",
+          "columns": [
+            "Fans",
+            "Requests per second",
+            "Draw",
+            "Lands on"
+          ],
+          "rows": [
+            [
+              "Behind R",
+              "600",
+              "One draw for all",
+              "eu-west"
+            ],
+            [
+              "Behind many small resolvers",
+              "2,400",
+              "Evens out",
+              "1,200 each region"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-lumpy-now",
+        "form": "number",
+        "prompt_md": "Right now, how many requests per second reach eu-west?",
+        "spec": {
+          "typed": true,
+          "answer": 1800,
+          "unit": "requests/s",
+          "tolerance": 0,
+          "common_wrong": [
+            {
+              "value": 1500,
+              "why_md": "That is an even share. This window is not average: R's whole crowd landed in one place."
+            },
+            {
+              "value": 600,
+              "why_md": "R's crowd only: you left out the other fans' 1,200."
+            },
+            {
+              "value": 1200,
+              "why_md": "The other fans only: you left out R's 600."
             }
           ]
         },
-        "caption_md": "Illustrative answers: the address a real query gets depends on Wikipedia's policy at the time."
+        "explain_md": "R's 600 plus the small resolvers' 1,200."
+      },
+      "after_md": "eu-west gets 1,800 requests per second: R's 600 plus 1,200 from the small resolvers. That is 120% of an even share: 450 requests per second for each server against 375, for up to one TTL.",
+      "then": {
+        "turn": {
+          "type": "turn",
+          "id": "tn-lumpy-average",
+          "form": "number",
+          "prompt_md": "R draws again every 300 seconds, and over many windows its draw goes each way equally. On average, how many requests per second does eu-west receive?",
+          "spec": {
+            "typed": true,
+            "answer": 1500,
+            "unit": "requests/s",
+            "tolerance": 0,
+            "common_wrong": [
+              {
+                "value": 1800,
+                "why_md": "That is the lumpy window, not the average."
+              },
+              {
+                "value": 1200,
+                "why_md": "That is the quiet window."
+              },
+              {
+                "value": 600,
+                "why_md": "R's crowd only."
+              }
+            ]
+          },
+          "explain_md": "Half the windows give 1,800 and half 1,200: the average is 1,500."
+        },
+        "after_md": "On average the split is even: 1,500. But no single window is average: each one loads a region with 1,800 or 1,200. So weights are shares of lookups, not of fans. A canary at a 10% weight means 300 requests per second on average. If R draws it, R alone sends 600, and with 10% of the others' traffic the canary gets 840."
       }
     },
     {
-      "id": "s-routing-policy-picks-each-answer",
-      "kind": "explain",
-      "title": "A routing policy picks each answer",
-      "md": "The server's **routing policy** decides each answer:\n\n- **Weighted:** each address in proportion to its weight. With 3 : 1, about three answers in four name the first server.\n- **Latency-based:** the region expected to give the lowest delay, from measurements of networks like the user's.\n- **Geolocation-based:** by where the query appears to come from, such as Europe → Amsterdam.\n\nLatency-based picks by measured speed; geolocation by place."
-    },
-    {
-      "id": "s-weights-set-each-server-s-share",
-      "kind": "try",
-      "title": "Work out server B's share",
+      "id": "s-failover-finds-out-then-waits",
+      "title": "A failover first finds out, then waits for caches",
+      "layout": "wide",
+      "introduces": [
+        "health check",
+        "failover"
+      ],
+      "sitting": {
+        "title": "When a region fails",
+        "recap_md": "A DNS server sees the resolver, or a hint, not the fan. A routing policy picks one answer per question: weights by share, geolocation by place. One resolver is one question for a crowd, so weights move lookups, not fans. Stubwhistle's answers have a TTL of 300 seconds."
+      },
+      "md": "eu-west's proxy stops answering. Stubwhistle's DNS should stop sending Berlin fans there. A **health check** is a probe sent on a schedule to see whether a server still answers. Here a checker probes each region's edge proxy every 10 seconds, and 3 misses in a row make it declare the region down. **Failover** is sending everyone to the backup when the main one is down.\n\nModel for the number below: **DNS keeps answering with eu-west's address until the third miss, at most 30 seconds after the failure, and then stops. Every cache obeys its TTL of 300 seconds. A busy resolver can fetch a fresh copy at the last moment before DNS stops.**",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-failover-clock",
+          "kind": "sequence",
+          "title": "A region fails: finding out, then waiting",
+          "caption_md": "The scenario's settings: probes every 10 seconds, 3 misses, TTL 300. Press Next to play it.",
+          "alt": "eu-west's proxy stops answering. The checker's probes get no reply. The Berlin resolver, whose copy just ran out, is still given eu-west's address. The checker then tells DNS eu-west is down. When the resolver's copy runs out it asks again and is given us-east's address.",
+          "start": 1,
+          "pauses": [
+            {
+              "before": 3,
+              "note_md": "Watch the Berlin resolver. Its copy of the old answer has just run out."
+            },
+            {
+              "before": 7,
+              "turn": {
+                "type": "turn",
+                "id": "tn-resolver-waits",
+                "form": "pick",
+                "prompt_md": "The Berlin resolver holds the copy from step 4. What does it do until that copy runs out?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "It keeps handing out eu-west's address until the copy runs out",
+                      "why_md": "Nobody can push a change into its cache.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "It asks DNS every few seconds to check",
+                      "why_md": "A resolver asks once for each TTL; it does not poll.",
+                      "misconception": "mc-dns-instant-failover"
+                    },
+                    {
+                      "id": "c",
+                      "md": "The checker tells it eu-west is down",
+                      "why_md": "The checker talks to Stubwhistle's DNS, not to every resolver on the internet.",
+                      "misconception": "mc-dns-instant-failover"
+                    }
+                  ]
+                },
+                "explain_md": "That is the cost of caching. The cache that saved Stubwhistle's DNS from a flood of questions now keeps a dead address alive."
+              }
+            }
+          ],
+          "spec": {
+            "participants": [
+              {
+                "id": "chk",
+                "label": "Checker",
+                "type": "service"
+              },
+              {
+                "id": "px",
+                "label": "eu-west proxy",
+                "type": "server"
+              },
+              {
+                "id": "dns",
+                "label": "Stubwhistle DNS",
+                "type": "dns"
+              },
+              {
+                "id": "res",
+                "label": "Berlin resolver",
+                "type": "dns"
+              }
+            ],
+            "messages": [
+              {
+                "from": "px",
+                "kind": "note",
+                "label": "stops answering (second 0)"
+              },
+              {
+                "from": "chk",
+                "to": "px",
+                "label": "probes: no reply",
+                "detail": "Every 10 seconds; three misses in a row."
+              },
+              {
+                "from": "res",
+                "to": "dns",
+                "label": "address of www?",
+                "detail": "Second 29: just before the third miss."
+              },
+              {
+                "from": "dns",
+                "to": "res",
+                "kind": "reply",
+                "label": "A 198.51.100.20, TTL 300",
+                "detail": "DNS has not been told yet, so it still answers eu-west."
+              },
+              {
+                "from": "chk",
+                "to": "dns",
+                "label": "eu-west is down",
+                "detail": "The third miss, at second 30."
+              },
+              {
+                "from": "dns",
+                "kind": "note",
+                "label": "stops giving eu-west's address"
+              },
+              {
+                "from": "res",
+                "to": "dns",
+                "label": "address of www?",
+                "detail": "Only when the copy from step 4 runs out."
+              },
+              {
+                "from": "dns",
+                "to": "res",
+                "kind": "reply",
+                "label": "A 203.0.113.10",
+                "detail": "us-east's proxy, the only one left."
+              }
+            ]
+          }
+        }
+      ],
       "turn": {
         "type": "turn",
-        "id": "tn-weighted-share",
+        "id": "tn-last-resolver",
         "form": "number",
-        "prompt_md": "Weights are server A 4 : server B 1. About how many of 1,000 queries reaching the authoritative server get server B's address?",
+        "prompt_md": "Worst case, how many seconds after eu-west fails does the last resolver stop giving out its address? Use the model above.",
         "spec": {
-          "min": 0,
-          "max": 1000,
-          "step": 10,
-          "start": 500,
-          "answer": 200,
-          "tolerance": 10,
-          "unit": "lookups"
+          "typed": true,
+          "answer": 330,
+          "unit": "s",
+          "tolerance": 0,
+          "common_wrong": [
+            {
+              "value": 300,
+              "why_md": "A copy fetched before the failure ends within 300 s. But a resolver can still fetch a fresh copy until DNS stops, up to 30 s after the failure."
+            },
+            {
+              "value": 30,
+              "why_md": "That is only the finding out; the copy still has a TTL to run."
+            },
+            {
+              "value": 10,
+              "why_md": "One probe interval: three misses are needed."
+            }
+          ]
         },
-        "explain_md": "B's share is 1 ÷ (4 + 1) = 1/5, and 1,000 ÷ 5 = 200. Dividing by A's weight alone gives 250. Caches mean users' traffic may not split exactly the same way."
+        "explain_md": "Finding out, at most 30 seconds, plus the TTL, 300 seconds."
+      },
+      "after_md": "The clock has two parts: **finding out** (3 misses, 10 seconds apart: at most 30 seconds) plus the **TTL** (300 seconds) = 330 seconds, 5.5 minutes, in the worst case. Two origins: a copy fetched before the failure runs out within 300 seconds of it; a copy fetched just before DNS stopped runs out up to 300 seconds after that. Half of the busy resolvers have moved on by 180 seconds (copies filled at evenly spread moments). So DNS failover is minutes, not instant, and some software keeps an answer even longer than its TTL."
+    },
+    {
+      "id": "s-ttl-and-detection-shrink-the-window",
+      "title": "Shrinking the window costs lookups or false alarms",
+      "layout": "wide",
+      "md": "The line shows what share of busy caches still hold eu-west's dead address, second by second after the failure. Model: **those caches filled their copies at evenly spread moments in the last TTL before DNS stopped giving the address, and nothing keeps it longer.** The line stays flat until DNS stops answering with it, then falls straight to zero.\n\nTwo sliders: `ttl` is how long a cache keeps an answer, and `detect` is the seconds until DNS stops giving the dead address. Predict each task first, then look.",
+      "blocks": [
+        {
+          "type": "visual",
+          "id": "v-failover-window",
+          "widget": "plot",
+          "title": "How long the dead address lives",
+          "goal_md": "Move the two sliders and watch where the line reaches zero.",
+          "alt": "A line of the share of busy caches still holding the dead address, from 100 percent, flat until DNS stops answering with it and then falling to zero. Sliders set the TTL and the seconds until DNS stops.",
+          "params": {
+            "x": {
+              "label": "Seconds after the failure",
+              "min": 0,
+              "max": 700
+            },
+            "y": {
+              "min": 0,
+              "max": 100
+            },
+            "sliders": [
+              {
+                "name": "ttl",
+                "label": "TTL (seconds)",
+                "min": 60,
+                "max": 600,
+                "step": 60,
+                "value": 300
+              },
+              {
+                "name": "detect",
+                "label": "Seconds until DNS stops giving the dead address",
+                "min": 10,
+                "max": 60,
+                "step": 10,
+                "value": 30
+              }
+            ],
+            "curves": [
+              {
+                "label": "Caches still holding the dead address (%)",
+                "expr": "min(100, max(0, 100*(detect+ttl-x)/ttl))"
+              }
+            ]
+          },
+          "tasks": [
+            {
+              "id": "t1",
+              "prompt": "Say where the line will reach zero if `detect` is 10. Then set `detect` to 10 and check.",
+              "when": {
+                "all": [
+                  {
+                    "var": "detect",
+                    "op": "==",
+                    "value": 10
+                  }
+                ]
+              },
+              "aha_md": "The line ends 20 seconds earlier: the wait for the TTL did not change."
+            },
+            {
+              "id": "t2",
+              "prompt": "Now say where it will end if `ttl` is 60 as well. Set it and check.",
+              "when": {
+                "all": [
+                  {
+                    "var": "detect",
+                    "op": "==",
+                    "value": 10
+                  },
+                  {
+                    "var": "ttl",
+                    "op": "==",
+                    "value": 60
+                  }
+                ]
+              },
+              "aha_md": "A short TTL does most of the work: the window is mostly the TTL."
+            }
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-two-misses",
+        "form": "number",
+        "prompt_md": "A teammate changes the rule to 2 misses in a row, with probes still every 10 seconds and TTL 300. With the same model, at most how many seconds until the last cache stops giving the dead address?",
+        "spec": {
+          "typed": true,
+          "answer": 320,
+          "unit": "s",
+          "tolerance": 0,
+          "common_wrong": [
+            {
+              "value": 330,
+              "why_md": "That was 3 misses; with 2 the finding out takes at most 20 seconds."
+            },
+            {
+              "value": 310,
+              "why_md": "Finding out takes at most 20 seconds, not 10: the failure can land just after a probe."
+            },
+            {
+              "value": 300,
+              "why_md": "You left out the time to find out."
+            }
+          ]
+        },
+        "explain_md": "Two misses 10 seconds apart: at most 20 seconds to find out, plus the 300-second TTL."
+      },
+      "after_md": "With 2 misses the declaration comes at most 20 seconds after the failure: 20 + 300 = 320 seconds. The window is detection plus TTL, so you can shrink either part. A **shorter TTL** costs lookups: a busy resolver asks 12 times an hour at TTL 300, 60 at TTL 60, 720 at TTL 5. **Faster detection** risks false alarms: with 2 misses, two lost probes in a row pull a healthy region. Pick a TTL you can afford and a detection time that does not cry wolf. Even then the window is seconds to minutes: fast enough for some services, too slow for others."
+    },
+    {
+      "id": "s-the-survivor-takes-double-load",
+      "title": "Failover only works if the survivor has room",
+      "md": "Everyone now reaches us-east. At the on-sale peak Stubwhistle serves 3,000 requests per second in all: 1,500 for each region, 375 for each of a region's four app servers. Model: **us-east's edge proxy shares all the traffic evenly across its four app servers.** Work out what each one carries.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-survivor-per-server",
+        "form": "number",
+        "prompt_md": "After eu-west is gone, how many requests per second does each us-east app server carry?",
+        "spec": {
+          "typed": true,
+          "answer": 750,
+          "unit": "requests/s",
+          "tolerance": 0,
+          "common_wrong": [
+            {
+              "value": 375,
+              "why_md": "That was the normal load, before eu-west's share arrived."
+            },
+            {
+              "value": 1500,
+              "why_md": "That is a region's load, not one server's."
+            },
+            {
+              "value": 3000,
+              "why_md": "That is the total, not one server's share of it."
+            }
+          ]
+        },
+        "explain_md": "3,000 shared by four servers: 750 each."
+      },
+      "after_md": "Each survivor carries 750 requests per second: twice its normal 375.",
+      "then": {
+        "turn": {
+          "type": "turn",
+          "id": "tn-over-the-limit",
+          "form": "pick",
+          "prompt_md": "Each app server handles up to 500 requests per second and turns extra requests away at once; the proxy passes those replies on. Four servers, 3,000 arriving each second, no retries. What happens?",
+          "spec": {
+            "options": [
+              {
+                "id": "a",
+                "md": "All 3,000 are served, a little slower",
+                "why_md": "Four servers at 500 each add up to 2,000, not 3,000.",
+                "misconception": "mc-failover-free"
+              },
+              {
+                "id": "b",
+                "md": "About 2,000 are served and about 1,000 are turned away",
+                "why_md": "That is what the servers can do: 4 times 500.",
+                "correct": true
+              },
+              {
+                "id": "c",
+                "md": "None are served until eu-west returns",
+                "why_md": "The servers still work; only the excess is the trouble."
+              },
+              {
+                "id": "d",
+                "md": "The extra requests wait and are all served later",
+                "why_md": "At 3,000 a second the line never clears."
+              }
+            ]
+          }
+        },
+        "after_md": "The survivor is over its limit: each server handles 500 and turns the other 250 away. About 2,000 requests per second are served and about 1,000 turned away. The overloaded app servers send the error reply (a 503; the HTTP lesson explains it) and the edge proxy passes it on. Failover moved the traffic; it did not create capacity. A design either lets each region hold everything, or accepts turning fans away, or drops less important work first. 'We have DNS failover' is not 'a region failure costs nothing.'"
       }
+    },
+    {
+      "id": "s-dns-picks-region-proxy-picks-server",
+      "title": "DNS picks the region; the edge proxy picks the server",
+      "layout": "wide",
+      "md": "Two choices happen at two speeds. DNS chooses a region's proxy address, and it reacts in minutes (a TTL). Inside a region the edge proxy chooses an app server for each request. Each region is its own private network and reuses `10.0.1.11` to `10.0.1.14` for its four app servers. The proxy has a public side, the address DNS gives out, and an inside side.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Two levels of choice (the scenario's setup)",
+          "columns": [
+            "",
+            "DNS",
+            "Edge proxy"
+          ],
+          "rows": [
+            [
+              "Picks",
+              "A region's proxy address",
+              "One of the region's 4 app servers"
+            ],
+            [
+              "Reacts in",
+              "Minutes: detection plus TTL",
+              "Request by request"
+            ],
+            [
+              "Knows",
+              "The resolver, or a hint",
+              "Which of its servers is failing now"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-one-server-crashes",
+        "form": "pick",
+        "prompt_md": "Model: the proxy has noticed the failure and the other three servers have room. App server `10.0.1.12` in us-east crashes. What happens for new requests?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "The proxy stops sending new requests to it; DNS's answers do not change",
+              "why_md": "The proxy sees the failure, and nothing about the region changed.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "DNS stops answering us-east until the server is fixed",
+              "why_md": "One server of four is not a regional failure.",
+              "misconception": "mc-dns-picks-server"
+            },
+            {
+              "id": "c",
+              "md": "Fans on that server fail for up to 5.5 minutes",
+              "why_md": "That is the clock for a region, not for one server.",
+              "misconception": "mc-dns-picks-server"
+            },
+            {
+              "id": "d",
+              "md": "Nothing changes until an engineer edits DNS",
+              "why_md": "The proxy does not need an engineer."
+            }
+          ]
+        }
+      },
+      "after_md": "Fast reaction belongs close to the failure. DNS answers are cached for minutes and cannot see single servers; the proxy sees each request. Requests already on the crashed server can still fail, and the proxy needs a few seconds to notice. How a load balancer picks and checks servers comes later."
+    },
+    {
+      "id": "s-say-it-as-in-an-interview",
+      "title": "Say it as you would in an interview",
+      "md": "Look at your first answer above. Now an interviewer widens the question. Answer in about five sentences. Then compare with the expert's answer and tick what you covered.",
+      "blocks": [
+        {
+          "type": "carried",
+          "title": "Your first answer",
+          "turns": [
+            "tn-first-answer"
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-interview-answer",
+        "form": "open",
+        "prompt_md": "Route fans to a region that serves them well and survive a region failure. Say what picks the region, what it sees, how a failure is handled, how long that takes, and what the survivor needs.",
+        "spec": {
+          "lines": 7,
+          "rubric": [
+            {
+              "id": "policy",
+              "md": "DNS picks the region with a routing policy, by place or by delay"
+            },
+            {
+              "id": "sees",
+              "md": "Says what the server sees: the resolver, or a hint, not the fan"
+            },
+            {
+              "id": "check",
+              "md": "A health check removes a dead region from the answers"
+            },
+            {
+              "id": "clock",
+              "md": "States the clock: detection plus TTL, minutes, not instant"
+            },
+            {
+              "id": "room",
+              "md": "The survivor must carry the load; the proxy picks the server inside a region"
+            }
+          ],
+          "model_md": "DNS picks the region with a routing policy: geolocation, or latency-based if speed matters more than place. The server sees the resolver's address, or a hint if the resolver sends one, not the fan, so placement is approximate. A health check probes each region's edge proxy, and DNS stops giving out a region's address once it is declared down. That takes finding out plus the TTL: with probes every 10 seconds, three misses and a 300-second TTL, up to 330 seconds. A shorter TTL narrows it at the cost of more lookups. The surviving region must carry the whole load: 750 per server against a normal 375. Inside a region the edge proxy picks the app server.",
+          "pushback": {
+            "md": "Why not return both regions' addresses and let the browser pick?",
+            "model_md": "Clients sort, try or race several addresses in their own ways, so you get neither a reliable split nor a reliable way around a dead address. Some DNS providers drop an unhealthy address from such answers: that is a provider feature, and a different one."
+          }
+        },
+        "carry": "My interview answer"
+      }
+    },
+    {
+      "id": "s-berlin-fan-holds-an-address",
+      "title": "What the Berlin fan's laptop does with its address",
+      "md": "The page started loading at 12:00:00. At that moment the fan's resolver and laptop looked up `www.stubwhistle.example`, and each holds `198.51.100.20` with a TTL of 300 seconds. The first page load paid for that lookup, and then it fetched the page.\n\nTwo minutes later the fan clicks Buy.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-buy-needs-lookup",
+        "form": "pick",
+        "prompt_md": "What if the browser had to open a brand-new connection for Buy at 12:02:00? Model: the laptop's copy was filled at 12:00:00 with a TTL of 300 seconds. Does it need a new DNS lookup?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "No: its saved address has 180 seconds left",
+              "why_md": "300 minus the 120 seconds since the lookup.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "Yes: every new connection needs a lookup",
+              "why_md": "A saved answer is reused while its TTL lasts."
+            },
+            {
+              "id": "c",
+              "md": "Yes: Stubwhistle's DNS must renew it first",
+              "why_md": "Nobody pushes a renewal to the laptop."
+            }
+          ]
+        }
+      },
+      "after_md": "Normally Buy does not even open a new connection: the browser keeps the one from the page load open and sends the order on it. If it did open a new one, it would reuse this address until 12:05:00 and ask DNS again after that. DNS has done its part: a name became an address, a region was chosen, and a clock was left that can serve a stale answer for minutes after a failure. **The browser has an address. How does it reach the right program on that machine, and what does it send?** That is the next unit."
     }
   ],
   "recap": {
-    "ask": "Why can two readers get different addresses for `wikipedia.org`?",
+    "ask": "eu-west fails at 12:00:00. Why can a Berlin fan still fail at 12:05, and who can fix part of it faster than DNS?",
     "points": [
-      "The authoritative server picks an address per query: weighted, latency-based (measured speed) or geolocation-based (place).",
-      "Weighted share = weight ÷ sum of weights, counted over queries reaching the server."
+      "DNS sees the resolver and cannot reach into caches.",
+      "A failure leaves the dead answer cached for up to detection plus TTL: here 330 seconds.",
+      "The survivor needs the capacity; the proxy handles one failed server at once."
     ],
-    "pitfall": "The authoritative server normally sees the resolver, not the user: a reader whose resolver is far away can be sent to a far region."
+    "pitfall": "Calling DNS failover instant, or the survivor's load the same as before."
   },
   "deeper": [
     {
-      "title": "Why DNS failover is slow, and the resolver hint",
-      "md": "When a region fails, health checks notice and the server stops handing out its address, but cached copies still point there until their TTL runs out. If withdrawal completes within 30 seconds and caches honour a 60-second TTL, stale answers last at most 90 seconds. Some resolvers send part of the user's address (**EDNS Client Subnet**) so routing sees the user's network; others leave it out for privacy."
+      "title": "A hint is a placement and privacy trade",
+      "md": "A hint gives the server a better idea of where the fan is, and it sends part of the fan's network address beyond the fan's own resolver. Resolvers differ. In our real test on 9 December 2026, Google's `8.8.8.8` passed a hint on and Cloudflare's `1.1.1.1` did not, and how much of the address a resolver sends varies. Placement by DNS stays approximate."
+    },
+    {
+      "title": "Anycast: another way to steer",
+      "md": "Instead of different addresses, several locations announce the same address, and the internet's routing chooses a path for each packet. \"Nearest\" means the path routing selects, which need not be the shortest or the fastest. When a location fails it must stop announcing the address and routing must settle. No DNS TTL has to run out, because the address stays the same, but the time is not fixed, and connections to the failed location break. It is a different tool with different limits."
+    },
+    {
+      "title": "The TTL tail and planned moves",
+      "md": "Some software keeps an address longer than its TTL, so a failover can take longer than the clock in this lesson. For a planned move, where the new endpoint is up and the old one still alive, lower the TTL first and keep the old endpoint answering until its copies have run out."
+    },
+    {
+      "title": "Several addresses in one answer",
+      "md": "A DNS server may answer with several addresses for one name. Clients sort, try or race them in their own ways, so this spreads fans a little. It does not guarantee a split, and it does not guarantee a client avoids a dead address. Some DNS providers can drop an unhealthy address from such answers: that is a provider feature, not plain DNS."
     }
   ],
-  "visual_fit": {
-    "kind": "sequence",
-    "why": "One question gets two different answers depending on who asks, clearest as two exchanges side by side."
-  },
   "glossary": [
     {
-      "term": "dns-based routing",
-      "md": "The authoritative DNS server answering the same name with different IP addresses for different queries, to spread users across servers or send them to a nearby region."
-    },
-    {
-      "term": "weighted round robin",
-      "md": "A DNS routing policy that hands out each address in proportion to its weight: with 3 : 1, about three answers in four name the first server."
-    },
-    {
-      "term": "latency-based routing",
-      "md": "A DNS routing policy that answers with the region that has the lowest measured delay to the user's network."
+      "term": "routing policy",
+      "md": "The rule a DNS server uses to choose between several answers for one name."
     },
     {
       "term": "geolocation routing",
-      "md": "A DNS routing policy that answers by where the query appears to come from, such as Europe or Asia."
+      "md": "A routing policy that picks the answer by where the question comes from."
+    },
+    {
+      "term": "client subnet hint",
+      "md": "An extra field a resolver can add to its question: part of the fan's network address, so the server can estimate where the fan is."
+    },
+    {
+      "term": "weighted routing",
+      "md": "A routing policy that hands out each answer a set share of the time, such as 95 to 5."
+    },
+    {
+      "term": "latency-based routing",
+      "md": "A routing policy that picks the region with the shortest measured or estimated delay to the asker."
+    },
+    {
+      "term": "health check",
+      "md": "A probe sent on a schedule to see whether a server still answers."
+    },
+    {
+      "term": "failover",
+      "md": "Sending everyone to the backup when the main one is down."
+    },
+    {
+      "term": "canary",
+      "md": "A new build tested on a small share of fans before everyone gets it."
+    },
+    {
+      "term": "edge proxy",
+      "md": "A region's front door: it takes the fan's connection and passes requests to the app servers behind it."
     }
   ],
   "misconceptions": [
@@ -160,94 +1086,205 @@
       "tags": [
         "kc-dns-routing"
       ]
+    },
+    {
+      "id": "mc-dns-instant-failover",
+      "statement": "When a region fails, DNS failover moves every user to the other region at once.",
+      "tags": [
+        "kc-dns-failover-window"
+      ]
+    },
+    {
+      "id": "mc-dns-weights-fans",
+      "statement": "A 50:50 weight in DNS sends half of the users to each region.",
+      "tags": [
+        "kc-dns-lumpy-weights"
+      ]
+    },
+    {
+      "id": "mc-failover-free",
+      "statement": "With DNS failover, losing a region costs nothing.",
+      "tags": [
+        "kc-failover-capacity",
+        "kc-dns-failover-window"
+      ]
+    },
+    {
+      "id": "mc-dns-picks-server",
+      "statement": "DNS also picks which app server inside a region handles a request.",
+      "tags": [
+        "kc-dns-routing"
+      ]
     }
   ],
   "anticipated_doubts": [
     {
-      "id": "d-different-answers",
+      "id": "d-dns-why-not-user-ip",
       "beat": "b-lesson",
-      "question": "Why did my friend get a different IP address for the same site?",
+      "question": "Why can't the DNS server just use the user's own address?",
       "match": [
-        "different ip",
-        "different address",
-        "same site different",
-        "why another address"
+        "user ip",
+        "my ip",
+        "user's address",
+        "see the user",
+        "laptop address",
+        "why resolver"
       ],
-      "answer_md": "The site's authoritative DNS server picked a different answer for each of you, usually the data centre nearest to each resolver, or a share set by weights.",
-      "deeper_md": "Big sites run the same service in several places. DNS is the first point where they can steer you: they answer with the address of the place that should serve you.",
+      "answer_md": "The user's laptop never talks to Stubwhistle's DNS server. A resolver asks on its behalf, so the server only sees the resolver's address, unless the resolver adds a hint.",
+      "deeper_md": "A client subnet hint gives the server part of the user's network address. Resolvers choose whether to send one, so placement stays approximate.",
       "bridge": {
-        "kind": "worked-example",
-        "title": "Two readers, two answers",
-        "md": "A query for `wikipedia.org` from a UK network gets `185.15.59.224` (Amsterdam). The same query from an Australian network gets `103.102.166.224` (Singapore).",
+        "kind": "contrast",
+        "title": "Who is on the question",
+        "md": "The laptop asks the resolver; the resolver asks the DNS server. The address on the question is the resolver's.",
         "verify": {
-          "id": "q-br-different-answers",
+          "id": "q-br-dns-source",
           "kind": "mcq",
           "difficulty": 1,
           "kcs": [
             "kc-dns-routing"
           ],
-          "prompt_md": "Two users get different IP addresses for the same name. Which server decided that?",
+          "prompt_md": "A laptop in Toronto uses a resolver in Frankfurt with no hint. Whose place does the DNS server see?",
           "options": [
             {
               "id": "a",
-              "md": "The domain's authoritative DNS server",
+              "md": "The resolver's, Frankfurt",
               "correct": true,
-              "why_md": "Right. It picks the answer for each query using its routing policy."
+              "why_md": "Right: the question comes from the resolver."
             },
             {
               "id": "b",
-              "md": "The root server",
-              "why_md": "The root only refers resolvers to the TLD servers."
-            },
-            {
-              "id": "c",
-              "md": "Each user's browser",
-              "why_md": "The browser uses whatever address DNS returns."
+              "md": "The laptop's, Toronto",
+              "correct": false,
+              "why_md": "The laptop never contacts the DNS server."
             }
           ]
         }
       }
     },
     {
-      "id": "d-dns-vs-lb",
+      "id": "d-dns-why-not-ttl-zero",
       "beat": "b-lesson",
-      "question": "If DNS can spread users, why do I still need a load balancer?",
+      "question": "Why not set the TTL to 0 so a failover is instant?",
       "match": [
-        "need a load balancer",
-        "dns vs load balancer",
-        "instead of load balancer",
-        "why load balancer"
+        "ttl 0",
+        "zero ttl",
+        "very short ttl",
+        "lower the ttl",
+        "instant failover",
+        "short ttl"
       ],
-      "answer_md": "DNS decides once per lookup and answers are cached, so it steers coarsely and reacts slowly. A load balancer spreads each request across healthy servers within seconds.",
-      "deeper_md": "Use DNS to pick the region and a load balancer inside the region to pick the server. When a server dies, the load balancer stops using it at once; DNS would wait for caches to expire.",
+      "answer_md": "A very short TTL means every lookup goes to the DNS server, which raises its load and slows each fan's first byte. And finding out the failure still takes time.",
+      "deeper_md": "Detection (probes and misses) is half of the clock, and some software ignores short TTLs. Teams pick a TTL they can afford in lookups.",
       "bridge": {
-        "kind": "contrast",
-        "title": "Per lookup vs per request",
-        "md": "DNS: one decision per lookup, then cached for the TTL. Load balancer: one decision per request (or connection), changed the moment a server fails a health check.",
+        "kind": "worked-example",
+        "title": "What a short TTL costs",
+        "md": "One busy resolver asks 12 times an hour at a TTL of 300 seconds, 60 times at 60 and 720 times at 5.",
         "verify": {
-          "id": "q-br-dns-vs-lb",
+          "id": "q-br-dns-ttl",
           "kind": "mcq",
-          "difficulty": 2,
+          "difficulty": 1,
           "kcs": [
-            "kc-dns-routing"
+            "kc-dns-failover-window"
           ],
-          "prompt_md": "One of four app servers in a region crashes. What stops sending users to it within seconds?",
+          "prompt_md": "Does a TTL of 5 seconds make a failover instant?",
           "options": [
             {
               "id": "a",
-              "md": "The region's load balancer, after a failed health check",
+              "md": "No: detection still takes time, and the lookups multiply",
               "correct": true,
-              "why_md": "Right. It decides per request, so it can drop the server at once."
+              "why_md": "Right: the window is detection plus TTL."
             },
             {
               "id": "b",
-              "md": "DNS-based routing",
-              "why_md": "Cached DNS answers keep pointing where they pointed until their TTL runs out."
+              "md": "Yes: no cache keeps an answer",
+              "correct": false,
+              "why_md": "Even then the failure must be detected first."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-dns-weights-not-fans",
+      "beat": "b-lesson",
+      "question": "If the weights are 50:50, why would one region get more than half?",
+      "match": [
+        "50:50",
+        "weights",
+        "fair share",
+        "uneven",
+        "one region busier",
+        "lumpy"
+      ],
+      "answer_md": "The weights split lookups, and one big resolver is one lookup for many fans. Its single draw can send all of them the same way for a whole TTL.",
+      "deeper_md": "Over many windows the average is even. Each window is lumpy, and servers fail in windows, not averages.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Lookups against fans",
+        "md": "A weight says how often the server hands out an address. It does not say how many fans stand behind each answer.",
+        "verify": {
+          "id": "q-br-dns-lumpy",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-dns-lumpy-weights"
+          ],
+          "prompt_md": "A resolver serving 20% of the fans draws region A. Does region A get exactly half the traffic?",
+          "options": [
+            {
+              "id": "a",
+              "md": "No: in that window it gets more than half",
+              "correct": true,
+              "why_md": "Right: R's crowd all goes to A."
             },
             {
-              "id": "c",
-              "md": "The root server",
-              "why_md": "The root server knows nothing about a site's servers."
+              "id": "b",
+              "md": "Yes: weights are 50:50",
+              "correct": false,
+              "why_md": "Weights split lookups, not fans."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-dns-survivor-room",
+      "beat": "b-lesson",
+      "question": "Will the other region cope when the first one fails?",
+      "match": [
+        "cope",
+        "enough capacity",
+        "survivor",
+        "other region",
+        "double load",
+        "turned away"
+      ],
+      "answer_md": "Only if it was built for it. Each server in the survivor carries twice its normal load, and servers over their limit turn requests away.",
+      "deeper_md": "A design either lets each region hold the whole load, accepts turning some fans away, or drops less important work first.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Double load",
+        "md": "At 3,000 requests per second, four servers carry 375 each. After a failure the other four carry 750 each.",
+        "verify": {
+          "id": "q-br-dns-room",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-failover-capacity"
+          ],
+          "prompt_md": "Four servers each carry 375 requests per second. A region fails and its traffic arrives. What does each carry?",
+          "options": [
+            {
+              "id": "a",
+              "md": "750 requests per second",
+              "correct": true,
+              "why_md": "Right: the total is divided by the servers left."
+            },
+            {
+              "id": "b",
+              "md": "375 requests per second",
+              "correct": false,
+              "why_md": "That was before the other region's traffic arrived."
             }
           ]
         }
@@ -261,43 +1298,14 @@
       "title": "When the resolver is far from the user: client subnet hints and their privacy cost",
       "level": 3,
       "status": "stub"
-    }
-  ],
-  "schema": "adhy.topic/2",
-  "id": "sd-dns-routing",
-  "version": 3,
-  "title": "DNS routing: different users, different answers",
-  "size": "micro",
-  "est_min": 6,
-  "kcs": [
+    },
     {
-      "id": "kc-dns-routing",
-      "version": 1,
-      "statement": "An authoritative DNS server can return different IP addresses per query (weighted round robin, latency-based or geolocation-based) to spread users across servers or send them to the nearest region."
+      "id": "dt-dns-anycast",
+      "kind": "adjacent",
+      "title": "Anycast: steering by routing instead of by DNS answers",
+      "level": 3,
+      "status": "stub"
     }
-  ],
-  "mode_hint": "quiz",
-  "requires": [
-    "sd-dns"
-  ],
-  "suggests": [],
-  "confusable_with": [],
-  "introduces": [
-    "dns-based routing"
-  ],
-  "uses": [
-    "dns",
-    "authoritative dns server",
-    "dns resolver",
-    "dns caching"
-  ],
-  "problem_ideas": [
-    "Design DNS for an app with servers in us-east and eu-west so European users go to eu-west.",
-    "With weighted round robin at 3:1 over two regions, what fraction of 10,000 lookups go to each?",
-    "A region goes down but clients keep resolving to it for minutes: explain why, and why a low TTL helps.",
-    "Pick a routing policy for sending 5% of answers to a new region, regardless of where users are.",
-    "A user in Madrid uses a resolver in Virginia: where does geolocation routing send the user, and why?",
-    "Health checks notice a failure after 45 s and the TTL is 120 s: what is the worst-case time some users still reach the dead region?"
   ],
   "sources": [
     {
@@ -309,175 +1317,1234 @@
       "entry": "domain-name-system/geolocation-based"
     }
   ],
-  "mode": "quiz",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-time-left",
+      "form": "pick",
+      "prompt_md": "From the last lessons: a resolver fetched an answer with a TTL of 300 seconds at 10:00:00. At 10:02:00, how many seconds of that answer are left?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "120 seconds",
+            "why_md": "That is the time already used, not the time left."
+          },
+          {
+            "id": "b",
+            "md": "180 seconds",
+            "why_md": "300 minus the 120 seconds that have passed since the fetch.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "300 seconds",
+            "why_md": "The TTL counts from the fetch, not from now."
+          }
+        ]
+      },
+      "explain_md": "A copy lasts its TTL from the moment it was fetched. After 120 seconds, 180 remain. Later screens use this to find how long a stale answer can live."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-who-decides",
+      "form": "pick",
+      "prompt_md": "In the scenario, a resolver sends a fresh question to Stubwhistle's authoritative DNS server. Which server decides which address comes back?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "The resolver",
+            "why_md": "The resolver passes along what it was told."
+          },
+          {
+            "id": "b",
+            "md": "Stubwhistle's authoritative DNS server",
+            "why_md": "It holds the rows and makes the choice.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "A root server",
+            "why_md": "The root only says whom to ask next."
+          }
+        ]
+      },
+      "explain_md": "The authoritative server holds the rows and picks the answer. Everything between it and the fan only passes the answer on or keeps a copy."
+    }
+  ],
   "exit_ticket": [
     "sd-dns-routing/exit-1",
-    "sd-dns-routing/exit-2"
+    "sd-dns-routing/exit-2",
+    "sd-dns-routing/exit-3",
+    "sd-dns-routing/exit-4",
+    "sd-dns-routing/exit-5",
+    "sd-dns-routing/exit-6"
   ],
   "status": "drafted",
   "provenance": {
     "origin": "static",
     "job": "manual",
-    "note": "manual rewrite applied with tools/lesson-apply.mjs from sd-dns-routing.json on 2026-12-07"
+    "note": "redesigned as a screen lesson from design.v2.md by author-C on 2026-12-09"
   },
   "parts": [
     {
       "id": "p1",
-      "title": "DNS routing: different users, different answers",
+      "title": "DNS routing: one name, many answers, and what a failure costs",
       "beats": [
         {
           "id": "b-lesson",
-          "title": "DNS routing: different users, different answers",
+          "title": "DNS routing: one name, many answers, and what a failure costs",
           "kcs": [
-            "kc-dns-routing"
+            "kc-dns-routing",
+            "kc-dns-failover-window",
+            "kc-failover-capacity",
+            "kc-dns-lumpy-weights"
           ],
-          "est_minutes": 4,
+          "est_minutes": 35,
           "blocks": [
             {
-              "id": "blk-sd-dns-routing-hook-01",
-              "block": {
-                "type": "prose",
-                "md": "Wikipedia runs data centres in Amsterdam and Singapore, among others. A resolver in the UK and a resolver in Australia each ask Wikipedia's DNS servers for `wikipedia.org` at the same moment. Can the same name come back with different IP addresses for these two queries?"
-              }
-            },
-            {
-              "id": "blk-sd-dns-routing-hook-02",
+              "id": "blk-sd-dns-routing-recall-01",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-same-ip",
+                "id": "tn-recall-time-left",
                 "form": "pick",
-                "prompt_md": "Can the two queries get different addresses?",
+                "prompt_md": "From the last lessons: a resolver fetched an answer with a TTL of 300 seconds at 10:00:00. At 10:02:00, how many seconds of that answer are left?",
                 "spec": {
                   "options": [
                     {
                       "id": "a",
-                      "md": "Yes: the DNS server can choose an answer per query",
-                      "correct": true,
-                      "why_md": "An authoritative server is a program. It can look at who is asking and pick a different address for each query."
+                      "md": "120 seconds",
+                      "why_md": "That is the time already used, not the time left."
                     },
                     {
                       "id": "b",
-                      "md": "No: a name's records must be identical for everyone",
-                      "why_md": "That would mean DNS is a fixed lookup table. Many authoritative servers compute their answer for each query, for example from where it comes from."
+                      "md": "180 seconds",
+                      "why_md": "300 minus the 120 seconds that have passed since the fetch.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "300 seconds",
+                      "why_md": "The TTL counts from the fetch, not from now."
                     }
                   ]
                 },
-                "explain_md": "Wikipedia's DNS servers can answer the same name differently depending on where the query comes from, so each reader is steered towards a data centre that suits them."
+                "explain_md": "A copy lasts its TTL from the moment it was fetched. After 120 seconds, 180 remain. Later screens use this to find how long a stale answer can live."
               }
             },
             {
-              "id": "blk-sd-dns-routing-hook-03",
+              "id": "blk-sd-dns-routing-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-who-decides",
+                "form": "pick",
+                "prompt_md": "In the scenario, a resolver sends a fresh question to Stubwhistle's authoritative DNS server. Which server decides which address comes back?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The resolver",
+                      "why_md": "The resolver passes along what it was told."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Stubwhistle's authoritative DNS server",
+                      "why_md": "It holds the rows and makes the choice.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "A root server",
+                      "why_md": "The root only says whom to ask next."
+                    }
+                  ]
+                },
+                "explain_md": "The authoritative server holds the rows and picks the answer. Everything between it and the fan only passes the answer on or keeps a copy."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-berlin-fan-reaches-eu-west-01",
               "block": {
                 "type": "prose",
-                "md": "**DNS-based routing** means a domain's authoritative DNS server gives different users different IP addresses for the same name. Sites use it to spread traffic across servers or send each user to a nearby region."
+                "title": "How does the Berlin fan end up at eu-west?",
+                "md": "One fan in Berlin opens `https://www.stubwhistle.example/events/42` on a laptop at `192.168.1.23`. Stubwhistle runs in two regions, us-east and eu-west. Each region has an **edge proxy**: the front door that takes a fan's connection and passes requests to the four app servers behind it. The Berlin fan ends up at eu-west's proxy.\n\nNothing in the web address names a region. An interviewer asks: how did he end up there? Write the answer you would give now. There are no marks. You will answer a wider question at the end and compare."
               }
             },
             {
-              "id": "blk-sd-dns-routing-one-name-two-answers-two-data-centres-01",
+              "id": "blk-sd-dns-routing-berlin-fan-reaches-eu-west-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-first-answer",
+                "form": "open",
+                "prompt_md": "How does the Berlin fan end up at eu-west? Say who makes the choice, when it happens, and what it is based on.",
+                "spec": {
+                  "lines": 5,
+                  "rubric": [
+                    {
+                      "id": "who",
+                      "md": "Says DNS makes the choice, before any connection, when the name becomes an address"
+                    },
+                    {
+                      "id": "differs",
+                      "md": "Says Stubwhistle's DNS gives different askers different addresses, one per region"
+                    },
+                    {
+                      "id": "basis",
+                      "md": "Says what the server bases the choice on (the asker's place or address, in some form)"
+                    },
+                    {
+                      "id": "ttl",
+                      "md": "Mentions the answer is kept for a while: its TTL"
+                    }
+                  ],
+                  "model_md": "The browser first turns the name into an address. Stubwhistle's DNS server holds an address for each region and picks one for each question it answers: for a Berlin asker it gives eu-west's proxy, `198.51.100.20`. It decides from where the question seems to come. The answer is kept for 300 seconds, so the next requests reuse it. The choice is made at lookup time, before any connection exists, so the app servers take no part in it."
+                },
+                "carry": "My first answer"
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-who-does-dns-think-is-asking-01",
               "block": {
                 "type": "prose",
-                "title": "One name, two answers, two data centres",
-                "md": "Wikipedia uses this. A query from a resolver in the UK may get `185.15.59.224`, in Amsterdam; one from a resolver in Australia may get `103.102.166.224`, in Singapore.\n\nThe authoritative server never talks to the reader. It normally sees the resolver's address, and some resolvers add a hint about the reader's network."
+                "title": "Who does Stubwhistle's DNS think is asking?",
+                "md": "Follow the question for `www.stubwhistle.example`. The fan's laptop (`192.168.1.23`, behind a home router whose public address is `192.0.2.77`) asks a **resolver**: a server run by the fan's internet provider. This resolver is in Germany. It then asks Stubwhistle's DNS server.\n\nThat server holds an address for each region and must pick one. The rule it follows to pick among several answers for one name is a **routing policy**. Stubwhistle's is **geolocation routing**: the answer depends on where the question comes from."
               }
             },
             {
-              "id": "blk-sd-dns-routing-one-name-two-answers-two-data-centres-02",
+              "id": "blk-sd-dns-routing-who-does-dns-think-is-asking-11",
               "block": {
                 "type": "diagram",
-                "id": "dg-dns-routing",
+                "id": "dg-who-is-asking",
                 "kind": "sequence",
-                "title": "Same name, different answers by region",
-                "alt": "A resolver in the UK and a resolver in Australia both ask wikipedia.org's authoritative server for wikipedia.org. Using its routing policy, the server answers the UK resolver with 185.15.59.224 in Amsterdam and the Australian resolver with 103.102.166.224 in Singapore.",
+                "title": "One lookup for www.stubwhistle.example",
+                "caption_md": "The scenario's picture. Press Next to play it.",
+                "alt": "The fan's laptop asks its resolver in Germany for the address of www. The resolver asks Stubwhistle's DNS server. The DNS server answers the resolver with A 198.51.100.20, TTL 300, eu-west's proxy. The resolver passes 198.51.100.20 to the laptop.",
+                "start": 1,
+                "pauses": [
+                  {
+                    "before": 3,
+                    "guess": true,
+                    "turn": {
+                      "type": "turn",
+                      "id": "tn-source-address",
+                      "form": "pick",
+                      "prompt_md": "The question reaches Stubwhistle's DNS with a source address on it. Model: the resolver is a server run by the internet provider and sends this question itself. Guess: which address does the DNS server see as the source?",
+                      "spec": {
+                        "options": [
+                          {
+                            "id": "a",
+                            "md": "The laptop's, `192.168.1.23`",
+                            "why_md": "A private address: it only means something on the fan's own network.",
+                            "misconception": "mc-geo-user-ip"
+                          },
+                          {
+                            "id": "b",
+                            "md": "The resolver's own address",
+                            "why_md": "The resolver sent this question, so its address is on it.",
+                            "correct": true
+                          },
+                          {
+                            "id": "c",
+                            "md": "The home router's public address, `192.0.2.77`",
+                            "why_md": "That is where the fan's web requests leave from. The resolver, not the laptop, sent this question.",
+                            "misconception": "mc-geo-user-ip"
+                          }
+                        ]
+                      },
+                      "explain_md": "The server sees the resolver's address. It places the resolver, not the fan: geolocation routing works well when the two are near each other. The next screen is about when they are not."
+                    }
+                  }
+                ],
                 "spec": {
                   "participants": [
                     {
-                      "id": "uk",
-                      "label": "Resolver in the UK",
+                      "id": "lap",
+                      "label": "Fan's laptop",
+                      "type": "user"
+                    },
+                    {
+                      "id": "res",
+                      "label": "Resolver (Germany)",
                       "type": "dns"
                     },
                     {
-                      "id": "auth",
-                      "label": "wikipedia.org's server",
-                      "sub": "authoritative",
-                      "type": "dns"
-                    },
-                    {
-                      "id": "au",
-                      "label": "Resolver in Australia",
+                      "id": "dns",
+                      "label": "Stubwhistle DNS",
                       "type": "dns"
                     }
                   ],
                   "messages": [
                     {
-                      "from": "uk",
-                      "to": "auth",
-                      "label": "wikipedia.org?"
+                      "from": "lap",
+                      "to": "res",
+                      "label": "address of www?",
+                      "detail": "The laptop asks the resolver it was set up with."
                     },
                     {
-                      "from": "auth",
-                      "kind": "note",
-                      "label": "the routing policy picks a region"
+                      "from": "res",
+                      "to": "dns",
+                      "label": "address of www?",
+                      "detail": "The resolver asks for the laptop."
                     },
                     {
-                      "from": "auth",
-                      "to": "uk",
+                      "from": "dns",
+                      "to": "res",
                       "kind": "reply",
-                      "label": "185.15.59.224 (Amsterdam)"
+                      "label": "A 198.51.100.20, TTL 300",
+                      "detail": "eu-west's proxy."
                     },
                     {
-                      "from": "au",
-                      "to": "auth",
-                      "label": "wikipedia.org?"
-                    },
-                    {
-                      "from": "auth",
-                      "to": "au",
+                      "from": "res",
+                      "to": "lap",
                       "kind": "reply",
-                      "label": "103.102.166.224 (Singapore)"
+                      "label": "198.51.100.20"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-a-hint-shows-where-the-fan-is-01",
+              "block": {
+                "type": "prose",
+                "title": "A hint lets the server see where the fan is",
+                "md": "A resolver is not always near its fans. Some fans use a public resolver whose servers are far away, so the server places the resolver and the fan gets the wrong region.\n\nA resolver may add a **client subnet hint** to its question: part of the fan's network address, such as `192.0.2.0/24` for the fan behind the router `192.0.2.77`. Each resolver chooses how much to send, or none. In the real table below we asked Wikimedia's DNS server for one name four times; only the hint changed. It is Wikipedia's setup, not Stubwhistle's.\n\nModel for the questions: the server uses the hint if the question has one, otherwise the address the question came from. In the scenario, Europe maps to eu-west and the US to us-east."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-a-hint-shows-where-the-fan-is-11",
+              "block": {
+                "type": "compare",
+                "title": "Real answers, captured on 9 December 2026 (each lasts 180 seconds)",
+                "columns": [
+                  "Hint added",
+                  "Address registered in",
+                  "Answer"
+                ],
+                "rows": [
+                  [
+                    "`81.2.69.0/24`",
+                    "Great Britain",
+                    "`185.15.59.224`"
+                  ],
+                  [
+                    "`200.160.0.0/20`",
+                    "Brazil's internet registry",
+                    "`195.200.68.224`"
+                  ],
+                  [
+                    "`8.8.8.0/24`",
+                    "Google's public resolver (US)",
+                    "`208.80.153.224`"
+                  ],
+                  [
+                    "None (a control: asked from this Mac)",
+                    "Not applicable",
+                    "`103.102.166.224`"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-a-hint-shows-where-the-fan-is-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-virginia-resolver",
+                "form": "pick",
+                "prompt_md": "An alternative path, not the Berlin fan's own: suppose he used a public resolver whose servers sit in Virginia and which sends no hint. Which region does he get?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "us-east, because the question comes from Virginia",
+                      "why_md": "The question comes from Virginia and carries no hint, so the server places Virginia.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "eu-west, because he is in Berlin",
+                      "why_md": "The server would have to see Berlin. It sees only the resolver.",
+                      "misconception": "mc-geo-user-ip"
+                    },
+                    {
+                      "id": "c",
+                      "md": "Neither: the server answers with both addresses",
+                      "why_md": "A geolocation rule picks one answer."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-a-hint-shows-where-the-fan-is-04",
+              "block": {
+                "type": "prose",
+                "md": "Without a hint the server places the resolver, so a Berlin fan on a far-away public resolver gets the wrong region. That is the blind spot of geolocation routing."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-a-hint-shows-where-the-fan-is-06",
+              "block": {
+                "type": "turn",
+                "id": "tn-hint-added",
+                "form": "pick",
+                "prompt_md": "The same resolver now adds a hint, `192.0.2.0/24`, which places Berlin. Which region does the fan get now?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "eu-west, because the hint places Berlin",
+                      "why_md": "The hint says where the fan's network is, and the server prefers it.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "us-east, because the resolver is in Virginia",
+                      "why_md": "That was the answer without the hint."
+                    },
+                    {
+                      "id": "c",
+                      "md": "The resolver's cached answer, so no change",
+                      "why_md": "A new question with a hint is a different question."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-a-hint-shows-where-the-fan-is-07",
+              "block": {
+                "type": "prose",
+                "md": "With the hint the server sees a Berlin network and answers eu-west. Sending a hint is the resolver's choice. In our test (one day, two public resolvers) Google's `8.8.8.8` passed one on and Cloudflare's `1.1.1.1` did not. The server can only estimate location from it, and a hint also tells the server something about the fan's network. A designer who needs place asks which resolvers will carry it."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-pick-the-policy-01",
+              "block": {
+                "type": "prose",
+                "title": "Pick the policy that fits the requirement",
+                "md": "A DNS server can follow different routing policies. The table has the four you will be asked about. Two requirements follow, each with one deciding factor: the single fact that makes the choice. A **canary** is a new build tested on a small share of fans first."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-pick-the-policy-11",
+              "block": {
+                "type": "compare",
+                "title": "Four routing policies",
+                "columns": [
+                  "Policy",
+                  "Picks by",
+                  "Fits when",
+                  "Watch for"
+                ],
+                "rows": [
+                  [
+                    "Weighted",
+                    "A set share of lookups, such as 95 to 5",
+                    "Trying a new build on a small share",
+                    "Shares are of lookups, not of fans"
+                  ],
+                  [
+                    "Latency-based",
+                    "The lowest measured or estimated delay to the asker",
+                    "Speed matters and any region will do",
+                    "The asker may be a resolver, not the fan"
+                  ],
+                  [
+                    "Geolocation",
+                    "Where the asker is, from the resolver or a hint",
+                    "A rule is about place",
+                    "Approximate; sees the resolver unless a hint arrives"
+                  ],
+                  [
+                    "Main with backup",
+                    "The main answer, until a check says it is down",
+                    "One region serves and one waits",
+                    "The switch comes only after the check, with a delay"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-pick-the-policy-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-canary-policy",
+                "form": "pick",
+                "prompt_md": "Requirement: before the on-sale, about 5 in 100 lookups should reach a new eu-west build, which runs behind its own address, and the rest the old build. Which setup fits?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Give the new build a small fixed share of the answers, and the old build the rest",
+                      "why_md": "A set share is what the requirement states.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Answer every lookup with the region nearest the asker",
+                      "why_md": "Nearest does not give a 5 in 100 share: every Berlin lookup would go the same way."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Keep the old build as the answer and switch only when a check fails",
+                      "why_md": "That is a main-and-backup rule: the new build would get nothing until the old one failed."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Answer by place, sending Europe to the new build",
+                      "why_md": "That sends every European lookup there, far more than 5 in 100."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-pick-the-policy-04",
+              "block": {
+                "type": "prose",
+                "md": "Deciding factor: a **share** is the requirement, so weighted routing."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-pick-the-policy-06",
+              "block": {
+                "type": "turn",
+                "id": "tn-place-policy",
+                "form": "pick",
+                "prompt_md": "Requirement: lookups from Europe should get eu-west's proxy and lookups from the US us-east's. Assume the server classifies each source correctly. Which setup fits?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Choose by where the asker is: Europe to eu-west, the US to us-east",
+                      "why_md": "The requirement is about place, so the policy must look at place.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Choose the region with the shortest delay",
+                      "why_md": "A far region can be faster for a particular asker. Delay does not follow the map."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Give each region half the answers",
+                      "why_md": "Half of the lookups from Europe would go to us-east."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Use eu-west as the main answer and us-east as the backup",
+                      "why_md": "Then US lookups would go to eu-west."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-pick-the-policy-07",
+              "block": {
+                "type": "prose",
+                "md": "Deciding factor: a rule about **place**, so geolocation, with the blind spot from screen 3. Steering is not enforcement. If a legal rule says a region's data may only be served from that region, DNS cannot guarantee it: a fan on a far-away resolver lands elsewhere. The servers must check as well, and refuse when the allowed region is down."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-weights-move-lookups-not-fans-01",
+              "block": {
+                "type": "prose",
+                "title": "Weights move lookups, not fans: the lumpy split",
+                "md": "Suppose Stubwhistle used a 50:50 weighted rule between us-east and eu-west, at the on-sale's 3,000 requests per second. Model: **a resolver asks once for each TTL and the server draws once for each question, 50:50; every fan sends the same number of requests.**\n\nOne big resolver, R, serves 20% of the fans: 600 of the 3,000 requests per second. The other 80% stand behind many small resolvers, whose draws average out: 1,200 each way. R's one draw sends all of its requests the same way until its copy runs out. Suppose it draws eu-west."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-weights-move-lookups-not-fans-11",
+              "block": {
+                "type": "compare",
+                "title": "One draw by resolver R (the scenario's numbers)",
+                "columns": [
+                  "Fans",
+                  "Requests per second",
+                  "Draw",
+                  "Lands on"
+                ],
+                "rows": [
+                  [
+                    "Behind R",
+                    "600",
+                    "One draw for all",
+                    "eu-west"
+                  ],
+                  [
+                    "Behind many small resolvers",
+                    "2,400",
+                    "Evens out",
+                    "1,200 each region"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-weights-move-lookups-not-fans-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-lumpy-now",
+                "form": "number",
+                "prompt_md": "Right now, how many requests per second reach eu-west?",
+                "spec": {
+                  "typed": true,
+                  "answer": 1800,
+                  "unit": "requests/s",
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 1500,
+                      "why_md": "That is an even share. This window is not average: R's whole crowd landed in one place."
+                    },
+                    {
+                      "value": 600,
+                      "why_md": "R's crowd only: you left out the other fans' 1,200."
+                    },
+                    {
+                      "value": 1200,
+                      "why_md": "The other fans only: you left out R's 600."
                     }
                   ]
                 },
-                "caption_md": "Illustrative answers: the address a real query gets depends on Wikipedia's policy at the time."
+                "explain_md": "R's 600 plus the small resolvers' 1,200."
               }
             },
             {
-              "id": "blk-sd-dns-routing-routing-policy-picks-each-answer-01",
+              "id": "blk-sd-dns-routing-weights-move-lookups-not-fans-04",
               "block": {
                 "type": "prose",
-                "title": "A routing policy picks each answer",
-                "md": "The server's **routing policy** decides each answer:\n\n- **Weighted:** each address in proportion to its weight. With 3 : 1, about three answers in four name the first server.\n- **Latency-based:** the region expected to give the lowest delay, from measurements of networks like the user's.\n- **Geolocation-based:** by where the query appears to come from, such as Europe → Amsterdam.\n\nLatency-based picks by measured speed; geolocation by place."
+                "md": "eu-west gets 1,800 requests per second: R's 600 plus 1,200 from the small resolvers. That is 120% of an even share: 450 requests per second for each server against 375, for up to one TTL."
               }
             },
             {
-              "id": "blk-sd-dns-routing-weights-set-each-server-s-share-03",
+              "id": "blk-sd-dns-routing-weights-move-lookups-not-fans-06",
               "block": {
                 "type": "turn",
-                "id": "tn-weighted-share",
+                "id": "tn-lumpy-average",
                 "form": "number",
-                "prompt_md": "Weights are server A 4 : server B 1. About how many of 1,000 queries reaching the authoritative server get server B's address?",
+                "prompt_md": "R draws again every 300 seconds, and over many windows its draw goes each way equally. On average, how many requests per second does eu-west receive?",
                 "spec": {
-                  "min": 0,
-                  "max": 1000,
-                  "step": 10,
-                  "start": 500,
-                  "answer": 200,
-                  "tolerance": 10,
-                  "unit": "lookups"
+                  "typed": true,
+                  "answer": 1500,
+                  "unit": "requests/s",
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 1800,
+                      "why_md": "That is the lumpy window, not the average."
+                    },
+                    {
+                      "value": 1200,
+                      "why_md": "That is the quiet window."
+                    },
+                    {
+                      "value": 600,
+                      "why_md": "R's crowd only."
+                    }
+                  ]
                 },
-                "explain_md": "B's share is 1 ÷ (4 + 1) = 1/5, and 1,000 ÷ 5 = 200. Dividing by A's weight alone gives 250. Caches mean users' traffic may not split exactly the same way.",
-                "step_title": "Work out server B's share"
+                "explain_md": "Half the windows give 1,800 and half 1,200: the average is 1,500."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-weights-move-lookups-not-fans-07",
+              "block": {
+                "type": "prose",
+                "md": "On average the split is even: 1,500. But no single window is average: each one loads a region with 1,800 or 1,200. So weights are shares of lookups, not of fans. A canary at a 10% weight means 300 requests per second on average. If R draws it, R alone sends 600, and with 10% of the others' traffic the canary gets 840."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-berlin-fan-reaches-eu-west-08",
+              "block": {
+                "type": "remember",
+                "ask": "A Berlin fan reaches eu-west. What did Stubwhistle's DNS see, and what does that mean for geolocation?",
+                "points": [
+                  "The DNS server sees the resolver's address, or a hint the resolver adds, not the fan.",
+                  "A routing policy picks one answer per question: geolocation by place, weighted by share.",
+                  "One resolver is one question for a crowd, so a single draw can move many fans."
+                ],
+                "pitfall": "Treating a lookup as a fan. Many fans stand behind one resolver."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-failover-finds-out-then-waits-01",
+              "block": {
+                "type": "prose",
+                "title": "A failover first finds out, then waits for caches",
+                "md": "eu-west's proxy stops answering. Stubwhistle's DNS should stop sending Berlin fans there. A **health check** is a probe sent on a schedule to see whether a server still answers. Here a checker probes each region's edge proxy every 10 seconds, and 3 misses in a row make it declare the region down. **Failover** is sending everyone to the backup when the main one is down.\n\nModel for the number below: **DNS keeps answering with eu-west's address until the third miss, at most 30 seconds after the failure, and then stops. Every cache obeys its TTL of 300 seconds. A busy resolver can fetch a fresh copy at the last moment before DNS stops.**"
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-failover-finds-out-then-waits-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-failover-clock",
+                "kind": "sequence",
+                "title": "A region fails: finding out, then waiting",
+                "caption_md": "The scenario's settings: probes every 10 seconds, 3 misses, TTL 300. Press Next to play it.",
+                "alt": "eu-west's proxy stops answering. The checker's probes get no reply. The Berlin resolver, whose copy just ran out, is still given eu-west's address. The checker then tells DNS eu-west is down. When the resolver's copy runs out it asks again and is given us-east's address.",
+                "start": 1,
+                "pauses": [
+                  {
+                    "before": 3,
+                    "note_md": "Watch the Berlin resolver. Its copy of the old answer has just run out."
+                  },
+                  {
+                    "before": 7,
+                    "turn": {
+                      "type": "turn",
+                      "id": "tn-resolver-waits",
+                      "form": "pick",
+                      "prompt_md": "The Berlin resolver holds the copy from step 4. What does it do until that copy runs out?",
+                      "spec": {
+                        "options": [
+                          {
+                            "id": "a",
+                            "md": "It keeps handing out eu-west's address until the copy runs out",
+                            "why_md": "Nobody can push a change into its cache.",
+                            "correct": true
+                          },
+                          {
+                            "id": "b",
+                            "md": "It asks DNS every few seconds to check",
+                            "why_md": "A resolver asks once for each TTL; it does not poll.",
+                            "misconception": "mc-dns-instant-failover"
+                          },
+                          {
+                            "id": "c",
+                            "md": "The checker tells it eu-west is down",
+                            "why_md": "The checker talks to Stubwhistle's DNS, not to every resolver on the internet.",
+                            "misconception": "mc-dns-instant-failover"
+                          }
+                        ]
+                      },
+                      "explain_md": "That is the cost of caching. The cache that saved Stubwhistle's DNS from a flood of questions now keeps a dead address alive."
+                    }
+                  }
+                ],
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "chk",
+                      "label": "Checker",
+                      "type": "service"
+                    },
+                    {
+                      "id": "px",
+                      "label": "eu-west proxy",
+                      "type": "server"
+                    },
+                    {
+                      "id": "dns",
+                      "label": "Stubwhistle DNS",
+                      "type": "dns"
+                    },
+                    {
+                      "id": "res",
+                      "label": "Berlin resolver",
+                      "type": "dns"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "px",
+                      "kind": "note",
+                      "label": "stops answering (second 0)"
+                    },
+                    {
+                      "from": "chk",
+                      "to": "px",
+                      "label": "probes: no reply",
+                      "detail": "Every 10 seconds; three misses in a row."
+                    },
+                    {
+                      "from": "res",
+                      "to": "dns",
+                      "label": "address of www?",
+                      "detail": "Second 29: just before the third miss."
+                    },
+                    {
+                      "from": "dns",
+                      "to": "res",
+                      "kind": "reply",
+                      "label": "A 198.51.100.20, TTL 300",
+                      "detail": "DNS has not been told yet, so it still answers eu-west."
+                    },
+                    {
+                      "from": "chk",
+                      "to": "dns",
+                      "label": "eu-west is down",
+                      "detail": "The third miss, at second 30."
+                    },
+                    {
+                      "from": "dns",
+                      "kind": "note",
+                      "label": "stops giving eu-west's address"
+                    },
+                    {
+                      "from": "res",
+                      "to": "dns",
+                      "label": "address of www?",
+                      "detail": "Only when the copy from step 4 runs out."
+                    },
+                    {
+                      "from": "dns",
+                      "to": "res",
+                      "kind": "reply",
+                      "label": "A 203.0.113.10",
+                      "detail": "us-east's proxy, the only one left."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-failover-finds-out-then-waits-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-last-resolver",
+                "form": "number",
+                "prompt_md": "Worst case, how many seconds after eu-west fails does the last resolver stop giving out its address? Use the model above.",
+                "spec": {
+                  "typed": true,
+                  "answer": 330,
+                  "unit": "s",
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 300,
+                      "why_md": "A copy fetched before the failure ends within 300 s. But a resolver can still fetch a fresh copy until DNS stops, up to 30 s after the failure."
+                    },
+                    {
+                      "value": 30,
+                      "why_md": "That is only the finding out; the copy still has a TTL to run."
+                    },
+                    {
+                      "value": 10,
+                      "why_md": "One probe interval: three misses are needed."
+                    }
+                  ]
+                },
+                "explain_md": "Finding out, at most 30 seconds, plus the TTL, 300 seconds."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-failover-finds-out-then-waits-04",
+              "block": {
+                "type": "prose",
+                "md": "The clock has two parts: **finding out** (3 misses, 10 seconds apart: at most 30 seconds) plus the **TTL** (300 seconds) = 330 seconds, 5.5 minutes, in the worst case. Two origins: a copy fetched before the failure runs out within 300 seconds of it; a copy fetched just before DNS stopped runs out up to 300 seconds after that. Half of the busy resolvers have moved on by 180 seconds (copies filled at evenly spread moments). So DNS failover is minutes, not instant, and some software keeps an answer even longer than its TTL."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-ttl-and-detection-shrink-the-window-01",
+              "block": {
+                "type": "prose",
+                "title": "Shrinking the window costs lookups or false alarms",
+                "md": "The line shows what share of busy caches still hold eu-west's dead address, second by second after the failure. Model: **those caches filled their copies at evenly spread moments in the last TTL before DNS stopped giving the address, and nothing keeps it longer.** The line stays flat until DNS stops answering with it, then falls straight to zero.\n\nTwo sliders: `ttl` is how long a cache keeps an answer, and `detect` is the seconds until DNS stops giving the dead address. Predict each task first, then look."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-ttl-and-detection-shrink-the-window-11",
+              "block": {
+                "type": "visual",
+                "id": "v-failover-window",
+                "widget": "plot",
+                "title": "How long the dead address lives",
+                "goal_md": "Move the two sliders and watch where the line reaches zero.",
+                "alt": "A line of the share of busy caches still holding the dead address, from 100 percent, flat until DNS stops answering with it and then falling to zero. Sliders set the TTL and the seconds until DNS stops.",
+                "params": {
+                  "x": {
+                    "label": "Seconds after the failure",
+                    "min": 0,
+                    "max": 700
+                  },
+                  "y": {
+                    "min": 0,
+                    "max": 100
+                  },
+                  "sliders": [
+                    {
+                      "name": "ttl",
+                      "label": "TTL (seconds)",
+                      "min": 60,
+                      "max": 600,
+                      "step": 60,
+                      "value": 300
+                    },
+                    {
+                      "name": "detect",
+                      "label": "Seconds until DNS stops giving the dead address",
+                      "min": 10,
+                      "max": 60,
+                      "step": 10,
+                      "value": 30
+                    }
+                  ],
+                  "curves": [
+                    {
+                      "label": "Caches still holding the dead address (%)",
+                      "expr": "min(100, max(0, 100*(detect+ttl-x)/ttl))"
+                    }
+                  ]
+                },
+                "tasks": [
+                  {
+                    "id": "t1",
+                    "prompt": "Say where the line will reach zero if `detect` is 10. Then set `detect` to 10 and check.",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "detect",
+                          "op": "==",
+                          "value": 10
+                        }
+                      ]
+                    },
+                    "aha_md": "The line ends 20 seconds earlier: the wait for the TTL did not change."
+                  },
+                  {
+                    "id": "t2",
+                    "prompt": "Now say where it will end if `ttl` is 60 as well. Set it and check.",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "detect",
+                          "op": "==",
+                          "value": 10
+                        },
+                        {
+                          "var": "ttl",
+                          "op": "==",
+                          "value": 60
+                        }
+                      ]
+                    },
+                    "aha_md": "A short TTL does most of the work: the window is mostly the TTL."
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-ttl-and-detection-shrink-the-window-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-two-misses",
+                "form": "number",
+                "prompt_md": "A teammate changes the rule to 2 misses in a row, with probes still every 10 seconds and TTL 300. With the same model, at most how many seconds until the last cache stops giving the dead address?",
+                "spec": {
+                  "typed": true,
+                  "answer": 320,
+                  "unit": "s",
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 330,
+                      "why_md": "That was 3 misses; with 2 the finding out takes at most 20 seconds."
+                    },
+                    {
+                      "value": 310,
+                      "why_md": "Finding out takes at most 20 seconds, not 10: the failure can land just after a probe."
+                    },
+                    {
+                      "value": 300,
+                      "why_md": "You left out the time to find out."
+                    }
+                  ]
+                },
+                "explain_md": "Two misses 10 seconds apart: at most 20 seconds to find out, plus the 300-second TTL."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-ttl-and-detection-shrink-the-window-04",
+              "block": {
+                "type": "prose",
+                "md": "With 2 misses the declaration comes at most 20 seconds after the failure: 20 + 300 = 320 seconds. The window is detection plus TTL, so you can shrink either part. A **shorter TTL** costs lookups: a busy resolver asks 12 times an hour at TTL 300, 60 at TTL 60, 720 at TTL 5. **Faster detection** risks false alarms: with 2 misses, two lost probes in a row pull a healthy region. Pick a TTL you can afford and a detection time that does not cry wolf. Even then the window is seconds to minutes: fast enough for some services, too slow for others."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-the-survivor-takes-double-load-01",
+              "block": {
+                "type": "prose",
+                "title": "Failover only works if the survivor has room",
+                "md": "Everyone now reaches us-east. At the on-sale peak Stubwhistle serves 3,000 requests per second in all: 1,500 for each region, 375 for each of a region's four app servers. Model: **us-east's edge proxy shares all the traffic evenly across its four app servers.** Work out what each one carries."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-the-survivor-takes-double-load-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-survivor-per-server",
+                "form": "number",
+                "prompt_md": "After eu-west is gone, how many requests per second does each us-east app server carry?",
+                "spec": {
+                  "typed": true,
+                  "answer": 750,
+                  "unit": "requests/s",
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 375,
+                      "why_md": "That was the normal load, before eu-west's share arrived."
+                    },
+                    {
+                      "value": 1500,
+                      "why_md": "That is a region's load, not one server's."
+                    },
+                    {
+                      "value": 3000,
+                      "why_md": "That is the total, not one server's share of it."
+                    }
+                  ]
+                },
+                "explain_md": "3,000 shared by four servers: 750 each."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-the-survivor-takes-double-load-04",
+              "block": {
+                "type": "prose",
+                "md": "Each survivor carries 750 requests per second: twice its normal 375."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-the-survivor-takes-double-load-06",
+              "block": {
+                "type": "turn",
+                "id": "tn-over-the-limit",
+                "form": "pick",
+                "prompt_md": "Each app server handles up to 500 requests per second and turns extra requests away at once; the proxy passes those replies on. Four servers, 3,000 arriving each second, no retries. What happens?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "All 3,000 are served, a little slower",
+                      "why_md": "Four servers at 500 each add up to 2,000, not 3,000.",
+                      "misconception": "mc-failover-free"
+                    },
+                    {
+                      "id": "b",
+                      "md": "About 2,000 are served and about 1,000 are turned away",
+                      "why_md": "That is what the servers can do: 4 times 500.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "None are served until eu-west returns",
+                      "why_md": "The servers still work; only the excess is the trouble."
+                    },
+                    {
+                      "id": "d",
+                      "md": "The extra requests wait and are all served later",
+                      "why_md": "At 3,000 a second the line never clears."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-the-survivor-takes-double-load-07",
+              "block": {
+                "type": "prose",
+                "md": "The survivor is over its limit: each server handles 500 and turns the other 250 away. About 2,000 requests per second are served and about 1,000 turned away. The overloaded app servers send the error reply (a 503; the HTTP lesson explains it) and the edge proxy passes it on. Failover moved the traffic; it did not create capacity. A design either lets each region hold everything, or accepts turning fans away, or drops less important work first. 'We have DNS failover' is not 'a region failure costs nothing.'"
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-dns-picks-region-proxy-picks-server-01",
+              "block": {
+                "type": "prose",
+                "title": "DNS picks the region; the edge proxy picks the server",
+                "md": "Two choices happen at two speeds. DNS chooses a region's proxy address, and it reacts in minutes (a TTL). Inside a region the edge proxy chooses an app server for each request. Each region is its own private network and reuses `10.0.1.11` to `10.0.1.14` for its four app servers. The proxy has a public side, the address DNS gives out, and an inside side."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-dns-picks-region-proxy-picks-server-11",
+              "block": {
+                "type": "compare",
+                "title": "Two levels of choice (the scenario's setup)",
+                "columns": [
+                  "",
+                  "DNS",
+                  "Edge proxy"
+                ],
+                "rows": [
+                  [
+                    "Picks",
+                    "A region's proxy address",
+                    "One of the region's 4 app servers"
+                  ],
+                  [
+                    "Reacts in",
+                    "Minutes: detection plus TTL",
+                    "Request by request"
+                  ],
+                  [
+                    "Knows",
+                    "The resolver, or a hint",
+                    "Which of its servers is failing now"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-dns-picks-region-proxy-picks-server-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-one-server-crashes",
+                "form": "pick",
+                "prompt_md": "Model: the proxy has noticed the failure and the other three servers have room. App server `10.0.1.12` in us-east crashes. What happens for new requests?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The proxy stops sending new requests to it; DNS's answers do not change",
+                      "why_md": "The proxy sees the failure, and nothing about the region changed.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "DNS stops answering us-east until the server is fixed",
+                      "why_md": "One server of four is not a regional failure.",
+                      "misconception": "mc-dns-picks-server"
+                    },
+                    {
+                      "id": "c",
+                      "md": "Fans on that server fail for up to 5.5 minutes",
+                      "why_md": "That is the clock for a region, not for one server.",
+                      "misconception": "mc-dns-picks-server"
+                    },
+                    {
+                      "id": "d",
+                      "md": "Nothing changes until an engineer edits DNS",
+                      "why_md": "The proxy does not need an engineer."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-dns-picks-region-proxy-picks-server-04",
+              "block": {
+                "type": "prose",
+                "md": "Fast reaction belongs close to the failure. DNS answers are cached for minutes and cannot see single servers; the proxy sees each request. Requests already on the crashed server can still fail, and the proxy needs a few seconds to notice. How a load balancer picks and checks servers comes later."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-say-it-as-in-an-interview-01",
+              "block": {
+                "type": "prose",
+                "title": "Say it as you would in an interview",
+                "md": "Look at your first answer above. Now an interviewer widens the question. Answer in about five sentences. Then compare with the expert's answer and tick what you covered."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-say-it-as-in-an-interview-11",
+              "block": {
+                "type": "carried",
+                "title": "Your first answer",
+                "turns": [
+                  "tn-first-answer"
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-say-it-as-in-an-interview-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-interview-answer",
+                "form": "open",
+                "prompt_md": "Route fans to a region that serves them well and survive a region failure. Say what picks the region, what it sees, how a failure is handled, how long that takes, and what the survivor needs.",
+                "spec": {
+                  "lines": 7,
+                  "rubric": [
+                    {
+                      "id": "policy",
+                      "md": "DNS picks the region with a routing policy, by place or by delay"
+                    },
+                    {
+                      "id": "sees",
+                      "md": "Says what the server sees: the resolver, or a hint, not the fan"
+                    },
+                    {
+                      "id": "check",
+                      "md": "A health check removes a dead region from the answers"
+                    },
+                    {
+                      "id": "clock",
+                      "md": "States the clock: detection plus TTL, minutes, not instant"
+                    },
+                    {
+                      "id": "room",
+                      "md": "The survivor must carry the load; the proxy picks the server inside a region"
+                    }
+                  ],
+                  "model_md": "DNS picks the region with a routing policy: geolocation, or latency-based if speed matters more than place. The server sees the resolver's address, or a hint if the resolver sends one, not the fan, so placement is approximate. A health check probes each region's edge proxy, and DNS stops giving out a region's address once it is declared down. That takes finding out plus the TTL: with probes every 10 seconds, three misses and a 300-second TTL, up to 330 seconds. A shorter TTL narrows it at the cost of more lookups. The surviving region must carry the whole load: 750 per server against a normal 375. Inside a region the edge proxy picks the app server.",
+                  "pushback": {
+                    "md": "Why not return both regions' addresses and let the browser pick?",
+                    "model_md": "Clients sort, try or race several addresses in their own ways, so you get neither a reliable split nor a reliable way around a dead address. Some DNS providers drop an unhealthy address from such answers: that is a provider feature, and a different one."
+                  }
+                },
+                "carry": "My interview answer"
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-berlin-fan-holds-an-address-01",
+              "block": {
+                "type": "prose",
+                "title": "What the Berlin fan's laptop does with its address",
+                "md": "The page started loading at 12:00:00. At that moment the fan's resolver and laptop looked up `www.stubwhistle.example`, and each holds `198.51.100.20` with a TTL of 300 seconds. The first page load paid for that lookup, and then it fetched the page.\n\nTwo minutes later the fan clicks Buy."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-berlin-fan-holds-an-address-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-buy-needs-lookup",
+                "form": "pick",
+                "prompt_md": "What if the browser had to open a brand-new connection for Buy at 12:02:00? Model: the laptop's copy was filled at 12:00:00 with a TTL of 300 seconds. Does it need a new DNS lookup?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "No: its saved address has 180 seconds left",
+                      "why_md": "300 minus the 120 seconds since the lookup.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Yes: every new connection needs a lookup",
+                      "why_md": "A saved answer is reused while its TTL lasts."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Yes: Stubwhistle's DNS must renew it first",
+                      "why_md": "Nobody pushes a renewal to the laptop."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-berlin-fan-holds-an-address-04",
+              "block": {
+                "type": "prose",
+                "md": "Normally Buy does not even open a new connection: the browser keeps the one from the page load open and sends the order on it. If it did open a new one, it would reuse this address until 12:05:00 and ask DNS again after that. DNS has done its part: a name became an address, a region was chosen, and a clock was left that can serve a stale answer for minutes after a failure. **The browser has an address. How does it reach the right program on that machine, and what does it send?** That is the next unit."
               }
             },
             {
               "id": "blk-sd-dns-routing-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "Why can two readers get different addresses for `wikipedia.org`?",
+                "ask": "eu-west fails at 12:00:00. Why can a Berlin fan still fail at 12:05, and who can fix part of it faster than DNS?",
                 "points": [
-                  "The authoritative server picks an address per query: weighted, latency-based (measured speed) or geolocation-based (place).",
-                  "Weighted share = weight ÷ sum of weights, counted over queries reaching the server."
+                  "DNS sees the resolver and cannot reach into caches.",
+                  "A failure leaves the dead answer cached for up to detection plus TTL: here 330 seconds.",
+                  "The survivor needs the capacity; the proxy handles one failed server at once."
                 ],
-                "pitfall": "The authoritative server normally sees the resolver, not the user: a reader whose resolver is far away can be sent to a far region."
+                "pitfall": "Calling DNS failover instant, or the survivor's load the same as before."
               }
             },
             {
@@ -485,8 +2552,35 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Why DNS failover is slow, and the resolver hint",
-                "md": "When a region fails, health checks notice and the server stops handing out its address, but cached copies still point there until their TTL runs out. If withdrawal completes within 30 seconds and caches honour a 60-second TTL, stale answers last at most 90 seconds. Some resolvers send part of the user's address (**EDNS Client Subnet**) so routing sees the user's network; others leave it out for privacy."
+                "title": "A hint is a placement and privacy trade",
+                "md": "A hint gives the server a better idea of where the fan is, and it sends part of the fan's network address beyond the fan's own resolver. Resolvers differ. In our real test on 9 December 2026, Google's `8.8.8.8` passed a hint on and Cloudflare's `1.1.1.1` did not, and how much of the address a resolver sends varies. Placement by DNS stays approximate."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Anycast: another way to steer",
+                "md": "Instead of different addresses, several locations announce the same address, and the internet's routing chooses a path for each packet. \"Nearest\" means the path routing selects, which need not be the shortest or the fastest. When a location fails it must stop announcing the address and routing must settle. No DNS TTL has to run out, because the address stays the same, but the time is not fixed, and connections to the failed location break. It is a different tool with different limits."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The TTL tail and planned moves",
+                "md": "Some software keeps an address longer than its TTL, so a failover can take longer than the clock in this lesson. For a planned move, where the new endpoint is up and the old one still alive, lower the TTL first and keep the old endpoint answering until its copies have run out."
+              }
+            },
+            {
+              "id": "blk-sd-dns-routing-deeper4-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Several addresses in one answer",
+                "md": "A DNS server may answer with several addresses for one name. Clients sort, try or race them in their own ways, so this spreads fans a little. It does not guarantee a split, and it does not guarantee a client avoids a dead address. Some DNS providers can drop an unhealthy address from such answers: that is a provider feature, not plain DNS."
               }
             }
           ]
