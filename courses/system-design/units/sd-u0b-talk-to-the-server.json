@@ -1,0 +1,929 @@
+{
+  "schema": "adhy.unit/1",
+  "id": "sd-u0b-talk-to-the-server",
+  "title": "Talking to the server: TCP, HTTP and TLS",
+  "topics": [
+    {
+      "id": "sd-tcp-udp",
+      "tier": "must",
+      "order": 1
+    },
+    {
+      "id": "sd-http",
+      "tier": "must",
+      "order": 2
+    },
+    {
+      "id": "sd-https-tls",
+      "tier": "must",
+      "order": 3
+    }
+  ],
+  "halfway_after": 2,
+  "status": "stocked",
+  "outcome": "Trace one browser request to a real site from the moment its address is known to the HTTP response, and a purchase on the same connection: for each hop name the address, transport protocol, TLS step, HTTP method and status code, count the round trips, and say what makes a resent purchase safe.",
+  "bench": {
+    "id": "stubwhistle-talk-to-the-server",
+    "title": "Stubwhistle: talking to the server (TCP, HTTP and TLS)",
+    "description": "Stubwhistle sells concert tickets at www.stubwhistle.example to about 2 million daily users, with a peak of 3,000 requests per second when a big show goes on sale, in two regions, us-east and eu-west. Taken as given from the addresses and DNS unit: the fan in Berlin, on a laptop at 192.168.1.23 behind her home router 192.0.2.77, has looked up www.stubwhistle.example and her browser holds the eu-west edge proxy's address, 198.51.100.20, with a TTL of 300 s; static.stubwhistle.example is a CNAME to the CDN name stubwhistle.cdn.example. The client is the fan's browser. Each region has one edge proxy, infrastructure in front of 4 app servers on private addresses 10.0.1.11-10.0.1.14 (each handles up to 500 requests per second); the data tier is one PostgreSQL database at 10.0.2.5. Stubwhistle is always HTTPS, on port 443. The edge proxy terminates TLS for www.stubwhistle.example and forwards plain HTTP to the app servers on the private network. App servers call Stubwhistle's internal payment service (10.0.2.20) over mTLS; the payment service calls the external payment API with ordinary TLS, out through a NAT gateway. Scenario round trips: Berlin to eu-west 40 ms, Berlin to us-east 100 ms, and the fan to the CDN edge that serves static.stubwhistle.example about 40 ms (an assumption for the asset arithmetic, separate from the proxy's). The first page load pays the DNS lookup, TCP set-up and the TLS handshake, then GET /events/42, which returns 200. Buy reuses that open connection: POST /orders, with no new lookup or handshake, creates an order and returns 201. The checkout script in the browser waits 10 seconds for a reply and sends the request once more, so a repeated checkout risks a double charge; the app server saves the order as pending with its idempotency key (unique constraint), calls the payment service, then marks the order paid. A retired event URL returns 301, an expired session 401; the edge proxy answers a client that refreshes too fast with 429, and an overloaded app server returns 503. Each event page loads about 20 assets from static.stubwhistle.example over HTTP/2 on TCP. The live stage-cam preview streams 20 frames a second over UDP."
+  },
+  "case_study": false,
+  "concept_map": "flowchart TD\nsd-tcp-udp[\"TCP and UDP: what each promises and what it costs\"]\nsd-http[\"HTTP: requests, status codes and the lost reply\"]\nsd-https-tls[\"HTTPS and TLS: what the observer sees, and what the padlock proves\"]\nsd-http --> sd-https-tls\nsd-tcp-udp -.->|\"HTTP/1.1 and HTTP/2 run over TCP\"| sd-http\nsd-tcp-udp -.->|\"TCP set-up before the TLS handshake\"| sd-https-tls",
+  "capstone": {
+    "prompt_md": "**Trace a page load and a purchase on Stubwhistle.** Take the addresses and DNS unit's results as given: the fan's browser in Berlin (laptop `192.168.1.23`, behind her home router `192.0.2.77`) has asked DNS for `www.stubwhistle.example` and holds `198.51.100.20`, the eu-west edge proxy. She opens `https://www.stubwhistle.example/events/42`; two minutes later she clicks **Buy**. Write a numbered trace of both requests, from typing the URL to the PostgreSQL database and back. For every hop name the address, the protocol, the protection (TLS, mTLS or none), and the method and status where there is one. Cover these points:\n\n1. **Tiers:** label each component as presentation, application or data tier, or as infrastructure in front of the app tier.\n2. **Transport:** which protocol and port does the page load use, and what does opening the connection cost? Which protocol does the stage-cam preview use? Give one reason for each choice, with a number. Can a component that reads only addresses and ports (layer 4) see the path `/events/42`, and which component does?\n3. **TLS:** where is HTTPS decrypted, and what travels on the hop behind it? What does the certificate prove, and what can someone on the fan's café Wi-Fi still see? How is the hop from an app server to the payment service protected, and the payment service's call to the outside provider?\n4. **The first byte:** on a new connection with TLS 1.3 and a 40 ms round trip, how many round trips pass before the first byte of the page arrives, and what does that count leave out? Which of them does Buy pay, and why?\n5. **HTTP:** write the request line and two headers for the page load and for the purchase. Give the status code you expect for each success, a retired event URL, an expired session, a fan refreshing too fast and an overloaded app server, and say which component sends the 429 and which the 503.\n6. **Checkout:** the checkout script waits 10 seconds and sends the `POST` once more. Explain why that is riskier than resending the `GET`, give the order of the app server's steps that makes it safe (the idempotency key, the pending order, the payment call, marking it paid), and name the failure that can still happen between two of those steps and how the resend recovers from it.",
+    "uses": [
+      "sd-client-server",
+      "sd-tcp-udp",
+      "sd-http",
+      "sd-https-tls"
+    ]
+  },
+  "confusables": [
+    [
+      "sd-http",
+      "sd-https-tls"
+    ],
+    [
+      "sd-tcp-udp",
+      "sd-http"
+    ]
+  ],
+  "lab": {
+    "exercises": [
+      "ex-safe-retry",
+      "ex-trace-request"
+    ],
+    "checks": []
+  },
+  "interview": [
+    {
+      "id": "iq-url-to-response",
+      "tier": "core",
+      "difficulty": 2,
+      "kcs": [
+        "kc-tcp-handshake-cost",
+        "kc-tls-handshake",
+        "kc-certificate",
+        "kc-tls-termination",
+        "kc-http-request-response",
+        "kc-http-status-codes",
+        "kc-dns-resolution"
+      ],
+      "prompt": "A fan types https://www.stubwhistle.example/events/42 into a browser and presses Enter. Walk me through what happens until the page appears.",
+      "probing_md": "Checks whether the candidate can put the request path in the right order (DNS, then TCP, then TLS, then HTTP), name a concrete detail at each hop, and count the round trips, not just list words.",
+      "model_answer_md": "1. **DNS:** the browser and the operating system check their caches. On a miss the laptop asks its resolver, which answers from its cache or walks root, .example and Stubwhistle's authoritative server. Geolocation gives a Berlin resolver the eu-west edge proxy: an A record with 198.51.100.20 and a TTL of 300 s.\n2. **TCP:** the browser opens a connection to 198.51.100.20 on port 443: SYN, SYN-ACK, ACK. That costs one round trip, 40 ms to eu-west. Her home router swaps her 192.168.1.23 for 192.0.2.77 on the way out.\n3. **TLS 1.3:** the browser sends its key share in its first message; the proxy answers with its own share and its certificate for www.stubwhistle.example, signed by a certificate authority the browser trusts. Both work out the same keys without ever sending them. One more round trip.\n4. **HTTP:** the browser sends `GET /events/42` with `Host: www.stubwhistle.example` and its session cookie, inside TLS. The proxy decrypts it (TLS termination), reads the path and forwards plain HTTP on the private network to an app server such as 10.0.1.11, which reads PostgreSQL at 10.0.2.5.\n5. **Response:** `200 OK` with the HTML, protected again on the way back. On a new connection that is three round trips before the first byte, 120 ms at 40 ms each, not counting DNS or the server's work. The browser then fetches about 20 assets from static.stubwhistle.example, an alias for the CDN, over HTTP/2 on one connection.",
+      "rubric": [
+        {
+          "id": "r1",
+          "point": "Correct order: DNS lookup before the TCP connection, TCP before TLS, TLS before the HTTP request",
+          "weight": 3,
+          "signals": [
+            "dns first",
+            "three-way handshake",
+            "then tls",
+            "then the http request",
+            "syn, syn-ack, ack"
+          ]
+        },
+        {
+          "id": "r2",
+          "point": "Round trips: TCP 1, TLS 1.3 1, request and reply 1, so 120 ms at 40 ms on a new connection; a reused connection pays only the request and reply",
+          "weight": 2,
+          "signals": [
+            "round trip",
+            "120",
+            "40 ms",
+            "tls 1.3",
+            "reuse"
+          ]
+        },
+        {
+          "id": "r3",
+          "point": "TLS detail: a certificate for the name, signed by a trusted CA; keys worked out, not sent; terminated at the edge proxy",
+          "weight": 2,
+          "signals": [
+            "certificate",
+            "certificate authority",
+            "key share",
+            "tls termination",
+            "proxy decrypts"
+          ]
+        },
+        {
+          "id": "r4",
+          "point": "HTTP detail: method, path, Host header, 200; the proxy forwards plain HTTP to an app server on a private address, which reads the database",
+          "weight": 2,
+          "signals": [
+            "get /events/42",
+            "host header",
+            "200",
+            "private",
+            "database"
+          ]
+        }
+      ],
+      "wrong_answers": [
+        {
+          "answer": "The browser sends the HTTP request to the DNS server, which forwards it to the web server.",
+          "why_md": "DNS only turns the name into an IP address. The HTTP request goes straight from the browser to that IP; the DNS server never sees it."
+        },
+        {
+          "answer": "The browser connects directly to the app server at 10.0.1.11.",
+          "why_md": "10.0.1.11 is a private address and is not routable on the internet. The browser reaches the public edge proxy, which forwards the request inside Stubwhistle's network."
+        }
+      ],
+      "follow_ups": [
+        {
+          "id": "f1",
+          "q": "Where does the path /events/42 first become visible to Stubwhistle's infrastructure?",
+          "trigger": "always",
+          "answer_md": "At the edge proxy, after it decrypts TLS. Before that the path is inside encrypted bytes: routers, NAT and any component that reads only addresses and ports see addresses, ports, sizes and timing, and the server name unless Encrypted Client Hello hides it.",
+          "signals": [
+            "after tls termination",
+            "edge proxy",
+            "layer 7",
+            "encrypted"
+          ]
+        },
+        {
+          "id": "f2",
+          "q": "With nothing open, how many round trips pass before the first byte of HTML, and what changes when the fan clicks Buy?",
+          "trigger": "missed:r2",
+          "answer_md": "TCP takes one, a full TLS 1.3 handshake one more (TLS 1.2: two), and the request and reply one: three round trips, 120 ms at 40 ms, before DNS and server work. Buy reuses the open connection, so it pays only the request and reply: 40 ms plus the server's work.",
+          "signals": [
+            "round trip",
+            "rtt",
+            "120",
+            "tls 1.3",
+            "reuses the connection"
+          ]
+        }
+      ],
+      "est_minutes": 8
+    },
+    {
+      "id": "iq-status-codes",
+      "tier": "screening",
+      "difficulty": 1,
+      "kcs": [
+        "kc-http-status-codes"
+      ],
+      "prompt": "Give the status code Stubwhistle should return for each case: an event page loads; a new order is created; a retired event URL; an expired session; a fan refreshing too fast; servers overloaded.",
+      "probing_md": "Checks whether the candidate knows the classes and the common codes, and especially whether they can tell a client error (4xx) from a server error (5xx).",
+      "model_answer_md": "200 OK for the page. 201 Created for the new order. 301 Moved Permanently, with a Location header, for the retired URL. 401 Unauthorized for the expired session: the client must log in again. 429 Too Many Requests for the refresh flood: the edge proxy sends it to the one client that is too fast. 503 Service Unavailable for overload: the overloaded app servers send it, and the proxy passes it on. 429 and 503 can both carry a Retry-After header. The first digit says whose move it is: 4 means the request has to change, 5 means the server could not do it.",
+      "rubric": [
+        {
+          "id": "r1",
+          "point": "Correct codes: 200, 201, 301, 401, 429 (from the edge proxy), 503 (from the app servers)",
+          "weight": 3,
+          "signals": [
+            "200",
+            "201",
+            "301",
+            "401",
+            "429",
+            "503"
+          ]
+        },
+        {
+          "id": "r2",
+          "point": "Explains the classes: 2xx success, 3xx redirect, 4xx client error, 5xx server error",
+          "weight": 2,
+          "signals": [
+            "2xx",
+            "3xx",
+            "4xx client",
+            "5xx server"
+          ]
+        },
+        {
+          "id": "r3",
+          "point": "Mentions Location for 301 or Retry-After for 429/503",
+          "weight": 1,
+          "signals": [
+            "location header",
+            "retry-after"
+          ]
+        }
+      ],
+      "wrong_answers": [
+        {
+          "answer": "Overload should return 429 because there are too many requests.",
+          "why_md": "429 says that this one client is too fast, and the edge proxy sends it per client. When the app servers are overloaded the failure is on the server side, so they answer 503."
+        },
+        {
+          "answer": "Expired session returns 403.",
+          "why_md": "403 means the server knows who you are and still refuses. An expired session means the client is no longer logged in, which is 401."
+        }
+      ],
+      "follow_ups": [
+        {
+          "id": "f1",
+          "q": "Why does it matter to a client whether it gets a 4xx or a 5xx?",
+          "trigger": "always",
+          "answer_md": "Sending the same request again after a 4xx usually fails the same way, so the client should change the request (log in again, slow down). A 5xx may succeed later, so a careful retry with backoff can make sense.",
+          "signals": [
+            "retry",
+            "backoff",
+            "change the request"
+          ]
+        },
+        {
+          "id": "f2",
+          "q": "What is the difference between 301 and 302?",
+          "trigger": "missed:r1",
+          "answer_md": "301 is a permanent move, so clients and search engines may cache it. 302 is a temporary redirect.",
+          "signals": [
+            "permanent",
+            "temporary",
+            "cache"
+          ]
+        }
+      ],
+      "est_minutes": 3
+    },
+    {
+      "id": "iq-tcp-udp-stage-cam",
+      "tier": "core",
+      "difficulty": 2,
+      "kcs": [
+        "kc-tcp-reliable",
+        "kc-udp-connectionless",
+        "kc-transport-choice",
+        "kc-osi-l4-l7"
+      ],
+      "prompt": "Stubwhistle loads event pages over HTTP/2 on TCP but streams the live stage-cam preview, 20 frames a second, over UDP. Justify both choices. Then: can a component that sees only addresses and ports (layer 4) send /events/* and /orders/* to different groups of servers?",
+      "probing_md": "Checks whether the candidate ties TCP and UDP to what a missing piece and a late piece cost, with a number, says what TCP really promises, and knows what a layer-4 component can and cannot see.",
+      "model_answer_md": "A page must arrive complete and in order: one missing byte can break the HTML or a script. TCP numbers the bytes, the receiver acknowledges them and the sender resends what was not acknowledged, so the program gets the bytes in order with no gaps or duplicates, or an error if the network stays broken. TCP does not promise delivery; it promises order or a reported failure. A resend costs at least a round trip, which a page can afford. The preview is live at 20 frames a second, a frame every 50 ms. If each frame must show within about 120 ms, a resend over the 100 ms round trip to us-east arrives about 150 ms after the frame was sent: too late, and it would hold up newer frames. UDP has no handshake, ordering or resending, so the player skips a lost frame and stays live; what a loss means is the program's call. On the second question: no. A layer-4 component sees addresses and ports. The path is in the HTTP request, layer 7, so routing by path needs a component that reads the request, and for HTTPS it must decrypt first, as Stubwhistle's edge proxy does.",
+      "rubric": [
+        {
+          "id": "r1",
+          "point": "TCP for pages: bytes in order with no gaps, or an error; acknowledgements and resends do it",
+          "weight": 3,
+          "signals": [
+            "in order",
+            "no gaps",
+            "or an error",
+            "resend",
+            "acknowledg",
+            "retransmit"
+          ]
+        },
+        {
+          "id": "r2",
+          "point": "UDP for the live preview: a late frame is worthless against its deadline, a resend costs at least a round trip, so the player skips the loss",
+          "weight": 3,
+          "signals": [
+            "late frame",
+            "deadline",
+            "no resend",
+            "no retransmission",
+            "skip",
+            "live"
+          ]
+        },
+        {
+          "id": "r3",
+          "point": "Layer 4 sees only addresses and ports; routing by path needs a layer-7 component that reads the request (after decrypting)",
+          "weight": 2,
+          "signals": [
+            "layer 7",
+            "only ip and port",
+            "can't see the path",
+            "read the url",
+            "decrypt"
+          ]
+        },
+        {
+          "id": "r4",
+          "point": "Puts a number on it: 20 frames a second, a 40 or 100 ms round trip, a deadline of about 120 ms",
+          "weight": 1,
+          "signals": [
+            "20 frames",
+            "50 ms",
+            "100 ms",
+            "120 ms",
+            "40 ms"
+          ]
+        }
+      ],
+      "wrong_answers": [
+        {
+          "answer": "UDP is used because it is more secure for video.",
+          "why_md": "UDP adds no security at all. It is chosen because a live frame cannot wait: there is no handshake and no waiting for resends."
+        },
+        {
+          "answer": "A layer-4 balancer can read the path from the TCP header.",
+          "why_md": "TCP headers carry ports, not URLs. The path is inside the HTTP request, and with HTTPS that is encrypted too."
+        },
+        {
+          "answer": "TCP guarantees that every byte is delivered.",
+          "why_md": "TCP repairs losses while the network works. If it stays down, the program gets an error, and it cannot tell whether its last request arrived."
+        }
+      ],
+      "follow_ups": [
+        {
+          "id": "f1",
+          "q": "DNS lookups usually go over UDP too. Why?",
+          "trigger": "always",
+          "answer_md": "A lookup is one small question and one small answer, so one UDP message each way avoids setting up a connection, and the resolver can simply ask again if a reply is lost. DNS also runs over TCP, for example when an answer is too big for one UDP message.",
+          "signals": [
+            "small",
+            "one message",
+            "no handshake",
+            "ask again",
+            "also tcp"
+          ]
+        },
+        {
+          "id": "f2",
+          "q": "The Wi-Fi drops for a minute in the middle of a page load over TCP. What exactly does the browser get?",
+          "trigger": "missed:r1",
+          "answer_md": "The bytes in order up to the gap, then, if the link stays down long enough, an error. TCP gives up rather than deliver out of order, and the browser cannot know whether its last request reached the server.",
+          "signals": [
+            "in order",
+            "error",
+            "gives up",
+            "cannot know"
+          ]
+        },
+        {
+          "id": "f3",
+          "q": "What does HTTP/3 change about this picture?",
+          "trigger": "always",
+          "answer_md": "HTTP/3 runs over QUIC, which builds reliable, ordered streams on top of UDP. A loss on one stream need not hold up the others, which TCP's single ordered stream cannot avoid.",
+          "signals": [
+            "quic",
+            "over udp",
+            "streams",
+            "head-of-line"
+          ]
+        }
+      ],
+      "est_minutes": 5
+    },
+    {
+      "id": "iq-checkout-idempotency",
+      "tier": "deep",
+      "difficulty": 3,
+      "kcs": [
+        "kc-http-retry-safety",
+        "kc-http-request-response",
+        "kc-http-status-codes"
+      ],
+      "prompt": "A fan clicks Buy. The checkout script in her browser sends POST /orders, waits 10 seconds, gets no reply and sends it once more. Her bank shows two charges. Why did this happen, and how do you make checkout safe to resend?",
+      "probing_md": "Checks idempotency: whether the candidate knows why POST is not idempotent, knows that a timeout does not say whether the server acted, and can put an idempotency key in the right order with the payment call.",
+      "model_answer_md": "A timeout means only that the client stopped waiting. The server may have done nothing, or everything with only the reply lost or slow. Here the first POST created the order and charged the card; the reply did not arrive within 10 seconds, so the script sent the same request again, and POST is not idempotent: a second POST is a second order. GET /events/42 can be resent safely because reading changes nothing. The fix is an idempotency key. The browser's script makes one unique key per tap on Buy and sends it with the first try and every resend. The app server first saves the order as *pending* with that key in PostgreSQL, under a unique constraint; then asks the payment service, over mTLS, to charge, passing the same key; then marks the order *paid* and replies 201. A resend with a known key gets the stored result instead of a second charge. One gap is left: a crash after the charge but before *paid* leaves the order pending with the card already charged. The resend finds it pending and asks the payment service again with the same key, which returns the first charge instead of making a new one. (A header such as `Idempotency-Key` is described by an active IETF draft, not an RFC.)",
+      "rubric": [
+        {
+          "id": "r1",
+          "point": "A timeout is not a failure: the first request may have succeeded",
+          "weight": 3,
+          "signals": [
+            "may have succeeded",
+            "reply was lost",
+            "don't know",
+            "timeout",
+            "stopped waiting"
+          ]
+        },
+        {
+          "id": "r2",
+          "point": "POST is not idempotent; GET, PUT and DELETE are",
+          "weight": 2,
+          "signals": [
+            "not idempotent",
+            "post",
+            "get is idempotent",
+            "same effect"
+          ]
+        },
+        {
+          "id": "r3",
+          "point": "Idempotency key made by the client once per action and sent on every resend; the server saves the order as pending with the key under a unique constraint before charging, then marks it paid; a repeat gets the stored result",
+          "weight": 3,
+          "signals": [
+            "idempotency key",
+            "pending",
+            "unique constraint",
+            "stored result",
+            "before charging"
+          ]
+        },
+        {
+          "id": "r4",
+          "point": "Passes the key to the payment step, so the charge itself cannot happen twice",
+          "weight": 1,
+          "signals": [
+            "payment service",
+            "same key",
+            "charge once",
+            "downstream"
+          ]
+        },
+        {
+          "id": "r5",
+          "point": "Names the partial failure (charged but not marked paid) and how the resend recovers with the key",
+          "weight": 2,
+          "signals": [
+            "crash",
+            "charged but",
+            "still pending",
+            "asks the payment service",
+            "partial failure"
+          ]
+        }
+      ],
+      "wrong_answers": [
+        {
+          "answer": "Change the endpoint to GET so retries are safe.",
+          "why_md": "GET must not change anything on the server. Calling a purchase a GET does not stop double charges, and prefetchers or link checkers could even trigger purchases."
+        },
+        {
+          "answer": "Just never resend.",
+          "why_md": "Then a fan whose order really failed gets no ticket and no clear answer. The goal is to make a resend safe, not to remove it."
+        }
+      ],
+      "follow_ups": [
+        {
+          "id": "f1",
+          "q": "Two copies with the same key arrive at the same moment on two app servers. What can go wrong?",
+          "trigger": "always",
+          "answer_md": "Both servers might look up the key, find nothing and both create an order. A unique constraint on the key in PostgreSQL decides: only one insert succeeds, and the other copy reads the stored result. The database is the one place every server shares.",
+          "signals": [
+            "race",
+            "unique constraint",
+            "only one",
+            "same time"
+          ]
+        },
+        {
+          "id": "f2",
+          "q": "Is PUT /orders/abc123 idempotent? Why might that help?",
+          "trigger": "missed:r2",
+          "answer_md": "Yes. Repeating a PUT that sets the order's full state has the same effect each time. If the client picks the order id, a PUT can be resent safely.",
+          "signals": [
+            "idempotent",
+            "same effect",
+            "client chooses the id"
+          ]
+        },
+        {
+          "id": "f3",
+          "q": "With a 10-second timeout and one resend, how long must the server remember a key?",
+          "trigger": "always",
+          "answer_md": "At least as long as any client could still resend the same tap: well beyond the 10 seconds between the two copies, since a slow network or a page reload can bring a copy later. Keys get a lifetime of hours or days, and keeping the key with the order covers it.",
+          "signals": [
+            "lifetime",
+            "hours",
+            "days",
+            "longer than 10"
+          ]
+        }
+      ],
+      "est_minutes": 7
+    },
+    {
+      "id": "iq-tls-termination-mtls",
+      "tier": "deep",
+      "difficulty": 3,
+      "kcs": [
+        "kc-certificate",
+        "kc-tls-termination",
+        "kc-tls-purpose",
+        "kc-tls-handshake"
+      ],
+      "prompt": "Stubwhistle terminates TLS at the edge proxy, and app servers call the payment service over mTLS. Explain what the certificate proves, what you gain and risk by terminating at the edge, and why mTLS is used inside.",
+      "probing_md": "Checks whether the candidate knows exactly where traffic is plain text, what server authentication does and does not prove, and how mTLS adds the caller's identity.",
+      "model_answer_md": "In the handshake the proxy sends a certificate for www.stubwhistle.example, signed by a certificate authority the browser trusts, and proves it holds the matching private key by signing the handshake. The browser checks the name, the dates and the chain. That proves the browser is talking to whoever controls the name; it says nothing about whether the business is honest. The two sides then work out the same keys without sending them, and the rest of the connection is encrypted. Terminating at the edge keeps the certificate and its private key on the proxies and lets the proxy read paths and headers to route and to rate-limit. The cost is that the hop behind it is plain HTTP on the private network: anything inside that can record it can read it. Re-encrypting that hop is possible, but the proxy still sees plain text. For payments, mTLS makes both sides show a certificate, so the payment service (10.0.2.20) can check that the caller really is a Stubwhistle app server, not just any machine inside the network. The payment service's own call to the outside provider uses ordinary TLS, out through the NAT gateway.",
+      "rubric": [
+        {
+          "id": "r1",
+          "point": "The certificate binds the name to a key and is signed by a trusted CA; the server proves it holds the private key; keys are then worked out, not sent",
+          "weight": 3,
+          "signals": [
+            "certificate authority",
+            "private key",
+            "name",
+            "proves",
+            "key share"
+          ]
+        },
+        {
+          "id": "r2",
+          "point": "What terminating gains: certificates on the proxies, and the proxy can read paths and headers (layer 7)",
+          "weight": 2,
+          "signals": [
+            "one place",
+            "read headers",
+            "read the path",
+            "layer 7",
+            "rate-limit"
+          ]
+        },
+        {
+          "id": "r3",
+          "point": "What it costs: the hop behind the proxy is plain text unless re-encrypted, and the proxy still sees plain text",
+          "weight": 2,
+          "signals": [
+            "plain",
+            "re-encrypt",
+            "inside the network"
+          ]
+        },
+        {
+          "id": "r4",
+          "point": "mTLS: both sides show a certificate, on the app server to payment service hop; the call out to the provider is ordinary TLS through the NAT gateway",
+          "weight": 2,
+          "signals": [
+            "both sides",
+            "client certificate",
+            "mutual",
+            "payment service",
+            "ordinary tls"
+          ]
+        }
+      ],
+      "wrong_answers": [
+        {
+          "answer": "TLS uses public-key encryption for all the data.",
+          "why_md": "Public-key cryptography is used in the handshake to authenticate and agree keys. The bulk data uses faster symmetric encryption."
+        },
+        {
+          "answer": "Inside a private network, encryption is unnecessary because 10.x addresses are unreachable from outside.",
+          "why_md": "Private addressing blocks direct reach from the internet. It does not stop an attacker who is already inside, or a misconfigured service, from reading or sending traffic."
+        }
+      ],
+      "follow_ups": [
+        {
+          "id": "f1",
+          "q": "The browser shows a padlock. Does that prove the payment service is secure?",
+          "trigger": "always",
+          "answer_md": "No. The padlock covers only the browser-to-proxy hop. Every later hop depends on Stubwhistle's own setup: plain HTTP to the app server, mTLS to the payment service, ordinary TLS to the provider.",
+          "signals": [
+            "only the first hop",
+            "browser to proxy",
+            "later hops"
+          ]
+        },
+        {
+          "id": "f2",
+          "q": "How does terminating TLS change what a layer-4 balancer could do instead?",
+          "trigger": "missed:r2",
+          "answer_md": "A layer-4 balancer can pass the encrypted bytes through to the servers. Then each server must hold the certificate and finish TLS itself, and the balancer cannot route by path.",
+          "signals": [
+            "pass through",
+            "server terminates",
+            "no path routing"
+          ]
+        },
+        {
+          "id": "f3",
+          "q": "The fan is on café Wi-Fi. What can the café still see of her visit?",
+          "trigger": "always",
+          "answer_md": "Addresses, ports, sizes and timing, and the server name unless Encrypted Client Hello hides it. ECH works only where the site publishes what it needs and the browser supports it, and it hides the name only, not the addresses or timing. The path, cookie, body and status are encrypted.",
+          "signals": [
+            "addresses",
+            "timing",
+            "server name",
+            "encrypted client hello",
+            "ech"
+          ]
+        },
+        {
+          "id": "f4",
+          "q": "What does a new TLS connection cost the Berlin fan in time?",
+          "trigger": "always",
+          "answer_md": "A full TLS 1.3 handshake adds one round trip on top of TCP's: 40 ms to eu-west. TLS 1.2 adds two, 80 ms. A connection that is already open pays neither, which is why Buy, on the page's connection, is quicker.",
+          "signals": [
+            "one round trip",
+            "40 ms",
+            "tls 1.2",
+            "80 ms",
+            "reused"
+          ]
+        }
+      ],
+      "est_minutes": 6
+    },
+    {
+      "id": "iq-design-onsale-path",
+      "tier": "design",
+      "difficulty": 4,
+      "kcs": [
+        "kc-three-tier",
+        "kc-dns-routing",
+        "kc-failover-capacity",
+        "kc-public-private-ip",
+        "kc-osi-l4-l7",
+        "kc-tls-termination",
+        "kc-http-status-codes",
+        "kc-http-retry-safety"
+      ],
+      "prompt": "Design the request path for Stubwhistle when a big show goes on sale: about 3,000 requests per second at the peak, two regions, 4 app servers per region (about 500 requests a second each), one PostgreSQL database. Walk from DNS to the database and say how the path protects itself from the spike.",
+      "probing_md": "Checks whether the candidate can combine the unit's pieces into one coherent path, give a reason for each layer, and use status codes and idempotency to handle overload, without inventing infrastructure the problem does not need.",
+      "model_answer_md": "**DNS:** the authoritative servers route by geolocation to the nearer region's edge proxy (us-east 203.0.113.10 and 2001:db8::10, eu-west 198.51.100.20) with a 300 s TTL. Health checks every 10 s drop a dead region after 3 misses, so in the worst case a region failure is fully seen 330 s later; a shorter TTL shrinks that at the cost of more DNS questions. **Edge proxy (layer 7):** terminates TLS for www.stubwhistle.example, reads the path, picks an app server and forwards plain HTTP on the private network. It limits each client and answers fans who refresh too fast with 429 and Retry-After, before any app or database work. **Static assets:** static.stubwhistle.example is an alias (CNAME) for the CDN's name, so the roughly 20 assets per page never reach the app tier. **Application tier:** four app servers per region on private 10.0.1.11-10.0.1.14, about 500 requests a second each, keeping no session in their own memory so that any of them can answer any request. At the 3,000/s peak each serves 375; if a region fails, the survivors get 750 each, and the overloaded app servers answer 503 rather than time out. **Purchases:** POST /orders carries an idempotency key; the app server saves the order as pending under a unique key, calls the payment service over mTLS, then marks it paid, so a resend cannot charge twice. The payment service reaches the outside provider through the NAT gateway. **Data tier:** the single PostgreSQL at 10.0.2.5 is shared by every request and is the single point of failure, so keep each request's database work small and protect it with the limits above.",
+      "rubric": [
+        {
+          "id": "r1",
+          "point": "Coherent tiers: browser, edge proxy in front of the app tier on private addresses, then the data tier",
+          "weight": 2,
+          "signals": [
+            "presentation",
+            "application tier",
+            "data tier",
+            "private",
+            "edge proxy"
+          ]
+        },
+        {
+          "id": "r2",
+          "point": "DNS geolocation routing with the TTL trade-off and the failover window (30 s + 300 s)",
+          "weight": 2,
+          "signals": [
+            "geolocation",
+            "nearest region",
+            "ttl",
+            "330",
+            "health check"
+          ]
+        },
+        {
+          "id": "r3",
+          "point": "Layer-7 proxy terminates TLS and answers 429 per client; overloaded app servers answer 503",
+          "weight": 3,
+          "signals": [
+            "layer 7",
+            "terminate tls",
+            "rate limit",
+            "429",
+            "503",
+            "retry-after"
+          ]
+        },
+        {
+          "id": "r4",
+          "point": "Safe purchase: idempotency key, pending order under a unique key before the payment call, then paid",
+          "weight": 3,
+          "signals": [
+            "idempotency key",
+            "double charge",
+            "pending",
+            "unique"
+          ]
+        },
+        {
+          "id": "r5",
+          "point": "Back-of-the-envelope load: 375 per server normally, 750 on failover against about 500; the database is the bottleneck",
+          "weight": 2,
+          "signals": [
+            "375",
+            "750",
+            "500",
+            "per server",
+            "bottleneck",
+            "single point of failure"
+          ]
+        },
+        {
+          "id": "r6",
+          "point": "Keeps static assets off the app tier with the CDN alias",
+          "weight": 1,
+          "signals": [
+            "cdn",
+            "cname",
+            "static assets"
+          ]
+        }
+      ],
+      "wrong_answers": [
+        {
+          "answer": "Point DNS straight at the app servers' IPs and skip the proxy.",
+          "why_md": "The app servers have private addresses that cannot be reached from the internet. Even with public addresses, you would lose central TLS termination, path routing and rate limiting."
+        },
+        {
+          "answer": "Return 500 whenever load is high.",
+          "why_md": "500 means an unexpected server bug. Use 503 (with Retry-After) for overload so that clients and monitoring can tell the two apart, and use 429 for single clients sending too much."
+        }
+      ],
+      "follow_ups": [
+        {
+          "id": "f1",
+          "q": "eu-west goes down mid-sale. What happens to European fans, and how fast?",
+          "trigger": "always",
+          "answer_md": "The health checks need up to 30 s to drop eu-west, and cached copies of its address can live up to 300 s more: up to 330 s of fans sent to a dead address. us-east's four servers then get 750 requests a second each against about 500, so about 1,000 a second are turned away with 503 unless it has spare servers. Failover moves traffic, not capacity.",
+          "signals": [
+            "health check",
+            "330",
+            "cached",
+            "750",
+            "503",
+            "capacity"
+          ]
+        },
+        {
+          "id": "f2",
+          "q": "Where in this path could you return a cheap 'you're in the queue' page instead of hitting the database?",
+          "trigger": "missed:r3",
+          "answer_md": "At the edge proxy or in the app tier, before any database query. The response could be a cached or static page, perhaps with Retry-After, so the database sees only admitted traffic.",
+          "signals": [
+            "edge",
+            "before the database",
+            "static",
+            "queue"
+          ]
+        },
+        {
+          "id": "f3",
+          "q": "Which component sees the path /orders, and which see only addresses and ports?",
+          "trigger": "missed:r1",
+          "answer_md": "The layer-7 edge proxy (after it decrypts TLS) and the app servers see the path. Routers, NAT and any layer-4 device see only addresses and ports.",
+          "signals": [
+            "layer 7",
+            "after it decrypts",
+            "layer 4",
+            "ports"
+          ]
+        }
+      ],
+      "est_minutes": 15
+    }
+  ],
+  "cases": [
+    {
+      "id": "onsale-refresh-storm",
+      "title": "The on-sale refresh storm",
+      "domain": "ticketing / e-commerce",
+      "archetype": true,
+      "context_md": "A ticket site in the style of Stubwhistle opens sales for a big show at 10:00. Thousands of fans hold the refresh key down on the event page. Traffic reaches the peak of about 3,000 requests per second, and a few clients with auto-refresh scripts send far more than a human could. The app servers answer more and more slowly, and some checkouts time out.",
+      "pipeline": [
+        {
+          "step": "DNS",
+          "detail": "Geolocation routing sends each fan to the nearer region's edge proxy; the TTL is 300 s."
+        },
+        {
+          "step": "Edge proxy (L7)",
+          "detail": "Terminates TLS, reads the path and forwards plain HTTP to 4 app servers per region on private 10.0.1.x addresses."
+        },
+        {
+          "step": "App tier",
+          "detail": "Renders GET /events/42 and handles POST /orders."
+        },
+        {
+          "step": "Data tier",
+          "detail": "Every page render and order reads or writes the single PostgreSQL database at 10.0.2.5."
+        }
+      ],
+      "numbers": [
+        {
+          "label": "Peak request rate",
+          "value": "3,000 rps",
+          "note": "Across both regions."
+        },
+        {
+          "label": "App servers",
+          "value": "8 (4 per region)"
+        },
+        {
+          "label": "Limit per app server",
+          "value": "500 rps"
+        },
+        {
+          "label": "Average load per server if split evenly",
+          "value": "375 rps",
+          "note": "3,000 ÷ 8."
+        },
+        {
+          "label": "Load per server if one region takes all traffic",
+          "value": "750 rps",
+          "note": "3,000 ÷ 4: over the 500 rps limit, so about 1,000 rps are turned away with 503."
+        },
+        {
+          "label": "Assets per event page",
+          "value": "about 20",
+          "note": "Served from static.stubwhistle.example (CNAME to a CDN)."
+        }
+      ],
+      "decision": {
+        "prompt_md": "Answers are getting slower and the database is close to its limit. What do you change first on the request path?",
+        "options": [
+          {
+            "id": "a",
+            "md": "Limit each client at the edge proxy: answer clients over the limit with **429** and Retry-After, and have overloaded app servers answer **503** rather than time out.",
+            "verdict": "best",
+            "outcome_md": "Abusive refreshers are stopped at the edge before they cost any app or database work. Normal fans get answers instead of timeouts, and clients get a clear signal about whose problem it is (4xx client, 5xx server)."
+          },
+          {
+            "id": "b",
+            "md": "Add more app servers in each region.",
+            "verdict": "viable",
+            "outcome_md": "Helps if the app tier is the limit, but every extra server still queries the single PostgreSQL database, so the real bottleneck moves rather than disappears, and abusive clients still get through."
+          },
+          {
+            "id": "c",
+            "md": "Raise the DNS TTL to 1 day so fewer DNS queries are made.",
+            "verdict": "trap",
+            "outcome_md": "DNS lookups are not the load; HTTP requests are. A long TTL also means that if a region fails mid-sale, fans keep being sent to it for up to a day."
+          },
+          {
+            "id": "d",
+            "md": "Return 500 to a random half of requests to shed load.",
+            "verdict": "trap",
+            "outcome_md": "500 signals an unexpected bug, which confuses clients and alerting. Random shedding also hurts normal fans as much as scripts. Use 429 per client and 503 for real overload."
+          }
+        ]
+      },
+      "failure_modes": [
+        "refresh-flood",
+        "database-saturation",
+        "timeouts-instead-of-503",
+        "wrong-status-class"
+      ],
+      "lessons_md": "Protect the path at the earliest layer that can tell requests apart. A layer-7 edge proxy can rate-limit per client and answer with 429 before any app or database work happens. Use 503 for real overload, so clients can tell their own mistakes (4xx) from server trouble (5xx). Keep static assets on the CDN so they never touch the app tier."
+    },
+    {
+      "id": "checkout-double-charge",
+      "title": "The double charge after a checkout timeout",
+      "domain": "ticketing / payments",
+      "archetype": true,
+      "context_md": "During an on-sale, POST /orders sometimes takes longer than the checkout script's 10-second timeout. The script in the fan's browser then sends the same POST once more. Support tickets arrive from fans charged twice for the same seats. App servers call Stubwhistle's payment service over mTLS; the payment service charges the card through the outside payment provider, out through the NAT gateway.",
+      "pipeline": [
+        {
+          "step": "Browser",
+          "detail": "The checkout script sends POST /orders with the seat selection, waits 10 s, and sends it once more if no reply has come."
+        },
+        {
+          "step": "Edge proxy",
+          "detail": "Terminates TLS and forwards plain HTTP to an app server."
+        },
+        {
+          "step": "App server",
+          "detail": "Writes the order to PostgreSQL and calls the payment service, which charges the card through the outside provider."
+        },
+        {
+          "step": "Response",
+          "detail": "201 Created, if it arrives before the script gives up."
+        }
+      ],
+      "numbers": [
+        {
+          "label": "Client timeout",
+          "value": "10 s",
+          "note": "Scenario assumption."
+        },
+        {
+          "label": "Automatic retries",
+          "value": "1",
+          "note": "So one slow request can become 2 orders."
+        },
+        {
+          "label": "Expected success status",
+          "value": "201 Created"
+        }
+      ],
+      "decision": {
+        "prompt_md": "How do you stop double charges while still letting fans retry?",
+        "options": [
+          {
+            "id": "a",
+            "md": "The browser's script makes one idempotency key per tap on Buy and sends it on every resend. The app server saves the order as *pending* with the key under a unique constraint, asks the payment service to charge with the same key, marks the order *paid* and replies 201. A repeat with a known key gets the stored result.",
+            "verdict": "best",
+            "outcome_md": "A resend after a lost reply returns the original order and charges nothing more, and a request that really failed can still be sent again. The unique constraint also covers two copies that arrive at the same moment, and a crash between the charge and *paid* is recovered by asking the payment service again with the same key."
+          },
+          {
+            "id": "b",
+            "md": "Turn off the script's automatic resend for POST /orders and show 'check your orders' after a timeout.",
+            "verdict": "viable",
+            "outcome_md": "Stops automatic duplicates, but a fan who taps Buy again by hand can still be charged twice. It also makes the fan do the work of finding out what happened."
+          },
+          {
+            "id": "c",
+            "md": "Make the purchase a GET /buy?seat=… so it is idempotent.",
+            "verdict": "trap",
+            "outcome_md": "Calling it GET does not make the action idempotent: it still charges a card each time. GET must not change state, and prefetchers or caches could trigger purchases."
+          },
+          {
+            "id": "d",
+            "md": "Raise the client timeout to 60 s.",
+            "verdict": "trap",
+            "outcome_md": "Timeouts become rarer, but a lost reply or a dropped connection still leads to a resend and a second charge. Fans also stare at a spinner for a minute."
+          }
+        ]
+      },
+      "failure_modes": [
+        "non-idempotent-retry",
+        "lost-response",
+        "concurrent-duplicate"
+      ],
+      "lessons_md": "A timeout does not tell you whether the server acted. GET, PUT and DELETE have the same effect when repeated; POST does not. To make a resend safe, give each user action an idempotency key, save it under a unique constraint in the data tier before doing the work, and pass it to the payment step too."
+    }
+  ],
+  "tests": {
+    "unit": "unit-test@1",
+    "forms": [
+      "A",
+      "B"
+    ]
+  },
+  "est_min": 118
+}
