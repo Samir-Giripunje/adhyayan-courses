@@ -1,47 +1,927 @@
 {
   "schema": "adhy.topic/2",
   "id": "sd-server-memory-estimate",
-  "version": 1,
+  "version": 2,
   "title": "Estimating servers and hot-data memory",
   "size": "standard",
-  "est_min": 20,
+  "est_min": 27,
   "kcs": [
     {
       "id": "kc-server-count",
-      "version": 1,
-      "statement": "Servers needed ≈ peak QPS ÷ sustainable QPS per server, rounded up with headroom (e.g. run at ≤ 70% utilisation)."
+      "version": 2,
+      "statement": "Servers needed = peak requests a second ÷ what one server may carry (its limit × the team's utilisation ceiling, such as 70%, a rule of thumb rather than a standard), rounded up; counted from the peak, not the average; and a count of machines is checked with the exact day."
     },
     {
       "id": "kc-hot-data-memory",
-      "version": 1,
-      "statement": "Cache memory ≈ number of distinct hot objects × average cached-object size, plus metadata and replication overhead; the hot set is estimated from unique-object counts and popularity (e.g. the most-read 20% of distinct objects), because counting every read request double-counts repeated reads of the same object."
+      "version": 2,
+      "statement": "Hot-data memory = the number of different hot items × the bytes each takes, not requests × bytes, since repeat reads of one item need one place; the hot share is an assumption to check, overhead and a second copy are suppositions, and the result is compared with one machine's memory and kept apart from storage."
     }
   ],
   "mode_hint": "prediction",
+  "mode": "prediction",
   "requires": [
     "sd-qps-estimate"
   ],
   "suggests": [
+    "sd-bandwidth-estimate",
     "sd-latency-throughput"
   ],
-  "confusable_with": [],
+  "confusable_with": [
+    "sd-storage-estimate"
+  ],
   "introduces": [
-    "server count estimate",
-    "80/20 rule",
+    "utilisation",
+    "headroom",
+    "hot set",
     "memory estimate"
   ],
   "uses": [
     "peak qps",
-    "throughput",
+    "bandwidth",
     "little's law"
   ],
+  "misconceptions": [
+    {
+      "id": "mc-servers-average",
+      "statement": "Size the fleet for the average request rate; the peak is only a spike.",
+      "tags": [
+        "kc-server-count"
+      ]
+    },
+    {
+      "id": "mc-servers-round-down",
+      "statement": "A fractional server count can be rounded down, or 12.9 servers is close enough to 12.",
+      "tags": [
+        "kc-server-count"
+      ]
+    },
+    {
+      "id": "mc-memory-requests-times-bytes",
+      "statement": "Hot memory is a share of the day's requests times the bytes each, so repeat reads count again.",
+      "tags": [
+        "kc-hot-data-memory"
+      ]
+    },
+    {
+      "id": "mc-memory-all-data",
+      "statement": "Memory should hold everything that is stored, or a share of all of it.",
+      "tags": [
+        "kc-hot-data-memory"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "utilisation",
+      "md": "The share of a server's capacity in use. Clipcast's team keeps it to 70% at the peak."
+    },
+    {
+      "term": "headroom",
+      "md": "The share of a server's capacity left unused, kept for bunched arrivals and for a machine that fails."
+    },
+    {
+      "term": "memory estimate",
+      "md": "An estimate of the memory a system's hot data needs: the number of different hot items × the bytes each takes, compared with one machine's memory."
+    },
+    {
+      "term": "hot set",
+      "md": "The small part of the data that most requests read, such as the records of the busiest recent clips. It is sized as different items × bytes each."
+    }
+  ],
+  "format": "before-pain-after",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-queue",
+      "form": "pick",
+      "prompt_md": "From *Latency, throughput and bandwidth: how long one request takes, and how many finish*: a server is asked for more requests a second than it can finish. What happens to the extra ones?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "They wait in a queue, so waits grow",
+            "why_md": "Work arrives faster than it finishes, so it waits if the server buffers it, and may be turned away if not.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "The server finishes them faster",
+            "why_md": "A server's limit is its limit. It does not speed up under load."
+          },
+          {
+            "id": "c",
+            "md": "The network answers them instead",
+            "why_md": "The network carries requests. It does not answer them."
+          }
+        ]
+      },
+      "explain_md": "More arrivals than finishes make a queue, or refusals. This lesson counts servers with spare room, so that bursts at the peak are easier to absorb."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-links",
+      "form": "pick",
+      "prompt_md": "From *Estimating ingress and egress bandwidth*: at the peak, Clipcast's clips needed about 72 links at full speed and its requests about 13 servers. What did that decide?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Serve clips from copies near viewers, and leave the app servers the small metadata requests",
+            "why_md": "The bytes, not the request count, decided how clips are served.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "Buy 72 app servers, one for each link",
+            "why_md": "That pays for machines to answer few requests. The bytes are better served from elsewhere."
+          },
+          {
+            "id": "c",
+            "md": "Nothing: 13 servers carry everything",
+            "why_md": "13 servers answer the requests, but their links could not carry the clips."
+          }
+        ]
+      },
+      "explain_md": "The clips come from copies near viewers, so Clipcast's app servers answer only the metadata requests. Those servers are what this lesson counts."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-how-many-servers-does-clipcast-need",
+      "title": "How many servers does Clipcast need?",
+      "sitting": {
+        "title": "Why servers are counted at the peak",
+        "recap": {
+          "ask": "Clipcast peaks at 18,060 requests a second. How do you count its servers, and what do you check?",
+          "points": [
+            "Servers = peak requests a second ÷ (one server's limit × the ceiling), rounded up.",
+            "Count at the peak: a fleet sized for the average is overwhelmed each evening.",
+            "A count of machines needs the exact day too: 13 rough, 15 exact."
+          ],
+          "pitfall": "Dividing the average by the limit, or rounding 12.9 down to 12."
+        }
+      },
+      "md": "*Estimating ingress and egress bandwidth* ended on a loose number. It divided Clipcast's peak requests by what one server may carry, called it about 13 servers, and left the working to this lesson: why servers run at 70%, why a count rounds up, and what the exact day does to it. The memory Clipcast's busiest data needs comes after.\n\nThese app servers answer the small metadata requests. Every view reads its clip's 1 KB record and every upload writes one, so each is one request. The rates are pinned below, from a rough day of 100,000 seconds. A teammate counts the fleet from the average: 6,020 ÷ 1,400 is 4.3, so 5 servers.\n\nBefore checking that, predict what happens when the evening peak arrives.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Numbers this part uses",
+          "columns": [
+            "Input",
+            "Value",
+            "Where it comes from"
+          ],
+          "rows": [
+            [
+              "Requests on an average second",
+              "6,020 a second",
+              "6,000 views and 20 uploads, from *Estimating QPS and peak QPS*"
+            ],
+            [
+              "Requests at the evening peak",
+              "18,060 a second",
+              "18,000 views and 60 uploads, one request each, if both peak together"
+            ],
+            [
+              "One server's limit",
+              "2,000 a second",
+              "The card: a load-test figure for Clipcast's request mix"
+            ],
+            [
+              "The team's ceiling",
+              "70%, so 1,400 a second",
+              "The card: a rule of thumb"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-guess-fleet",
+        "form": "pick",
+        "prompt_md": "Guess first: there are no marks. At the evening peak, about how many requests a second must each of the 5 servers answer?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "About 1,200",
+              "why_md": "That is each server's share of the average, 6,020 ÷ 5.",
+              "misconception": "mc-servers-average"
+            },
+            {
+              "id": "b",
+              "md": "About 2,000",
+              "why_md": "That is a server's limit. The peak load is higher than that."
+            },
+            {
+              "id": "c",
+              "md": "About 3,600",
+              "why_md": "18,060 ÷ 5 is 3,612, nearly double a server's limit.",
+              "correct": true
+            },
+            {
+              "id": "d",
+              "md": "About 18,000",
+              "why_md": "That is the whole peak on one server. The five share it."
+            }
+          ]
+        },
+        "explain_md": "The peak's 18,060 requests are shared by 5 servers: about 3,600 each."
+      },
+      "guess": true,
+      "after_md": "About 3,600 each, which is 181% of a server's 2,000 limit. Five servers can answer 10,000 requests a second even at their limit, so 8,060 a second have nowhere to go. They queue, or are turned away, and viewers feel a stalled app. On an average second the same five run at 60% and nobody notices, which is why this mistake hides until the first busy evening. A fleet is counted from the peak. The next screen turns that into a method."
+    },
+    {
+      "id": "s-peak-over-what-one-server-may-carry",
+      "title": "Peak requests over what one server may carry",
+      "introduces": [
+        "utilisation",
+        "headroom"
+      ],
+      "md": "The method has two numbers and one division. The first is the peak load, the busiest the fleet must answer: for Clipcast, the 18,060 requests a second you just shared out. The second is what one server may carry, and that is not its limit. It is its limit times a ceiling the team sets for **utilisation**, the share of a server's capacity in use. The share left unused is **headroom**. Clipcast keeps servers to 70% at the peak, so one server counts as 2,000 × 0.7 = 1,400 requests a second.\n\nServers needed is the peak load divided by what one server may carry, rounded up. *Estimating ingress and egress bandwidth* did this in one line; the table does it in full. The clips' bytes went to links and copies near viewers, so they are not counted again. On the rough day that is 13; check it against the exact day before ordering machines, later in this lesson.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The method on Clipcast",
+          "columns": [
+            "Step",
+            "Clipcast",
+            "What it says"
+          ],
+          "rows": [
+            [
+              "Peak load",
+              "18,000 views + 60 uploads = 18,060 a second",
+              "Each view reads a record; each upload writes one"
+            ],
+            [
+              "One server may carry",
+              "2,000 × 70% = 1,400 a second",
+              "Its limit times the ceiling"
+            ],
+            [
+              "Servers needed",
+              "18,060 ÷ 1,400 = 12.9, so 13",
+              "Round up to whole machines"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-why-70-and-why-round-up",
+      "title": "Why 70%, and why round up",
+      "md": "A ceiling of 70% is a team's rule of thumb, not a standard, and it has three reasons. Requests do not arrive evenly: the peak is an hour's average, and some seconds inside it bring more. Headroom makes those bursts easier to absorb, because a server near its limit builds a queue and waits grow, as *Latency, throughput and bandwidth: how long one request takes, and how many finish* showed. And machines fail, so the others must take their share.\n\nYou cannot run 0.9 of a server, and rounding 12.9 down to 12 leaves each at 75%, over the ceiling. The table runs three plans at the peak, each figure a share of one server's 2,000 limit. With 13, losing one leaves 12 sharing the requests at 75%: over the ceiling, but under the limit, so they can still carry the estimated peak. How a fleet plans for that spare is taught in *Vertical vs horizontal scaling*.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Three plans for the 18,060 peak",
+          "columns": [
+            "Plan",
+            "Servers",
+            "At the peak",
+            "One lost, the rest sharing the requests"
+          ],
+          "rows": [
+            [
+              "Counted at the 2,000 limit (no ceiling)",
+              "10",
+              "90% of its limit",
+              "100.3%: over its limit"
+            ],
+            [
+              "70% ceiling, rounded down",
+              "12",
+              "75%",
+              "82%"
+            ],
+            [
+              "70% ceiling, rounded up",
+              "13",
+              "69%",
+              "75%"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-try-it-on-a-smaller-site",
+      "title": "Try it on a smaller site",
+      "md": "Now do it yourself, on a smaller case where the arithmetic is short enough for paper; no calculator is needed anywhere in this lesson. Cardloft, a recipe-card site, gets far less traffic than Clipcast. Count its card views and its new cards together, since each is one request, as views and uploads were for Clipcast.\n\nThe question supposes a peak multiple and a server speed for Cardloft, for this exercise only. It also fixes the day. Work in the method's order: the average load, then the peak, then what one server may carry, then the division.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-cardloft-servers",
+        "form": "number",
+        "prompt_md": "Cardloft gets 10 million card views and 1 million new cards a day, one request each. Use a rough day of 100,000 seconds, a supposed 3× peak, and servers answering 250 a second, run at 70%. How many servers?",
+        "spec": {
+          "typed": true,
+          "answer": 2,
+          "unit": "servers",
+          "tolerance": 0,
+          "common_wrong": [
+            {
+              "value": 3,
+              "why_md": "That is the exact day's count. This question fixes the rough day: the peak is 330, and 330 ÷ 175 is 1.89."
+            },
+            {
+              "value": 1,
+              "why_md": "That comes from the average (110 ÷ 175 is 0.63) or from rounding 1.89 down. One server would be asked 330 at the peak, over its 250."
+            },
+            {
+              "value": 1.89,
+              "why_md": "That is the division before rounding. A count of machines is a whole number: round up."
+            },
+            {
+              "value": 19,
+              "why_md": "That drops four zeros instead of five. 11 million ÷ 100,000 is 110 a second, so the peak is 330."
+            }
+          ]
+        },
+        "explain_md": "Average: 11 million ÷ 100,000 = 110 a second; peak 330. One server counts at 250 × 0.7 = 175. 330 ÷ 175 = 1.89, rounded up: 2.",
+        "carry": "Cardloft's servers, rough day"
+      },
+      "after_md": "2 servers: 330 ÷ 175 is 1.89, and a count of machines rounds up. Check it: the two share the 330, 165 each, 66% of the 250 they answer, under the ceiling. The usual slip sizes by the average: 110 ÷ 175 is 0.63, so 1 server, which the peak would load to 132% of its limit. Rounding 1.89 down gives the same 1. Now try the exact day. The peak becomes 382, and 382 ÷ 175 is 2.18, which rounds up to 3. Same traffic, one more machine."
+    },
+    {
+      "id": "s-checking-the-rough-day",
+      "title": "Checking the rough day",
+      "md": "Back to Clipcast, and an interviewer's likely follow-up: you rounded the day, so is 13 enough? *Back-of-the-envelope estimation and powers of ten* priced the rough day at rates about 14% low, and said to use the exact day when the difference could change a capacity decision. A count of machines is that case. With 86,400 seconds instead of 100,000, the peak is 18,060 × 100,000 ÷ 86,400 ≈ 20,903 requests a second. Divide, then round the machine count up: 20,903 ÷ 1,400 is 14.9, so 15 servers, two more. On 13 machines that peak would run each at 80%, over the ceiling.\n\nSay both: about 13 on a rough day, 15 on the exact one, so plan for 15. Links count the same way: *Estimating ingress and egress bandwidth* found about 83 for the exact day. Unrounded that is about 83.3 full-speed link equivalents, so 84 whole links. Check any machine count with the exact day, and round up.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Rough day and exact day",
+          "columns": [
+            "Day",
+            "Peak requests",
+            "÷ 1,400",
+            "Servers"
+          ],
+          "rows": [
+            [
+              "Rough, 100,000 seconds",
+              "18,060 a second",
+              "12.9",
+              "13"
+            ],
+            [
+              "Exact, 86,400 seconds",
+              "20,903 a second",
+              "14.9",
+              "15"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-how-much-memory-for-the-hot-records",
+      "title": "How much memory for the hot records?",
+      "sitting": {
+        "title": "Hot-data memory, then the whole estimate",
+        "recap_md": "You counted Clipcast's servers: the peak, 18,060 requests a second, divided by what one server may carry, 2,000 × 70% = 1,400, rounded up: 13 on a rough day and 15 on the exact one. Sizing for the average would have asked five servers for 181% of their limit. Next: memory, which is counted differently."
+      },
+      "introduces": [
+        "hot set"
+      ],
+      "md": "Servers settled, the estimate turns to memory. *Estimating storage per year* kept every clip's record for five years, about 11 TB in all copies, and left the hot part to be sized here. Clipcast keeps its most-read records in memory, so a view whose record is there skips the read from the store on disk. The small part of the data that most requests read is the **hot set**, and the store that holds it in memory is a cache, which *Cache hits, misses and hit ratio* teaches later. Here you only size it.\n\nThe card says what is hot: the busiest fifth of the clips uploaded in the last 30 days, whose 1 KB records sit in memory. Sizes count in thousands, so 1 GB is a million KB. The interviewer asks how much memory that is. Commit to a feel for the size before the next screens work it out.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Numbers for the hot set",
+          "columns": [
+            "Input",
+            "Value",
+            "Where it comes from"
+          ],
+          "rows": [
+            [
+              "Views a day",
+              "600 million",
+              "*Estimating QPS and peak QPS*"
+            ],
+            [
+              "New clips a day",
+              "2 million",
+              "The same lesson"
+            ],
+            [
+              "A clip's metadata record",
+              "1 KB",
+              "The card"
+            ],
+            [
+              "What is hot",
+              "The busiest 20% of the last 30 days' clips",
+              "The card: an assumption"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-guess-memory",
+        "form": "pick",
+        "prompt_md": "Guess first: there are no marks. About how much memory do the hot clips' records need?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "About 1 GB",
+              "why_md": "That would be about a million records. The last 30 days hold 60 million clips."
+            },
+            {
+              "id": "b",
+              "md": "About 12 GB",
+              "why_md": "Right: 12 million records of 1 KB.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "About 120 GB",
+              "why_md": "That is 120 million reads: a fifth of a day's views, not of clips.",
+              "misconception": "mc-memory-requests-times-bytes"
+            },
+            {
+              "id": "d",
+              "md": "About 730 GB",
+              "why_md": "That is 730 million records: a fifth of every clip kept for five years.",
+              "misconception": "mc-memory-all-data"
+            }
+          ]
+        },
+        "explain_md": "30 days × 2 million = 60 million clips; a fifth is 12 million; × 1 KB = 12 GB."
+      },
+      "guess": true,
+      "after_md": "About 12 GB. The tempting answer is 120 GB, a fifth of a day's 600 million views times 1 KB. It feels natural, because both numbers sit on the card, but you counted reads, and memory holds each different record once."
+    },
+    {
+      "id": "s-count-different-clips-not-requests",
+      "title": "What the memory must hold",
+      "introduces": [
+        "memory estimate"
+      ],
+      "md": "Memory holds things, not requests. A clip's record needs one place in memory however many times it is read: a record read ten times is still one record. So a **memory estimate**, the memory the hot data needs, is the number of different hot items times the bytes each one takes.\n\nA fifth of the day's views gives 120 million reads. That is ten times the 12 million distinct records the cache holds, and a popular clip can account for many reads while taking one place in memory. Take a fifth of the five-year catalogue instead and you get 730 GB, because that counts clips outside the chosen hot window. Start with the clips in that window, then count each hot record once. An interviewer who hears 120 GB will say, **\"You counted requests, not clips.\"** Know which you counted, and say it.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Three ways to count the hot records",
+          "columns": [
+            "What you count",
+            "How many",
+            "Memory"
+          ],
+          "rows": [
+            [
+              "A fifth of a day's view requests",
+              "120 million",
+              "120 GB: repeat reads counted"
+            ],
+            [
+              "A fifth of every clip kept 5 years",
+              "730 million",
+              "730 GB: clips outside the window"
+            ],
+            [
+              "A fifth of the last 30 days' clips",
+              "12 million",
+              "12 GB: each clip once"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-what-the-12-gb-decides",
+      "title": "What the 12 GB decides",
+      "md": "The 12 GB decides how many machines hold the hot records. A view skips the read from the store when its record is in the cache. Two suppositions make it more realistic. A cache stores more than the record itself, so suppose each entry takes twice the record's size: 24 GB. And if the one cache machine failed, the in-memory copy would be gone, though the records stay in the store, so suppose a second copy on another machine: 24 GB on each of two machines, 48 GB in all. The card gives a cache server 64 GB, so 24 GB takes 37.5% of one. It fits, with room.\n\nThe 20% hot share is an assumption you were handed, and *Cache hits, misses and hit ratio* shows how a real cache measures it. The same 12 million hot clips are also 60 TB of video, about 938 cache servers' worth. Clips are not a memory job.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "What fits one 64 GB cache server",
+          "columns": [
+            "What",
+            "Size",
+            "One 64 GB server?"
+          ],
+          "rows": [
+            [
+              "The hot records",
+              "12 GB",
+              "Fits, about 19%"
+            ],
+            [
+              "With twice the record's size per entry (supposed)",
+              "24 GB",
+              "Fits, 37.5%"
+            ],
+            [
+              "With a second copy on another machine (supposed)",
+              "24 GB on each of two",
+              "Fits, 37.5% each"
+            ],
+            [
+              "The hot clips' own video",
+              "60 TB",
+              "No: about 938 servers"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-a-hot-set-for-a-notes-app",
+      "title": "A hot set for a notes app",
+      "md": "Size a hot set yourself, on a product you have not met. The notes app in the question keeps its hot notes' records in a cache, as Clipcast does, and the steps are the ones you just watched: the items made in the hot window, the hot share of them, then the bytes each. Paper is enough.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-notes-memory",
+        "form": "number",
+        "prompt_md": "A notes app makes 100,000 notes and gets 90 million note views a day. Its cache holds the records of the busiest 20% of the last 30 days' notes, 2 KB each. How many GB of memory?",
+        "spec": {
+          "typed": true,
+          "answer": 1.2,
+          "unit": "GB",
+          "rel_tolerance": 0.05,
+          "common_wrong": [
+            {
+              "value": 36,
+              "why_md": "That is 20% of the 90 million views × 2 KB. It counts view requests, not different notes."
+            },
+            {
+              "value": 6,
+              "why_md": "That holds all 3 million notes of the last 30 days. Only the busiest fifth are hot."
+            },
+            {
+              "value": 0.04,
+              "why_md": "That is one day's hot notes. The hot window is 30 days."
+            },
+            {
+              "value": 1200,
+              "why_md": "That looks like MB. The box asks for GB, and 1 GB is 1,000 MB."
+            }
+          ]
+        },
+        "explain_md": "100,000 × 30 = 3 million notes; a fifth is 600,000; × 2 KB = 1,200 MB = 1.2 GB.",
+        "carry": "The notes app's hot memory"
+      },
+      "after_md": "1.2 GB: 100,000 × 30 × 20% is 600,000 distinct notes, × 2 KB. The 90 million views never entered the sum. Daily views measure total reading activity, not how many different notes there are. If you got 36 GB, you multiplied requests by bytes, the slip this lesson is about. And 1.2 GB fits easily in a 64 GB cache machine like Clipcast's, under 2% of it, so for this app memory is no problem at all."
+    },
+    {
+      "id": "s-storage-and-memory-side-by-side",
+      "title": "Storage and memory, side by side",
+      "md": "Clipcast now has two very different totals. Storage, from *Estimating storage per year*, is every byte kept, for years, in every copy: about 55 PB. Hot memory is the few records read most: 12 GB. The first is millions of times the second. They answer different questions: what must we keep, and what must we hold close for fast reads.\n\nA second contrast. Peak rates scale with the daily volume and the peak multiple, so servers and links are recounted from them: recalculate and round up, never multiply the count. Totals do not peak. With the daily volume, the bytes each and the hot share held fixed, neither the 10 TB a day of clips (one copy) nor the 12 GB of hot records changes: a busy evening reads the same clips more often, not more clips.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Two totals",
+          "columns": [
+            "Question",
+            "What it counts",
+            "Clipcast",
+            "If only the peak multiple rises"
+          ],
+          "rows": [
+            [
+              "Storage",
+              "Every byte kept 5 years, all copies",
+              "About 55 PB",
+              "Unchanged: a total of what is kept"
+            ],
+            [
+              "Hot-data memory",
+              "Different hot records, once each",
+              "12 GB; 24 GB with overhead",
+              "Unchanged while the same share stays hot"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-clipcasts-whole-estimate-aloud",
+      "title": "Clipcast's whole estimate, aloud",
+      "md": "In an interview, estimation takes about five minutes, and then you start drawing, as *The system design interview framework* set out. The interviewer says: **\"Walk me through Clipcast's numbers, and tell me what each one decides.\"**\n\nTreat this as a rehearsal that uses your earlier results. The card is pinned below with what earlier lessons found. Say the whole estimate in order: requests a second, storage, bandwidth, servers, memory. Give each number with its unit and the day you used, say what it decides, and name an assumption you would check. Show the server and memory sums briefly, since you worked them in this lesson. About eight sentences is the right length. Use a rough day and the card's peak, and paper if you need it. Expect a push after your first answer.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Clipcast's card",
+          "columns": [
+            "Fact",
+            "Value"
+          ],
+          "rows": [
+            [
+              "Daily users",
+              "20 million"
+            ],
+            [
+              "Per user a day",
+              "30 views, 0.1 uploads"
+            ],
+            [
+              "A clip, its record",
+              "5 MB, 1 KB; views read it, uploads write one"
+            ],
+            [
+              "Kept",
+              "5 years, in 3 copies"
+            ],
+            [
+              "One app server",
+              "2,000 requests a second, run at no more than 70%"
+            ],
+            [
+              "One link, one cache server",
+              "10 Gbps, 64 GB"
+            ],
+            [
+              "Hot data in memory",
+              "The busiest 20% of the last 30 days' clips"
+            ],
+            [
+              "Peak",
+              "3 times the average, for rates only"
+            ]
+          ]
+        },
+        {
+          "type": "compare",
+          "title": "Found in earlier lessons",
+          "columns": [
+            "Number",
+            "Value",
+            "From"
+          ],
+          "rows": [
+            [
+              "Clips a day, one copy",
+              "10 TB",
+              "*Estimating storage per year*"
+            ],
+            [
+              "Kept after 5 years, all copies",
+              "About 55 PB",
+              "The same lesson"
+            ],
+            [
+              "Bandwidth at the peak",
+              "720 Gbps out, 2.4 Gbps in",
+              "*Estimating ingress and egress bandwidth*"
+            ],
+            [
+              "One 10 Gbps link",
+              "250 clips a second",
+              "The same lesson"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-whole-estimate",
+        "form": "open",
+        "prompt_md": "Say Clipcast's whole estimate: requests, storage, bandwidth, servers and memory, each with its unit and what it decides, the server and memory sums shown briefly, and one assumption you would check.",
+        "spec": {
+          "lines": 10,
+          "rubric": [
+            {
+              "id": "rates",
+              "md": "Rates: about 18,000 views and 60 uploads a second at the peak (6,000 and 20 on average), on a rough day."
+            },
+            {
+              "id": "storage",
+              "md": "Storage: 10 TB a day, about 55 PB in three copies, not multiplied by the peak; a store for large files over many machines."
+            },
+            {
+              "id": "bandwidth",
+              "md": "Bandwidth: about 720 Gbps out and 2.4 in; 250 clips a link, so clips come from copies near viewers."
+            },
+            {
+              "id": "servers-memory",
+              "md": "Servers about 13 (18,060 ÷ 1,400, rounded up; 15 on the exact day); hot records about 12 GB, one cache server."
+            },
+            {
+              "id": "decide",
+              "md": "Says what each number decides (fleet, storage, serving, cache) and names an assumption to check, such as the 3× peak or the hot share."
+            }
+          ],
+          "model_md": "Its 20 million users make 600 million views and 2 million uploads a day. On a rough day that is 6,000 views and 20 uploads a second, and 18,000 and 60 at the 3× peak. Each clip is 5 MB: 10 TB a day in one copy, about 55 PB after five years in three copies, so durable storage needs a store built for large files and spread over many machines, not one database. At the peak 18,000 clips leave each second, 720 Gbps, against 2.4 in. One 10 Gbps link carries 250 clips a second, so 72 full-speed links, far more than the 13 servers need: clips come from copies near viewers. The 18,060 requests ÷ 1,400 each is 12.9, so about 13, or 15 on the exact day. The hot records, a fifth of 60 million recent clips at 1 KB, are 12 GB: one 64 GB cache machine. I would check the peak multiple and the hot share.",
+          "pushback": {
+            "md": "The interviewer: \"The evening peak is really 4 times the average, not 3, with the same daily traffic. Give me the new peak rates and the new fleet, and tell me which totals stay.\"",
+            "model_md": "The peak rates scale by 4 ÷ 3: 24,000 views and 80 uploads a second, 960 Gbps out and 3.2 Gbps in, 96 links at full speed. The fleet is recalculated and rounded up with the same 1,400 per server, not multiplied: 24,080 ÷ 1,400 = 17.2, so 18 (20 on the exact day). I hold the daily volume, the bytes each and the hot-set assumptions fixed, so the totals stay: 10 TB a day, about 55 PB, and the 12 GB of hot records, if the same share stays hot. A busier evening reads the same clips more often rather than storing more of them. So I redo the rate lines and keep the totals, and the case for copies near viewers only gets stronger."
+          }
+        },
+        "carry": "Clipcast's whole estimate"
+      },
+      "after_md": "Set your answer beside the model. A strong answer goes in order, gives each number its unit, and says what it decides rather than stopping at the figure. The pushback tests a skill the unit *Back-of-the-envelope estimation* kept coming back to: knowing which numbers come from the peak rate and which are totals held fixed, so you recalculate the rate lines and the rounded machine counts, and keep the totals."
+    },
+    {
+      "id": "s-what-you-hold-now-and-where-it-goes",
+      "title": "What you hold now, and where it goes",
+      "md": "That closes the unit *Back-of-the-envelope estimation*. You can turn users into the numbers a design starts from, and say what each decides, using five checks: anchors, multiplying back, bounds, unit letters and left-outs, and recounting. For Clipcast, four decisions fall out. Clips go in a store for large files, spread over many machines, because the total is about 55 PB. They are served from copies near viewers, because 720 Gbps and 250 clips a link say so. The app servers are a small fleet: about 13 on the rough day, so plan 15 from the exact one. A copy of the hot records fits one cache machine. *The system design interview framework*'s advice stands: keep only the numbers that change the design.\n\nLater, *Cache hits, misses and hit ratio* measures the assumed 20%, and *Content delivery networks* how much of the 720 Gbps copies near viewers remove. Next comes *Drawing the high-level design*, where they become boxes and arrows."
+    }
+  ],
+  "recap": {
+    "ask": "Say how you size Clipcast's servers and its hot memory, and what keeps them apart from storage.",
+    "points": [
+      "Servers = peak requests a second ÷ (limit × ceiling), rounded up; check a count with the exact day.",
+      "Memory = different hot items × bytes each, never requests × bytes. The hot share is an assumption.",
+      "Peak rates size servers and links: recount, round up. Storage and hot memory stay put if volume and share do."
+    ],
+    "pitfall": "Counting requests where you mean different items: 120 GB where the answer is 12 GB."
+  },
+  "deeper": [
+    {
+      "title": "Little's law, inside one server",
+      "md": "*Latency, throughput and bandwidth: how long one request takes, and how many finish* gave Little's law: requests finished a second = requests at once ÷ the time each takes. Suppose one of Clipcast's servers works on at most 10 requests at once, as Stubwhistle's did, each taking 5 milliseconds; neither figure is on the card. Then 10 ÷ 0.005 seconds = 2,000 a second, the card's limit. Rearranged, requests at once = requests a second × the time each. These are averages. At the 70% ceiling, 1,400 × 0.005 = 7 are in progress on average, so 3 places are free on average and a small bunch of arrivals can be absorbed; a bigger bunch still waits. At the 2,000 limit all 10 are busy on average, and the next arrival waits in line. That is the queue behind the 70% rule, seen from inside one server: headroom makes bursts easier to absorb, and it does not stop a big enough burst from queueing."
+    },
+    {
+      "title": "How wrong can the hot share be?",
+      "md": "The 20% is an assumption, so test it. If the real hot share were 40%, the records would be 24 GB, and with the supposed doubling 48 GB: 75% of a 64 GB server, still one machine. If it were 5%, they would be 3 GB, or 6 GB with doubling. Even at 20%, each entry would have to take more than about 5.3 times its record's size before the hot records stopped fitting one server. So memory is a good number to be rough about: it changes the design only when it crosses a machine's size, and then the answer is more machines, not more digits."
+    },
+    {
+      "title": "Why the second copy lives on another machine",
+      "md": "A second cache copy on the same machine would vanish when that machine failed, so it would use memory and protect nothing. On another machine it survives, which is why the supposed 48 GB is counted across two machines. How such copies are kept in step is a later unit's work; here it only doubles the memory. It is the same reasoning as the spare server earlier: spare capacity is only useful if it is not lost with the machine it covers."
+    }
+  ],
+  "exit_ticket": [
+    "sd-server-memory-estimate/exit-1",
+    "sd-server-memory-estimate/exit-2",
+    "sd-server-memory-estimate/exit-3",
+    "sd-server-memory-estimate/exit-4",
+    "sd-server-memory-estimate/exit-5"
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-srv-queue-at-the-limit",
+      "kind": "mechanism",
+      "title": "Why waits grow as a server nears its limit",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-mem-entry-overhead",
+      "kind": "math",
+      "title": "What a cache entry costs beyond the data it holds",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-srv-why-70",
+      "beat": "b-lesson",
+      "question": "Why run servers at 70% and not at their limit?",
+      "match": [
+        "why 70",
+        "70%",
+        "utilisation",
+        "headroom",
+        "run at the limit",
+        "ceiling"
+      ],
+      "answer_md": "Three reasons, and the 70% itself is a team's rule of thumb, not a standard. Requests bunch inside the peak hour, so some seconds bring more than the average of that hour, and headroom makes those bursts easier to absorb. Work that arrives faster than a server finishes it waits, so a server near its limit lets waits grow. And machines fail, so the others must take their share.",
+      "deeper_md": "With 13 of Clipcast's servers, losing one leaves 12. If the surviving servers share the requests, they run at 75% of their limit at the peak: over the ceiling, under the limit, so they can carry the estimated peak. How a fleet keeps a spare is taught in *Vertical vs horizontal scaling*.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "What a server may carry",
+        "md": "A server answers 2,000 requests a second at most. Run at 70%, it counts as 2,000 × 0.7 = 1,400.",
+        "verify": {
+          "id": "q-br-srv-ceiling",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-server-count"
+          ],
+          "prompt_md": "A server answers 1,000 requests a second at most, and the team runs it at 60%. What does one server count as?",
+          "options": [
+            {
+              "id": "a",
+              "md": "600 a second",
+              "correct": true,
+              "why_md": "Right: its limit times the ceiling, 1,000 × 0.6."
+            },
+            {
+              "id": "b",
+              "md": "1,000 a second",
+              "correct": false,
+              "why_md": "That is its limit. The ceiling keeps it below that, because work arriving faster than a server finishes it waits."
+            },
+            {
+              "id": "c",
+              "md": "400 a second",
+              "correct": false,
+              "why_md": "That is the 40% left unused, the headroom, not what it carries."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-srv-exact-day",
+      "beat": "b-lesson",
+      "question": "I used a rough day of 100,000 seconds. Is 13 servers enough?",
+      "match": [
+        "rough day",
+        "86,400",
+        "exact day",
+        "is 13 enough",
+        "100,000 seconds"
+      ],
+      "answer_md": "Check it, because a count of machines is where the rough day bites. With the exact day the peak is about 20,903 requests a second, and 20,903 ÷ 1,400 is 14.9: 15 servers. Say both, and plan for 15.",
+      "deeper_md": "The rough day makes every rate about 14% low. For a power of ten that is harmless; for whole machines it is two more.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Rough day and exact day",
+        "md": "Rough: 18,060 ÷ 1,400 = 12.9, so 13. Exact: 20,903 ÷ 1,400 = 14.9, so 15.",
+        "verify": {
+          "id": "q-br-srv-exact-day",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-server-count"
+          ],
+          "prompt_md": "A rough-day count gives 3.8 servers and the exact-day count gives 4.4. How many do you plan for?",
+          "options": [
+            {
+              "id": "a",
+              "md": "5",
+              "correct": true,
+              "why_md": "Right: the exact day needs 4.4, and a count of machines rounds up."
+            },
+            {
+              "id": "b",
+              "md": "4",
+              "correct": false,
+              "why_md": "That is the rough day rounded up. On the exact day 4 servers run over the ceiling."
+            },
+            {
+              "id": "c",
+              "md": "4.4",
+              "correct": false,
+              "why_md": "Machines come in whole numbers: round the exact-day count up."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-mem-why-not-views",
+      "beat": "b-lesson",
+      "question": "Why not size the cache from the views a day?",
+      "match": [
+        "views a day",
+        "count views",
+        "requests times bytes",
+        "120 gb",
+        "why not views"
+      ],
+      "answer_md": "Because memory holds things, not requests. A clip's record needs one place however often it is read. A fifth of Clipcast's 600 million views a day is 120 million reads. That is ten times the 12 million distinct hot records, and a popular clip can account for many reads while taking one place in memory: 120 GB where 12 GB is right.",
+      "deeper_md": "Daily views measure total reading activity, not how many different items are hot. The count of different items in the hot window sizes memory.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Requests against items",
+        "md": "1 million views of 10,000 recipes, 1 KB each: memory holds 10,000 records, 10 MB, not 1 GB.",
+        "verify": {
+          "id": "q-br-mem-items",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-hot-data-memory"
+          ],
+          "prompt_md": "A site gets 5 million views a day of 50,000 articles, each with a 2 KB record. How much memory holds all their records?",
+          "options": [
+            {
+              "id": "a",
+              "md": "100 MB",
+              "correct": true,
+              "why_md": "Right: 50,000 different articles × 2 KB."
+            },
+            {
+              "id": "b",
+              "md": "10 GB",
+              "correct": false,
+              "why_md": "That counts views, 5 million × 2 KB. Each record is held once."
+            },
+            {
+              "id": "c",
+              "md": "2 KB",
+              "correct": false,
+              "why_md": "That is one record. There are 50,000 different articles."
+            }
+          ]
+        }
+      }
+    }
+  ],
   "problem_ideas": [
-    "Peak 60,000 QPS and 2,000 QPS per server at 70% target: how many servers?",
-    "URL shortener with 50M distinct URLs read per day at 500 bytes each: memory to cache the most-read 20% of them, plus 30% overhead",
-    "A worked estimate caches 0.2 × 350M daily redirects × 500 bytes: explain why it overcounts and recompute from distinct URLs",
-    "Use Little's law: 10,000 QPS at 200 ms latency means how many requests in flight?",
-    "Decide whether the hot set fits on one 64 GB machine or needs several",
-    "Recompute server count after the interviewer halves per-server throughput"
+    "Count servers from a peak load, a server's limit and a utilisation ceiling, rounded up.",
+    "Show what a fleet sized for the average is asked at the peak.",
+    "Check a machine count with the exact day of 86,400 seconds.",
+    "Size a hot set from different recent items × bytes each, with a request count in the stem as the trap.",
+    "Decide whether a hot set, with supposed overhead, fits one cache server.",
+    "Say which estimates change when the peak multiple changes, and which do not."
   ],
   "sources": [
     {
@@ -53,5 +933,782 @@
       "entry": "estimation-and-constraints-2/high-level-estimate"
     }
   ],
-  "status": "stub"
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "sd-u3-author-c-sd-server-memory-estimate",
+    "note": "Built as a screen lesson from design.md with lead-rulings-design.md (sd-u3-estimation, teach-first), 2026-12-10. The old topic was a stub."
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Estimating servers and hot-data memory",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Estimating servers and hot-data memory",
+          "kcs": [
+            "kc-server-count",
+            "kc-hot-data-memory"
+          ],
+          "est_minutes": 24,
+          "blocks": [
+            {
+              "id": "blk-sd-server-memory-estimate-recall-01",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-queue",
+                "form": "pick",
+                "prompt_md": "From *Latency, throughput and bandwidth: how long one request takes, and how many finish*: a server is asked for more requests a second than it can finish. What happens to the extra ones?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "They wait in a queue, so waits grow",
+                      "why_md": "Work arrives faster than it finishes, so it waits if the server buffers it, and may be turned away if not.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "The server finishes them faster",
+                      "why_md": "A server's limit is its limit. It does not speed up under load."
+                    },
+                    {
+                      "id": "c",
+                      "md": "The network answers them instead",
+                      "why_md": "The network carries requests. It does not answer them."
+                    }
+                  ]
+                },
+                "explain_md": "More arrivals than finishes make a queue, or refusals. This lesson counts servers with spare room, so that bursts at the peak are easier to absorb."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-links",
+                "form": "pick",
+                "prompt_md": "From *Estimating ingress and egress bandwidth*: at the peak, Clipcast's clips needed about 72 links at full speed and its requests about 13 servers. What did that decide?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Serve clips from copies near viewers, and leave the app servers the small metadata requests",
+                      "why_md": "The bytes, not the request count, decided how clips are served.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Buy 72 app servers, one for each link",
+                      "why_md": "That pays for machines to answer few requests. The bytes are better served from elsewhere."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Nothing: 13 servers carry everything",
+                      "why_md": "13 servers answer the requests, but their links could not carry the clips."
+                    }
+                  ]
+                },
+                "explain_md": "The clips come from copies near viewers, so Clipcast's app servers answer only the metadata requests. Those servers are what this lesson counts."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-how-many-servers-does-clipcast-need-01",
+              "block": {
+                "type": "prose",
+                "title": "How many servers does Clipcast need?",
+                "md": "*Estimating ingress and egress bandwidth* ended on a loose number. It divided Clipcast's peak requests by what one server may carry, called it about 13 servers, and left the working to this lesson: why servers run at 70%, why a count rounds up, and what the exact day does to it. The memory Clipcast's busiest data needs comes after.\n\nThese app servers answer the small metadata requests. Every view reads its clip's 1 KB record and every upload writes one, so each is one request. The rates are pinned below, from a rough day of 100,000 seconds. A teammate counts the fleet from the average: 6,020 ÷ 1,400 is 4.3, so 5 servers.\n\nBefore checking that, predict what happens when the evening peak arrives."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-how-many-servers-does-clipcast-need-11",
+              "block": {
+                "type": "compare",
+                "title": "Numbers this part uses",
+                "columns": [
+                  "Input",
+                  "Value",
+                  "Where it comes from"
+                ],
+                "rows": [
+                  [
+                    "Requests on an average second",
+                    "6,020 a second",
+                    "6,000 views and 20 uploads, from *Estimating QPS and peak QPS*"
+                  ],
+                  [
+                    "Requests at the evening peak",
+                    "18,060 a second",
+                    "18,000 views and 60 uploads, one request each, if both peak together"
+                  ],
+                  [
+                    "One server's limit",
+                    "2,000 a second",
+                    "The card: a load-test figure for Clipcast's request mix"
+                  ],
+                  [
+                    "The team's ceiling",
+                    "70%, so 1,400 a second",
+                    "The card: a rule of thumb"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-how-many-servers-does-clipcast-need-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-fleet",
+                "form": "pick",
+                "prompt_md": "Guess first: there are no marks. At the evening peak, about how many requests a second must each of the 5 servers answer?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "About 1,200",
+                      "why_md": "That is each server's share of the average, 6,020 ÷ 5.",
+                      "misconception": "mc-servers-average"
+                    },
+                    {
+                      "id": "b",
+                      "md": "About 2,000",
+                      "why_md": "That is a server's limit. The peak load is higher than that."
+                    },
+                    {
+                      "id": "c",
+                      "md": "About 3,600",
+                      "why_md": "18,060 ÷ 5 is 3,612, nearly double a server's limit.",
+                      "correct": true
+                    },
+                    {
+                      "id": "d",
+                      "md": "About 18,000",
+                      "why_md": "That is the whole peak on one server. The five share it."
+                    }
+                  ]
+                },
+                "explain_md": "The peak's 18,060 requests are shared by 5 servers: about 3,600 each."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-how-many-servers-does-clipcast-need-04",
+              "block": {
+                "type": "prose",
+                "md": "About 3,600 each, which is 181% of a server's 2,000 limit. Five servers can answer 10,000 requests a second even at their limit, so 8,060 a second have nowhere to go. They queue, or are turned away, and viewers feel a stalled app. On an average second the same five run at 60% and nobody notices, which is why this mistake hides until the first busy evening. A fleet is counted from the peak. The next screen turns that into a method."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-peak-over-what-one-server-may-carry-01",
+              "block": {
+                "type": "prose",
+                "title": "Peak requests over what one server may carry",
+                "md": "The method has two numbers and one division. The first is the peak load, the busiest the fleet must answer: for Clipcast, the 18,060 requests a second you just shared out. The second is what one server may carry, and that is not its limit. It is its limit times a ceiling the team sets for **utilisation**, the share of a server's capacity in use. The share left unused is **headroom**. Clipcast keeps servers to 70% at the peak, so one server counts as 2,000 × 0.7 = 1,400 requests a second.\n\nServers needed is the peak load divided by what one server may carry, rounded up. *Estimating ingress and egress bandwidth* did this in one line; the table does it in full. The clips' bytes went to links and copies near viewers, so they are not counted again. On the rough day that is 13; check it against the exact day before ordering machines, later in this lesson."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-peak-over-what-one-server-may-carry-11",
+              "block": {
+                "type": "compare",
+                "title": "The method on Clipcast",
+                "columns": [
+                  "Step",
+                  "Clipcast",
+                  "What it says"
+                ],
+                "rows": [
+                  [
+                    "Peak load",
+                    "18,000 views + 60 uploads = 18,060 a second",
+                    "Each view reads a record; each upload writes one"
+                  ],
+                  [
+                    "One server may carry",
+                    "2,000 × 70% = 1,400 a second",
+                    "Its limit times the ceiling"
+                  ],
+                  [
+                    "Servers needed",
+                    "18,060 ÷ 1,400 = 12.9, so 13",
+                    "Round up to whole machines"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-why-70-and-why-round-up-01",
+              "block": {
+                "type": "prose",
+                "title": "Why 70%, and why round up",
+                "md": "A ceiling of 70% is a team's rule of thumb, not a standard, and it has three reasons. Requests do not arrive evenly: the peak is an hour's average, and some seconds inside it bring more. Headroom makes those bursts easier to absorb, because a server near its limit builds a queue and waits grow, as *Latency, throughput and bandwidth: how long one request takes, and how many finish* showed. And machines fail, so the others must take their share.\n\nYou cannot run 0.9 of a server, and rounding 12.9 down to 12 leaves each at 75%, over the ceiling. The table runs three plans at the peak, each figure a share of one server's 2,000 limit. With 13, losing one leaves 12 sharing the requests at 75%: over the ceiling, but under the limit, so they can still carry the estimated peak. How a fleet plans for that spare is taught in *Vertical vs horizontal scaling*."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-why-70-and-why-round-up-11",
+              "block": {
+                "type": "compare",
+                "title": "Three plans for the 18,060 peak",
+                "columns": [
+                  "Plan",
+                  "Servers",
+                  "At the peak",
+                  "One lost, the rest sharing the requests"
+                ],
+                "rows": [
+                  [
+                    "Counted at the 2,000 limit (no ceiling)",
+                    "10",
+                    "90% of its limit",
+                    "100.3%: over its limit"
+                  ],
+                  [
+                    "70% ceiling, rounded down",
+                    "12",
+                    "75%",
+                    "82%"
+                  ],
+                  [
+                    "70% ceiling, rounded up",
+                    "13",
+                    "69%",
+                    "75%"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-try-it-on-a-smaller-site-01",
+              "block": {
+                "type": "prose",
+                "title": "Try it on a smaller site",
+                "md": "Now do it yourself, on a smaller case where the arithmetic is short enough for paper; no calculator is needed anywhere in this lesson. Cardloft, a recipe-card site, gets far less traffic than Clipcast. Count its card views and its new cards together, since each is one request, as views and uploads were for Clipcast.\n\nThe question supposes a peak multiple and a server speed for Cardloft, for this exercise only. It also fixes the day. Work in the method's order: the average load, then the peak, then what one server may carry, then the division."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-try-it-on-a-smaller-site-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-cardloft-servers",
+                "form": "number",
+                "prompt_md": "Cardloft gets 10 million card views and 1 million new cards a day, one request each. Use a rough day of 100,000 seconds, a supposed 3× peak, and servers answering 250 a second, run at 70%. How many servers?",
+                "spec": {
+                  "typed": true,
+                  "answer": 2,
+                  "unit": "servers",
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 3,
+                      "why_md": "That is the exact day's count. This question fixes the rough day: the peak is 330, and 330 ÷ 175 is 1.89."
+                    },
+                    {
+                      "value": 1,
+                      "why_md": "That comes from the average (110 ÷ 175 is 0.63) or from rounding 1.89 down. One server would be asked 330 at the peak, over its 250."
+                    },
+                    {
+                      "value": 1.89,
+                      "why_md": "That is the division before rounding. A count of machines is a whole number: round up."
+                    },
+                    {
+                      "value": 19,
+                      "why_md": "That drops four zeros instead of five. 11 million ÷ 100,000 is 110 a second, so the peak is 330."
+                    }
+                  ]
+                },
+                "explain_md": "Average: 11 million ÷ 100,000 = 110 a second; peak 330. One server counts at 250 × 0.7 = 175. 330 ÷ 175 = 1.89, rounded up: 2.",
+                "carry": "Cardloft's servers, rough day"
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-try-it-on-a-smaller-site-04",
+              "block": {
+                "type": "prose",
+                "md": "2 servers: 330 ÷ 175 is 1.89, and a count of machines rounds up. Check it: the two share the 330, 165 each, 66% of the 250 they answer, under the ceiling. The usual slip sizes by the average: 110 ÷ 175 is 0.63, so 1 server, which the peak would load to 132% of its limit. Rounding 1.89 down gives the same 1. Now try the exact day. The peak becomes 382, and 382 ÷ 175 is 2.18, which rounds up to 3. Same traffic, one more machine."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-checking-the-rough-day-01",
+              "block": {
+                "type": "prose",
+                "title": "Checking the rough day",
+                "md": "Back to Clipcast, and an interviewer's likely follow-up: you rounded the day, so is 13 enough? *Back-of-the-envelope estimation and powers of ten* priced the rough day at rates about 14% low, and said to use the exact day when the difference could change a capacity decision. A count of machines is that case. With 86,400 seconds instead of 100,000, the peak is 18,060 × 100,000 ÷ 86,400 ≈ 20,903 requests a second. Divide, then round the machine count up: 20,903 ÷ 1,400 is 14.9, so 15 servers, two more. On 13 machines that peak would run each at 80%, over the ceiling.\n\nSay both: about 13 on a rough day, 15 on the exact one, so plan for 15. Links count the same way: *Estimating ingress and egress bandwidth* found about 83 for the exact day. Unrounded that is about 83.3 full-speed link equivalents, so 84 whole links. Check any machine count with the exact day, and round up."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-checking-the-rough-day-11",
+              "block": {
+                "type": "compare",
+                "title": "Rough day and exact day",
+                "columns": [
+                  "Day",
+                  "Peak requests",
+                  "÷ 1,400",
+                  "Servers"
+                ],
+                "rows": [
+                  [
+                    "Rough, 100,000 seconds",
+                    "18,060 a second",
+                    "12.9",
+                    "13"
+                  ],
+                  [
+                    "Exact, 86,400 seconds",
+                    "20,903 a second",
+                    "14.9",
+                    "15"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-how-many-servers-does-clipcast-need-08",
+              "block": {
+                "type": "remember",
+                "ask": "Clipcast peaks at 18,060 requests a second. How do you count its servers, and what do you check?",
+                "points": [
+                  "Servers = peak requests a second ÷ (one server's limit × the ceiling), rounded up.",
+                  "Count at the peak: a fleet sized for the average is overwhelmed each evening.",
+                  "A count of machines needs the exact day too: 13 rough, 15 exact."
+                ],
+                "pitfall": "Dividing the average by the limit, or rounding 12.9 down to 12."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-how-much-memory-for-the-hot-records-01",
+              "block": {
+                "type": "prose",
+                "title": "How much memory for the hot records?",
+                "md": "Servers settled, the estimate turns to memory. *Estimating storage per year* kept every clip's record for five years, about 11 TB in all copies, and left the hot part to be sized here. Clipcast keeps its most-read records in memory, so a view whose record is there skips the read from the store on disk. The small part of the data that most requests read is the **hot set**, and the store that holds it in memory is a cache, which *Cache hits, misses and hit ratio* teaches later. Here you only size it.\n\nThe card says what is hot: the busiest fifth of the clips uploaded in the last 30 days, whose 1 KB records sit in memory. Sizes count in thousands, so 1 GB is a million KB. The interviewer asks how much memory that is. Commit to a feel for the size before the next screens work it out."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-how-much-memory-for-the-hot-records-11",
+              "block": {
+                "type": "compare",
+                "title": "Numbers for the hot set",
+                "columns": [
+                  "Input",
+                  "Value",
+                  "Where it comes from"
+                ],
+                "rows": [
+                  [
+                    "Views a day",
+                    "600 million",
+                    "*Estimating QPS and peak QPS*"
+                  ],
+                  [
+                    "New clips a day",
+                    "2 million",
+                    "The same lesson"
+                  ],
+                  [
+                    "A clip's metadata record",
+                    "1 KB",
+                    "The card"
+                  ],
+                  [
+                    "What is hot",
+                    "The busiest 20% of the last 30 days' clips",
+                    "The card: an assumption"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-how-much-memory-for-the-hot-records-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-memory",
+                "form": "pick",
+                "prompt_md": "Guess first: there are no marks. About how much memory do the hot clips' records need?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "About 1 GB",
+                      "why_md": "That would be about a million records. The last 30 days hold 60 million clips."
+                    },
+                    {
+                      "id": "b",
+                      "md": "About 12 GB",
+                      "why_md": "Right: 12 million records of 1 KB.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "About 120 GB",
+                      "why_md": "That is 120 million reads: a fifth of a day's views, not of clips.",
+                      "misconception": "mc-memory-requests-times-bytes"
+                    },
+                    {
+                      "id": "d",
+                      "md": "About 730 GB",
+                      "why_md": "That is 730 million records: a fifth of every clip kept for five years.",
+                      "misconception": "mc-memory-all-data"
+                    }
+                  ]
+                },
+                "explain_md": "30 days × 2 million = 60 million clips; a fifth is 12 million; × 1 KB = 12 GB."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-how-much-memory-for-the-hot-records-04",
+              "block": {
+                "type": "prose",
+                "md": "About 12 GB. The tempting answer is 120 GB, a fifth of a day's 600 million views times 1 KB. It feels natural, because both numbers sit on the card, but you counted reads, and memory holds each different record once."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-count-different-clips-not-requests-01",
+              "block": {
+                "type": "prose",
+                "title": "What the memory must hold",
+                "md": "Memory holds things, not requests. A clip's record needs one place in memory however many times it is read: a record read ten times is still one record. So a **memory estimate**, the memory the hot data needs, is the number of different hot items times the bytes each one takes.\n\nA fifth of the day's views gives 120 million reads. That is ten times the 12 million distinct records the cache holds, and a popular clip can account for many reads while taking one place in memory. Take a fifth of the five-year catalogue instead and you get 730 GB, because that counts clips outside the chosen hot window. Start with the clips in that window, then count each hot record once. An interviewer who hears 120 GB will say, **\"You counted requests, not clips.\"** Know which you counted, and say it."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-count-different-clips-not-requests-11",
+              "block": {
+                "type": "compare",
+                "title": "Three ways to count the hot records",
+                "columns": [
+                  "What you count",
+                  "How many",
+                  "Memory"
+                ],
+                "rows": [
+                  [
+                    "A fifth of a day's view requests",
+                    "120 million",
+                    "120 GB: repeat reads counted"
+                  ],
+                  [
+                    "A fifth of every clip kept 5 years",
+                    "730 million",
+                    "730 GB: clips outside the window"
+                  ],
+                  [
+                    "A fifth of the last 30 days' clips",
+                    "12 million",
+                    "12 GB: each clip once"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-what-the-12-gb-decides-01",
+              "block": {
+                "type": "prose",
+                "title": "What the 12 GB decides",
+                "md": "The 12 GB decides how many machines hold the hot records. A view skips the read from the store when its record is in the cache. Two suppositions make it more realistic. A cache stores more than the record itself, so suppose each entry takes twice the record's size: 24 GB. And if the one cache machine failed, the in-memory copy would be gone, though the records stay in the store, so suppose a second copy on another machine: 24 GB on each of two machines, 48 GB in all. The card gives a cache server 64 GB, so 24 GB takes 37.5% of one. It fits, with room.\n\nThe 20% hot share is an assumption you were handed, and *Cache hits, misses and hit ratio* shows how a real cache measures it. The same 12 million hot clips are also 60 TB of video, about 938 cache servers' worth. Clips are not a memory job."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-what-the-12-gb-decides-11",
+              "block": {
+                "type": "compare",
+                "title": "What fits one 64 GB cache server",
+                "columns": [
+                  "What",
+                  "Size",
+                  "One 64 GB server?"
+                ],
+                "rows": [
+                  [
+                    "The hot records",
+                    "12 GB",
+                    "Fits, about 19%"
+                  ],
+                  [
+                    "With twice the record's size per entry (supposed)",
+                    "24 GB",
+                    "Fits, 37.5%"
+                  ],
+                  [
+                    "With a second copy on another machine (supposed)",
+                    "24 GB on each of two",
+                    "Fits, 37.5% each"
+                  ],
+                  [
+                    "The hot clips' own video",
+                    "60 TB",
+                    "No: about 938 servers"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-a-hot-set-for-a-notes-app-01",
+              "block": {
+                "type": "prose",
+                "title": "A hot set for a notes app",
+                "md": "Size a hot set yourself, on a product you have not met. The notes app in the question keeps its hot notes' records in a cache, as Clipcast does, and the steps are the ones you just watched: the items made in the hot window, the hot share of them, then the bytes each. Paper is enough."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-a-hot-set-for-a-notes-app-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-notes-memory",
+                "form": "number",
+                "prompt_md": "A notes app makes 100,000 notes and gets 90 million note views a day. Its cache holds the records of the busiest 20% of the last 30 days' notes, 2 KB each. How many GB of memory?",
+                "spec": {
+                  "typed": true,
+                  "answer": 1.2,
+                  "unit": "GB",
+                  "rel_tolerance": 0.05,
+                  "common_wrong": [
+                    {
+                      "value": 36,
+                      "why_md": "That is 20% of the 90 million views × 2 KB. It counts view requests, not different notes."
+                    },
+                    {
+                      "value": 6,
+                      "why_md": "That holds all 3 million notes of the last 30 days. Only the busiest fifth are hot."
+                    },
+                    {
+                      "value": 0.04,
+                      "why_md": "That is one day's hot notes. The hot window is 30 days."
+                    },
+                    {
+                      "value": 1200,
+                      "why_md": "That looks like MB. The box asks for GB, and 1 GB is 1,000 MB."
+                    }
+                  ]
+                },
+                "explain_md": "100,000 × 30 = 3 million notes; a fifth is 600,000; × 2 KB = 1,200 MB = 1.2 GB.",
+                "carry": "The notes app's hot memory"
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-a-hot-set-for-a-notes-app-04",
+              "block": {
+                "type": "prose",
+                "md": "1.2 GB: 100,000 × 30 × 20% is 600,000 distinct notes, × 2 KB. The 90 million views never entered the sum. Daily views measure total reading activity, not how many different notes there are. If you got 36 GB, you multiplied requests by bytes, the slip this lesson is about. And 1.2 GB fits easily in a 64 GB cache machine like Clipcast's, under 2% of it, so for this app memory is no problem at all."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-storage-and-memory-side-by-side-01",
+              "block": {
+                "type": "prose",
+                "title": "Storage and memory, side by side",
+                "md": "Clipcast now has two very different totals. Storage, from *Estimating storage per year*, is every byte kept, for years, in every copy: about 55 PB. Hot memory is the few records read most: 12 GB. The first is millions of times the second. They answer different questions: what must we keep, and what must we hold close for fast reads.\n\nA second contrast. Peak rates scale with the daily volume and the peak multiple, so servers and links are recounted from them: recalculate and round up, never multiply the count. Totals do not peak. With the daily volume, the bytes each and the hot share held fixed, neither the 10 TB a day of clips (one copy) nor the 12 GB of hot records changes: a busy evening reads the same clips more often, not more clips."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-storage-and-memory-side-by-side-11",
+              "block": {
+                "type": "compare",
+                "title": "Two totals",
+                "columns": [
+                  "Question",
+                  "What it counts",
+                  "Clipcast",
+                  "If only the peak multiple rises"
+                ],
+                "rows": [
+                  [
+                    "Storage",
+                    "Every byte kept 5 years, all copies",
+                    "About 55 PB",
+                    "Unchanged: a total of what is kept"
+                  ],
+                  [
+                    "Hot-data memory",
+                    "Different hot records, once each",
+                    "12 GB; 24 GB with overhead",
+                    "Unchanged while the same share stays hot"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-clipcasts-whole-estimate-aloud-01",
+              "block": {
+                "type": "prose",
+                "title": "Clipcast's whole estimate, aloud",
+                "md": "In an interview, estimation takes about five minutes, and then you start drawing, as *The system design interview framework* set out. The interviewer says: **\"Walk me through Clipcast's numbers, and tell me what each one decides.\"**\n\nTreat this as a rehearsal that uses your earlier results. The card is pinned below with what earlier lessons found. Say the whole estimate in order: requests a second, storage, bandwidth, servers, memory. Give each number with its unit and the day you used, say what it decides, and name an assumption you would check. Show the server and memory sums briefly, since you worked them in this lesson. About eight sentences is the right length. Use a rough day and the card's peak, and paper if you need it. Expect a push after your first answer."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-clipcasts-whole-estimate-aloud-11",
+              "block": {
+                "type": "compare",
+                "title": "Clipcast's card",
+                "columns": [
+                  "Fact",
+                  "Value"
+                ],
+                "rows": [
+                  [
+                    "Daily users",
+                    "20 million"
+                  ],
+                  [
+                    "Per user a day",
+                    "30 views, 0.1 uploads"
+                  ],
+                  [
+                    "A clip, its record",
+                    "5 MB, 1 KB; views read it, uploads write one"
+                  ],
+                  [
+                    "Kept",
+                    "5 years, in 3 copies"
+                  ],
+                  [
+                    "One app server",
+                    "2,000 requests a second, run at no more than 70%"
+                  ],
+                  [
+                    "One link, one cache server",
+                    "10 Gbps, 64 GB"
+                  ],
+                  [
+                    "Hot data in memory",
+                    "The busiest 20% of the last 30 days' clips"
+                  ],
+                  [
+                    "Peak",
+                    "3 times the average, for rates only"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-clipcasts-whole-estimate-aloud-12",
+              "block": {
+                "type": "compare",
+                "title": "Found in earlier lessons",
+                "columns": [
+                  "Number",
+                  "Value",
+                  "From"
+                ],
+                "rows": [
+                  [
+                    "Clips a day, one copy",
+                    "10 TB",
+                    "*Estimating storage per year*"
+                  ],
+                  [
+                    "Kept after 5 years, all copies",
+                    "About 55 PB",
+                    "The same lesson"
+                  ],
+                  [
+                    "Bandwidth at the peak",
+                    "720 Gbps out, 2.4 Gbps in",
+                    "*Estimating ingress and egress bandwidth*"
+                  ],
+                  [
+                    "One 10 Gbps link",
+                    "250 clips a second",
+                    "The same lesson"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-clipcasts-whole-estimate-aloud-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-whole-estimate",
+                "form": "open",
+                "prompt_md": "Say Clipcast's whole estimate: requests, storage, bandwidth, servers and memory, each with its unit and what it decides, the server and memory sums shown briefly, and one assumption you would check.",
+                "spec": {
+                  "lines": 10,
+                  "rubric": [
+                    {
+                      "id": "rates",
+                      "md": "Rates: about 18,000 views and 60 uploads a second at the peak (6,000 and 20 on average), on a rough day."
+                    },
+                    {
+                      "id": "storage",
+                      "md": "Storage: 10 TB a day, about 55 PB in three copies, not multiplied by the peak; a store for large files over many machines."
+                    },
+                    {
+                      "id": "bandwidth",
+                      "md": "Bandwidth: about 720 Gbps out and 2.4 in; 250 clips a link, so clips come from copies near viewers."
+                    },
+                    {
+                      "id": "servers-memory",
+                      "md": "Servers about 13 (18,060 ÷ 1,400, rounded up; 15 on the exact day); hot records about 12 GB, one cache server."
+                    },
+                    {
+                      "id": "decide",
+                      "md": "Says what each number decides (fleet, storage, serving, cache) and names an assumption to check, such as the 3× peak or the hot share."
+                    }
+                  ],
+                  "model_md": "Its 20 million users make 600 million views and 2 million uploads a day. On a rough day that is 6,000 views and 20 uploads a second, and 18,000 and 60 at the 3× peak. Each clip is 5 MB: 10 TB a day in one copy, about 55 PB after five years in three copies, so durable storage needs a store built for large files and spread over many machines, not one database. At the peak 18,000 clips leave each second, 720 Gbps, against 2.4 in. One 10 Gbps link carries 250 clips a second, so 72 full-speed links, far more than the 13 servers need: clips come from copies near viewers. The 18,060 requests ÷ 1,400 each is 12.9, so about 13, or 15 on the exact day. The hot records, a fifth of 60 million recent clips at 1 KB, are 12 GB: one 64 GB cache machine. I would check the peak multiple and the hot share.",
+                  "pushback": {
+                    "md": "The interviewer: \"The evening peak is really 4 times the average, not 3, with the same daily traffic. Give me the new peak rates and the new fleet, and tell me which totals stay.\"",
+                    "model_md": "The peak rates scale by 4 ÷ 3: 24,000 views and 80 uploads a second, 960 Gbps out and 3.2 Gbps in, 96 links at full speed. The fleet is recalculated and rounded up with the same 1,400 per server, not multiplied: 24,080 ÷ 1,400 = 17.2, so 18 (20 on the exact day). I hold the daily volume, the bytes each and the hot-set assumptions fixed, so the totals stay: 10 TB a day, about 55 PB, and the 12 GB of hot records, if the same share stays hot. A busier evening reads the same clips more often rather than storing more of them. So I redo the rate lines and keep the totals, and the case for copies near viewers only gets stronger."
+                  }
+                },
+                "carry": "Clipcast's whole estimate"
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-clipcasts-whole-estimate-aloud-04",
+              "block": {
+                "type": "prose",
+                "md": "Set your answer beside the model. A strong answer goes in order, gives each number its unit, and says what it decides rather than stopping at the figure. The pushback tests a skill the unit *Back-of-the-envelope estimation* kept coming back to: knowing which numbers come from the peak rate and which are totals held fixed, so you recalculate the rate lines and the rounded machine counts, and keep the totals."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-what-you-hold-now-and-where-it-goes-01",
+              "block": {
+                "type": "prose",
+                "title": "What you hold now, and where it goes",
+                "md": "That closes the unit *Back-of-the-envelope estimation*. You can turn users into the numbers a design starts from, and say what each decides, using five checks: anchors, multiplying back, bounds, unit letters and left-outs, and recounting. For Clipcast, four decisions fall out. Clips go in a store for large files, spread over many machines, because the total is about 55 PB. They are served from copies near viewers, because 720 Gbps and 250 clips a link say so. The app servers are a small fleet: about 13 on the rough day, so plan 15 from the exact one. A copy of the hot records fits one cache machine. *The system design interview framework*'s advice stands: keep only the numbers that change the design.\n\nLater, *Cache hits, misses and hit ratio* measures the assumed 20%, and *Content delivery networks* how much of the 720 Gbps copies near viewers remove. Next comes *Drawing the high-level design*, where they become boxes and arrows."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Say how you size Clipcast's servers and its hot memory, and what keeps them apart from storage.",
+                "points": [
+                  "Servers = peak requests a second ÷ (limit × ceiling), rounded up; check a count with the exact day.",
+                  "Memory = different hot items × bytes each, never requests × bytes. The hot share is an assumption.",
+                  "Peak rates size servers and links: recount, round up. Storage and hot memory stay put if volume and share do."
+                ],
+                "pitfall": "Counting requests where you mean different items: 120 GB where the answer is 12 GB."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Little's law, inside one server",
+                "md": "*Latency, throughput and bandwidth: how long one request takes, and how many finish* gave Little's law: requests finished a second = requests at once ÷ the time each takes. Suppose one of Clipcast's servers works on at most 10 requests at once, as Stubwhistle's did, each taking 5 milliseconds; neither figure is on the card. Then 10 ÷ 0.005 seconds = 2,000 a second, the card's limit. Rearranged, requests at once = requests a second × the time each. These are averages. At the 70% ceiling, 1,400 × 0.005 = 7 are in progress on average, so 3 places are free on average and a small bunch of arrivals can be absorbed; a bigger bunch still waits. At the 2,000 limit all 10 are busy on average, and the next arrival waits in line. That is the queue behind the 70% rule, seen from inside one server: headroom makes bursts easier to absorb, and it does not stop a big enough burst from queueing."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "How wrong can the hot share be?",
+                "md": "The 20% is an assumption, so test it. If the real hot share were 40%, the records would be 24 GB, and with the supposed doubling 48 GB: 75% of a 64 GB server, still one machine. If it were 5%, they would be 3 GB, or 6 GB with doubling. Even at 20%, each entry would have to take more than about 5.3 times its record's size before the hot records stopped fitting one server. So memory is a good number to be rough about: it changes the design only when it crosses a machine's size, and then the answer is more machines, not more digits."
+              }
+            },
+            {
+              "id": "blk-sd-server-memory-estimate-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Why the second copy lives on another machine",
+                "md": "A second cache copy on the same machine would vanish when that machine failed, so it would use memory and protect nothing. On another machine it survives, which is why the supposed 48 GB is counted across two machines. How such copies are kept in step is a later unit's work; here it only doubles the memory. It is the same reasoning as the spare server earlier: spare capacity is only useful if it is not lost with the machine it covers."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
