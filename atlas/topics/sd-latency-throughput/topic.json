@@ -1,289 +1,916 @@
 {
-  "hook": {
-    "md": "A web server, running steadily, finishes 200 requests every second. On average, each request spends 50 ms (thousandths of a second) inside it, from arriving to its response leaving. On average, how many requests is the server in the middle of handling?",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-in-flight",
-      "form": "number",
-      "prompt_md": "On average, how many requests are in progress at once?",
-      "spec": {
-        "min": 0,
-        "max": 100,
-        "step": 1,
-        "start": 50,
-        "answer": 10,
-        "tolerance": 1,
-        "unit": "requests"
-      },
-      "explain_md": "50 ms is 0.05 s. 200 requests per second × 0.05 s = 10 requests in progress, on average. At any one instant it can be more or fewer."
-    }
+  "schema": "adhy.topic/2",
+  "id": "sd-latency-throughput",
+  "version": 4,
+  "title": "Latency, throughput and bandwidth: how long one request takes, and how many finish",
+  "size": "big",
+  "est_min": 37,
+  "mode_hint": "prediction",
+  "mode": "prediction",
+  "requires": [
+    "sd-https-tls"
+  ],
+  "suggests": [
+    "sd-tcp-udp",
+    "sd-http"
+  ],
+  "confusable_with": [
+    "sd-latency-numbers"
+  ],
+  "introduces": [
+    "latency",
+    "throughput",
+    "bandwidth",
+    "little's law",
+    "in flight",
+    "median",
+    "p99",
+    "percentile",
+    "tail latency",
+    "first byte",
+    "503"
+  ],
+  "uses": [
+    "round trip time",
+    "edge proxy"
+  ],
+  "format": "design-walkthrough",
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "One request on a clock is a series of steps over time: each leg adds its own milliseconds, which a stepped sequence shows and a paragraph cannot."
   },
-  "answer": "**Latency** is the time one request takes, such as 50 ms; **throughput** is how many requests finish per second, such as 200. Multiply the averages, latency in seconds, and you get the average number in progress: 200 × 0.05 = 10.",
-  "flow": [
+  "problem_ideas": [
+    "Add the legs of one request on a clock and say what a faster server saves and what it leaves out",
+    "Use the 100 server times to say which of mean, median and p99 answers each question",
+    "Little's law both ways: requests in flight from the rate and the time, and the limit from the places and the time",
+    "A server is over its limit: what the line does to the wait, and what a bounded line or a 503 does instead",
+    "Convert a payload and a link into a time or a data rate, and find which limit is reached first",
+    "Explain latency, throughput and bandwidth for one system in an interview, and defend the mean over p99"
+  ],
+  "kcs": [
     {
-      "id": "s-time-rate-ceiling",
-      "kind": "example",
-      "title": "A time, a rate and a ceiling",
-      "md": "Open google.com. If the reply arrives 50 ms after the browser sends the request, that request's latency is 50 ms. Google's servers finish many thousands of requests every second: that count is their throughput.\n\nSay your home link has a capacity of 100 Mbps (megabits per second). That is its **bandwidth**, the most data per second it can carry. A download running at 80 Mbps is throughput, and it can never pass 100 Mbps."
+      "id": "kc-latency-vs-throughput",
+      "version": 2,
+      "statement": "Latency is the time one operation takes, found by adding its legs on a clock (network round trips, the inside hop, server time); throughput is how many operations finish each second. A change saves only its own share of the latency."
     },
     {
-      "id": "s-tell-three-numbers-apart",
-      "kind": "try",
-      "title": "Tell the three numbers apart",
+      "id": "kc-littles-law",
+      "version": 2,
+      "statement": "On average, requests in flight = arrivals a second × the time each takes (long-run averages, a steady system). With every place in use the same law gives a server's limit: requests at once ÷ time each takes (10 ÷ 0.020 s = 500 a second)."
+    },
+    {
+      "id": "kc-overload",
+      "version": 1,
+      "statement": "Past its limit a server's throughput stays flat. A queue's wait grows without end (backlog ÷ the limit); a bounded line caps the wait but still refuses the surplus. That is why an overloaded server answers 503."
+    },
+    {
+      "id": "kc-percentiles",
+      "version": 1,
+      "statement": "From 100 times sorted fastest to slowest, the mean (total ÷ 100) sizes capacity, the median is the typical request and p99, the shortest time within which at least 99 of 100 finish, describes the slow end (tail latency). A calculation names which one it uses."
+    },
+    {
+      "id": "kc-bandwidth",
+      "version": 2,
+      "statement": "Bandwidth is the most data a link can carry each second (bytes × 8 for bits). In a model where the trip is much longer than the time on the wire, a small reply waits on the trip and a large transfer on bandwidth; a system's first limit is the lowest of its servers' and its link's."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-put-the-app-server-on-the-clock",
+      "sitting": {
+        "title": "One request on a clock",
+        "recap": {
+          "ask": "What does the 142 ms contain, and which number describes a typical fan?",
+          "points": [
+            "142 ms is 120 ms of network, 2 ms inside and 20 ms of server: a first byte, nothing more.",
+            "A change saves only its own share; glass fibre sets a floor of about 88 ms across an ocean.",
+            "Mean 20 ms sizes capacity, median 15 ms is typical, p99 90 ms marks the slow end."
+          ],
+          "pitfall": "Calling 142 ms \"the checkout time\" or \"the page load time\"."
+        }
+      },
+      "title": "Put the app server on the clock",
+      "layout": "wide",
+      "introduces": [
+        "latency",
+        "first byte"
+      ],
+      "md": "A team wants to know what a faster app server could save. A change can only save time on the clock, so you need the whole clock for one request. The **120 ms** in *HTTPS and TLS: what the observer sees, and what the padlock proves* counted only the three 40 ms round trips between a fan in Berlin and the eu-west edge proxy, the front server that receives her connection.\n\nBehind the edge proxy are two more legs, both *scenario* figures for eu-west, not measurements. The edge proxy passes the request to the app server over an open plain HTTP connection: a **2 ms** round trip. An average request then needs **20 ms** of the app server's time.\n\nThe time one operation takes is its **latency**. Here the operation runs from clock 0 to the **first byte**: the first piece of the reply to reach the browser. The picture takes the request as far as the app server.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-clock-one-request",
+          "kind": "sequence",
+          "title": "One request on a clock, to the app server",
+          "caption_md": "Clock 0 is the browser's SYN, its first TCP message. Set-up takes two 40 ms round trips; then each trip takes half its round trip. The way back is yours.",
+          "alt": "The browser's first TCP message leaves at 0 ms. TCP and TLS set-up take two round trips of 40 ms, so the request leaves at 80 ms, reaches the edge proxy at 100 ms and the app server at 101 ms.",
+          "spec": {
+            "participants": [
+              {
+                "id": "br",
+                "label": "Fan's browser",
+                "type": "user"
+              },
+              {
+                "id": "edge",
+                "label": "Edge proxy",
+                "type": "server"
+              },
+              {
+                "id": "app",
+                "label": "App server",
+                "type": "server"
+              }
+            ],
+            "messages": [
+              {
+                "from": "br",
+                "to": "edge",
+                "label": "0 ms: connection starts",
+                "detail": "The browser's first TCP message."
+              },
+              {
+                "from": "br",
+                "to": "edge",
+                "label": "80 ms: request leaves",
+                "detail": "Two round trips of 40 ms (TCP, then TLS 1.3)."
+              },
+              {
+                "from": "edge",
+                "kind": "note",
+                "label": "100 ms: edge proxy"
+              },
+              {
+                "from": "edge",
+                "to": "app",
+                "label": "101 ms: app server",
+                "detail": "1 ms more, half of 2 ms."
+              }
+            ]
+          }
+        },
+        {
+          "type": "callout",
+          "kind": "tip",
+          "title": "What this clock leaves out",
+          "md": "Ignore queueing and any work at the edge proxy. DNS lookup, the rest of the page and the 20 assets are not on this clock."
+        }
+      ],
       "turn": {
         "type": "turn",
-        "id": "tn-sort-measures",
-        "form": "sort",
-        "prompt_md": "Sort each number by what it measures.",
+        "id": "tn-first-byte-new",
+        "form": "number",
+        "prompt_md": "Finish the clock. The app server needs 20 ms, and each trip back takes as long as its trip there. At what time does the first byte reach the browser? Type milliseconds.",
         "spec": {
-          "buckets": [
+          "typed": true,
+          "answer": 142,
+          "tolerance": 0,
+          "unit": "ms",
+          "common_wrong": [
             {
-              "id": "lat",
-              "label": "Latency"
+              "value": 140,
+              "why_md": "That is 120 + 20. It leaves out the 2 ms inside round trip."
             },
             {
-              "id": "thr",
-              "label": "Throughput"
+              "value": 122,
+              "why_md": "That is when the reply reaches the edge proxy. The 20 ms back to Berlin is still to come."
             },
             {
-              "id": "bw",
-              "label": "Bandwidth"
+              "value": 121,
+              "why_md": "That is when the app server finishes, not when the browser gets the first byte."
+            },
+            {
+              "value": 101,
+              "why_md": "That is when the request arrives. The 20 ms of work and the trip back are still to come."
             }
-          ],
-          "items": [
+          ]
+        },
+        "explain_md": "The server starts at 101 and finishes at 121 (+20). The reply reaches the edge at 122 (+1) and the browser at 142 (+20).",
+        "carry": "First byte, new connection"
+      },
+      "after_md": "**142 ms.** The clock reads 101 → 121 (+20 for the server) → 122 (+1 back inside) → 142 (+20 back to Berlin): 120 ms of network, 2 ms inside and 20 ms of server. In Stubwhistle's eu-west scenario, that is the latency of an average request on a new connection, to its first byte.\n\nIt is not the checkout time or the page load time. DNS lookup, the rest of the page and the 20 assets are outside it, and a number is only useful with what it counts."
+    },
+    {
+      "id": "s-what-a-faster-server-saves",
+      "title": "What a faster server saves",
+      "md": "Now price the upgrade. Hold every leg fixed except the one the change touches. **Suppose** the new app server halves all 20 ms of server time, database waits inside it included, so an average request needs **10 ms**. This is a supposition, not a measurement.\n\nThe server has become twice as fast, so it is natural to expect the fan's wait to shrink a lot. Before you work it out on the clock, guess what happens to the 142 ms.",
+      "guess": true,
+      "turn": {
+        "type": "turn",
+        "id": "tn-guess-faster-server",
+        "form": "pick",
+        "prompt_md": "With the 10 ms server and every other leg unchanged, about how long is the first byte of an average request on a new connection?",
+        "spec": {
+          "options": [
             {
               "id": "a",
-              "md": "A search answered in 120 ms",
-              "bucket": "lat",
-              "why_md": "A time for one operation, from start to finish, is latency."
+              "md": "About 71 ms: half as long",
+              "why_md": "No marks. This is the natural guess: halve the server, halve the time.",
+              "misconception": "mc-faster-server-halves"
             },
             {
               "id": "b",
-              "md": "2,000 requests finished per second",
-              "bucket": "thr",
-              "why_md": "A count of operations finished per second is throughput."
+              "md": "About 132 ms: a little less",
+              "why_md": "No marks. This is the careful answer; the reveal checks it.",
+              "correct": true
             },
             {
               "id": "c",
-              "md": "A fibre link with 1 Gbps capacity",
-              "bucket": "bw",
-              "why_md": "A link's capacity, the most it can ever carry, is bandwidth."
+              "md": "No change at all",
+              "why_md": "No marks. The server's time is in the sum, so it does change, by a little."
+            }
+          ]
+        },
+        "explain_md": "Only the server's own share of the clock shrinks."
+      },
+      "after_md": "**About 132 ms.** Halving the whole 142 ms is the natural guess. But only the server's own 20 ms halves: 10 ms saved, about 7%. The other 122 ms is travel (120 ms) and the inside hop (2 ms), which no server shortens.\n\nThe share depends on the clock. A **reused** connection, like the Buy button's (the order button in *HTTP: requests, status codes and the lost reply*), has no set-up: an average request reaches its first byte at 40 + 2 + 20 = **62 ms**, and with the faster server at **52 ms**. The same 10 ms is now about 16%. A change saves its share of the total."
+    },
+    {
+      "id": "s-distance-sets-a-floor",
+      "title": "Distance sets a floor",
+      "layout": "wide",
+      "md": "Some of the clock cannot be bought back at any price. A signal in ordinary glass fibre travels at about **200,000 km a second**, light slowed by the glass, so distance alone puts a floor under every round trip.\n\nWork it for San Francisco to Amsterdam, about **8,800 km** apart (8,773 km between the city centres, rounded). A round trip goes out and back, 17,600 km, and 17,600 ÷ 200,000 = 0.088 s: at least **88 ms**. Counting one way only gives 44 ms, the usual slip. Real cables bend and pass through equipment, so real times sit above the floor; even in empty space light would need about 59 ms.\n\nThe classic table quotes **150 ms** for a similar path, above the floor as it should be. A **datacenter** is a building full of servers. Below, the classic table's *cited* figures sit beside Stubwhistle's *scenario* ones.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "One round trip inside, and one across an ocean",
+          "columns": [
+            "Figure",
+            "Inside",
+            "Across an ocean",
+            "Across ÷ inside"
+          ],
+          "rows": [
+            [
+              "Classic table (cited)",
+              "0.5 ms, in one datacenter",
+              "150 ms, California ↔ Netherlands",
+              "300 times"
+            ],
+            [
+              "Stubwhistle (scenario)",
+              "2 ms, within the region",
+              "100 ms, Berlin ↔ us-east",
+              "50 times"
+            ]
+          ]
+        },
+        {
+          "type": "callout",
+          "kind": "history",
+          "title": "Quote old tables by size",
+          "md": "The classic figures come from Dean's 2009 talk and Norvig's page (first written 2001, updated since). They are old, so quote them by rough size, not as today's value. Their ratios still hold: an ocean round trip is hundreds of trips inside a building. Stubwhistle's 2 ms is rounded up from the cited 0.5 ms."
+        }
+      ]
+    },
+    {
+      "id": "s-a-real-request-timed",
+      "title": "A real request, timed",
+      "md": "Real tools split a request the same way. `curl` can print when each stage of a request finished, in seconds from the start of the command. Below is **real output, measured on one laptop on 9 December 2026**, for `https://example.com/`, a public site that is not Stubwhistle's.\n\nEach line is a finishing time, so a stage's own time is the gap between two lines, as the table works out: TCP took 74 ms, TLS 123 ms, and the request to its first byte 98 ms. A gap can hold other work between its two timestamps, so this alone cannot say why TLS took longer than TCP.\n\nThis is the fastest of five runs, shown on purpose: it is the floor the network allowed that day. The other four first bytes ran 413 to 1,426 ms, so one request is one draw from a spread. The next screen puts numbers on a spread.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "text",
+          "code": "time_namelookup 0.003074\ntime_connect 0.077287\ntime_appconnect 0.200773\ntime_starttransfer 0.298552\ntime_total 0.298771",
+          "caption_md": "Real output, curl 8.7.1 on one laptop, 9 December 2026: run 4 of 5, the smallest total time. Seconds from the start of the command."
+        },
+        {
+          "type": "compare",
+          "title": "Reading the run",
+          "columns": [
+            "Line",
+            "Stage that finished",
+            "Finished at",
+            "Took"
+          ],
+          "rows": [
+            [
+              "time_namelookup",
+              "Name lookup",
+              "3 ms",
+              "3 ms"
+            ],
+            [
+              "time_connect",
+              "TCP set-up",
+              "77 ms",
+              "74 ms"
+            ],
+            [
+              "time_appconnect",
+              "TLS handshake",
+              "201 ms",
+              "123 ms"
+            ],
+            [
+              "time_starttransfer",
+              "First byte arrived",
+              "299 ms",
+              "98 ms"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-a-hundred-requests-four-numbers",
+      "title": "A hundred requests, four numbers",
+      "layout": "wide",
+      "introduces": [
+        "median",
+        "p99"
+      ],
+      "md": "One average hides the spread, so look at all of them. Here are 100 app-server times from eu-west, a scenario sample the rest of the lesson uses. Their **mean**, the average you have used so far, is the total over the count: 2,000 ms ÷ 100 = 20 ms.\n\nNow sort them from fastest to slowest and name places in that order. The **median** is the middle: for 100 times, the average of the 50th and 51st. Count down the table: the 45 requests at 10 ms are the 1st to the 45th, and the 25 at 15 ms are the 46th to the 70th. So the 50th and 51st are both 15 ms, and the median is **15 ms**.\n\nThe **p99** is the time at or below which at least 99% of requests finish: the 99th of the 100 sorted times. It describes the slow end, which the mean blurs.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "100 app-server times (scenario sample, eu-west)",
+          "columns": [
+            "Server time",
+            "Requests"
+          ],
+          "rows": [
+            [
+              "10 ms",
+              "45"
+            ],
+            [
+              "15 ms",
+              "25"
+            ],
+            [
+              "20 ms",
+              "20"
+            ],
+            [
+              "35 ms",
+              "6"
+            ],
+            [
+              "75 ms",
+              "2"
+            ],
+            [
+              "90 ms",
+              "1"
+            ],
+            [
+              "325 ms",
+              "1"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-p99-of-sample",
+        "form": "pick",
+        "prompt_md": "Count on down the table the same way. What is the p99 of these 100 times: the time at or below which at least 99 of them finish, the 99th in sorted order?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "20 ms",
+              "why_md": "That is the mean, 2,000 ms ÷ 100: an average, not a place in the order.",
+              "misconception": "mc-average-latency-enough"
+            },
+            {
+              "id": "b",
+              "md": "75 ms",
+              "why_md": "The 75 ms requests are the 97th and 98th. One more place gets to the 99th."
+            },
+            {
+              "id": "c",
+              "md": "90 ms",
+              "why_md": "Right: 90, 96 and 98 requests are at or below 20, 35 and 75 ms, so the 99th is the 90 ms one.",
+              "correct": true
             },
             {
               "id": "d",
-              "md": "A download running at 80 Mbps",
-              "bucket": "thr",
-              "why_md": "It is the rate actually achieved, below the link's ceiling, so it is throughput."
-            },
-            {
-              "id": "e",
-              "md": "A page that takes 1.2 s to load",
-              "bucket": "lat",
-              "why_md": "How long one page takes to load is a time, so it is latency, measured over the whole page rather than one request."
-            },
-            {
-              "id": "f",
-              "md": "Wi-Fi that carries at most 300 Mbps",
-              "bucket": "bw",
-              "why_md": "\"At most 300 Mbps\" names the ceiling of the link, so it is bandwidth."
+              "md": "325 ms",
+              "why_md": "That is the slowest, the 100th. The p99 is one place earlier."
             }
           ]
         },
-        "explain_md": "Latency is a time. Throughput is a rate actually achieved. Bandwidth is the ceiling on that rate."
-      }
+        "explain_md": "Count in sorted order: the 99th request is the 90 ms one.",
+        "carry": "p99 of the 100 times"
+      },
+      "after_md": "**90 ms.** At or below 20, 35 and 75 ms there are 90, 96 and 98 requests, so the 99th is the one 90 ms request. Only one took longer: 325 ms, the slowest, the 100th. That is the **maximum**, a different number from the p99, and it moves whenever one bad request arrives."
     },
     {
-      "id": "s-flight-throughput-latency",
-      "kind": "explain",
-      "title": "In flight = throughput × latency",
-      "md": "**Little's law** links the long-run averages of a steady system: average requests in flight (arrived, not yet finished) = throughput × average latency.\n\n1. A server finishes 200 requests per second.\n2. Each spends 50 ms, 0.05 s, inside it on average.\n3. Multiply: 200 × 0.05 = 10 requests in progress, on average.\n\nLower latency and higher throughput are different goals. Batching, grouping many requests into one job, can raise throughput while each request waits longer.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-littles-law",
-        "kind": "chart",
-        "title": "Little's law: in flight = throughput × latency",
-        "alt": "A line chart of average requests in flight against throughput from 0 to 500 requests per second. At 50 ms per request the line reaches 25 in flight at 500 per second; at 100 ms it reaches 50. A marked point shows 200 requests per second at 50 ms gives 10 in flight on average.",
-        "caption_md": "Each line is one average latency. Read up from a throughput: the slower the requests, the more are in flight on average.",
-        "spec": {
-          "type": "line",
-          "x": {
-            "label": "Throughput",
-            "unit": "requests/s",
-            "min": 0,
-            "max": 500
-          },
-          "y": {
-            "label": "Average in flight",
-            "unit": "requests",
-            "min": 0,
-            "max": 50
-          },
-          "series": [
-            {
-              "label": "100 ms each",
-              "points": [
-                [
-                  0,
-                  0
-                ],
-                [
-                  100,
-                  10
-                ],
-                [
-                  200,
-                  20
-                ],
-                [
-                  300,
-                  30
-                ],
-                [
-                  400,
-                  40
-                ],
-                [
-                  500,
-                  50
-                ]
-              ]
-            },
-            {
-              "label": "50 ms each",
-              "points": [
-                [
-                  0,
-                  0
-                ],
-                [
-                  100,
-                  5
-                ],
-                [
-                  200,
-                  10
-                ],
-                [
-                  300,
-                  15
-                ],
-                [
-                  400,
-                  20
-                ],
-                [
-                  500,
-                  25
-                ]
-              ]
-            }
+      "id": "s-which-number-for-which-job",
+      "title": "Which number for which job",
+      "introduces": [
+        "percentile",
+        "tail latency"
+      ],
+      "md": "A **percentile** names a place in the sorted times by share: the p99 is the 99th percentile, the median the 50th. The slow end, the p99 and beyond, is called **tail latency**. The three numbers answer different questions, so a calculation should say which one it uses.\n\nThe **mean** carries the total work: 100 requests need 100 × 20 = 2,000 ms of server time, which is why capacity is sized with it. The **median** says what a typical request feels. The **p99** is what a promise is made from: \"99 of every 100 requests within 90 ms, each day\".\n\nOn the clock they are different waits for a fan, as the table shows. The one 325 ms request lifts the mean by only about 3 ms (the other 99 average 16.9 ms), yet one fan lives through 447 ms. A sample of 100 only estimates what the next 100 will do.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "First byte on a new connection, by server time",
+          "columns": [
+            "Number",
+            "Server time",
+            "First byte (120 + 2 + server)"
           ],
-          "annotations": [
+          "rows": [
+            [
+              "Median",
+              "15 ms",
+              "137 ms"
+            ],
+            [
+              "Mean",
+              "20 ms",
+              "142 ms"
+            ],
+            [
+              "p99",
+              "90 ms",
+              "212 ms"
+            ],
+            [
+              "Slowest",
+              "325 ms",
+              "447 ms"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-how-many-a-second",
+      "sitting": {
+        "title": "How many at once",
+        "recap_md": "A new connection's first byte took 142 ms for an average request: 120 ms of network, 2 ms inside, 20 ms of server. A faster server saves only its own share. In 100 requests the mean was 20 ms, the median 15 ms and p99 90 ms. Now: how many requests a server finishes in a second.",
+        "recap": {
+          "ask": "How many requests can one app server finish a second, and what happens past that?",
+          "points": [
+            "Limit = requests at once ÷ time each takes: 10 ÷ 0.020 s = 500 a second.",
+            "In flight = rate × time each takes: 375 a second gives 7.5.",
+            "Past the limit, under sustained load, throughput stays flat: lines add waiting, a 503 refuses."
+          ],
+          "pitfall": "Using 20 for the time in Little's law, when 20 ms is 0.020 s."
+        }
+      },
+      "title": "How many a second",
+      "introduces": [
+        "throughput"
+      ],
+      "md": "Latency is how long one request takes. **Throughput** is how many requests finish each second. They are different questions: a road can be fast for one car and still carry few cars an hour.\n\nStart with the smallest case, a server that works on **one request at a time**, each needing **20 ms** of its time. It never rests, so in one second, 1,000 ms, it finishes 1,000 ÷ 20 = **50**. Stubwhistle's app server works on at most **10 requests at once**, each needing the same 20 ms. It is ten such places side by side, so it finishes 10 × 50 = **500 a second**.\n\nAs a rule: **limit = requests at once ÷ time each takes**, with the time in seconds: 10 ÷ 0.020 s = 500. That is where Stubwhistle's 500 a second for one app server comes from. However many requests arrive, the number finished each second stays at or below it."
+    },
+    {
+      "id": "s-how-many-are-in-flight-at-once",
+      "title": "How many are in flight at once",
+      "introduces": [
+        "in flight",
+        "little's law"
+      ],
+      "md": "A request is **in flight** while an app server is working on it, from its start to its finish. At the sale peak 3,000 requests a second reach Stubwhistle's 8 app servers, 375 each (scenario figures). How many is one server working on at any moment?\n\n**Little's law** answers it. Pick a part of the system: the average number inside it equals the rate through it times the average time each spends there. In the smooth model, arrivals find a free place, so the time in the law is the server's 0.020 s, and one server has 375 × 0.020 = **7.5** in flight: 75% of its 10 places. For all 8 servers, 3,000 × 0.020 = **60**, 30 in each region.\n\nThe law also runs the other way. With all 10 places full, the rate through them is 10 ÷ 0.020 = 500 a second: the limit from the last screen is Little's law solved for the rate.",
+      "blocks": [
+        {
+          "type": "callout",
+          "kind": "warning",
+          "title": "When the law holds",
+          "md": "It holds for long-run averages in a steady system, and the time in it is the **mean**, because the places must carry the total work, and the total is the mean times the count. 7.5 is an average: it says nothing about how arrivals bunch up (see Go deeper). Keep the time in seconds: 20 ms is 0.020 s."
+        }
+      ]
+    },
+    {
+      "id": "s-what-if-the-server-queued",
+      "title": "What if the server queued instead of refusing",
+      "introduces": [
+        "503"
+      ],
+      "md": "Now push past the limit. A region goes down and the 4 eu-west servers take all the load: **750 requests a second** each, but a server finishes at most **500**. Stubwhistle's servers answer **503** to the surplus. Suppose one queued it instead.\n\n**Model.** Serve in arrival order. For this estimate, treat arrivals and service as smooth rates and start with no backlog: arrivals evenly spread, each taking 20 ms. Under this model nobody waits below 500 a second. Real arrivals bunch up, so some wait sooner (see Go deeper). Time 0 is the failure, and the load stays at 750.",
+      "guess": true,
+      "turn": {
+        "type": "turn",
+        "id": "tn-guess-wait-after-20s",
+        "form": "pick",
+        "prompt_md": "The line has grown for 20 seconds, and a new request joins it. About how long does it wait before the server starts on it?",
+        "spec": {
+          "options": [
             {
-              "x": 200,
-              "y": 10,
-              "label": "200/s × 0.05 s = 10 in flight",
-              "step": 3
+              "id": "a",
+              "md": "A fraction of a second: the server is only a little behind",
+              "why_md": "No marks. This is the natural guess: 750 against 500 sounds like a small gap.",
+              "misconception": "mc-queue-only-delays"
             },
             {
-              "x": 500,
-              "y": 50,
-              "label": "50 at once, 100 ms: 500/s"
+              "id": "b",
+              "md": "About 2 seconds",
+              "why_md": "No marks. The wait is 2 s only 4 seconds in, and it keeps growing."
+            },
+            {
+              "id": "c",
+              "md": "About 10 seconds",
+              "why_md": "No marks. The reveal shows the numbers.",
+              "correct": true
+            }
+          ]
+        },
+        "explain_md": "The line grows 250 requests every second, and nobody ever catches up."
+      },
+      "after_md": "**About 10 seconds**, and still growing. A fraction of a second is the natural guess, because 750 against 500 sounds like a small gap. But the gap adds up: 750 arrive and 500 start each second, so the line grows by 250 every second. After 10 s it holds 2,500 and after 20 s 5,000. The server starts 500 a second, so a request joining at 20 s waits 5,000 ÷ 500 = **10 s**: the whole wait of the checkout script (the page code that sends a fan's order) before it sends once more. The wait grows 0.5 s every second, so at 30 s it is about 15 s. Throughput stays at 500; only the waiting grows."
+    },
+    {
+      "id": "s-steer-the-wait",
+      "title": "Steer the wait",
+      "layout": "wide",
+      "md": "Why does the line grow, and how many places would stop it? Compare the work arriving with the places to do it. Each arrival holds a place for 0.020 s, so arrivals × 0.020 is how many places the arriving work keeps busy: the **demand for places**. When it is more than the places a server has, the server cannot start everyone, and the line grows.\n\nWorked on a gentler overload: at **600** arrivals a second the demand is 600 × 0.020 = **12** places. With 10 places the limit is 500 a second, so the line grows by 100 a second. With 12 places the limit is 12 ÷ 0.020 = 600, which meets the demand, and in this smooth model the wait stays at zero.\n\nThe plot draws a new request's wait before work starts, under the same model. Set the worked example first, 600 arrivals and 12 places, and see the wait stay flat.",
+      "blocks": [
+        {
+          "type": "visual",
+          "id": "v-queue-wait",
+          "widget": "plot",
+          "title": "Wait before work starts",
+          "goal_md": "Move the two sliders and watch where the wait stops growing.",
+          "alt": "A line from 0 that climbs steadily while arrivals exceed requests at once times 50 a second, and stays at 0 when they do not. The wait never exceeds 30 seconds inside these slider ranges, so nothing is cut off. Sliders set arrivals a second from 300 to 750 and requests at once from 10 to 20.",
+          "params": {
+            "x": {
+              "label": "Seconds since the failure",
+              "min": 0,
+              "max": 60
+            },
+            "y": {
+              "min": 0,
+              "max": 30
+            },
+            "sliders": [
+              {
+                "name": "rate",
+                "label": "Arrivals a second (per server)",
+                "min": 300,
+                "max": 750,
+                "step": 50,
+                "value": 750
+              },
+              {
+                "name": "at_once",
+                "label": "Requests at once",
+                "min": 10,
+                "max": 20,
+                "step": 1,
+                "value": 10
+              }
+            ],
+            "curves": [
+              {
+                "label": "Wait before work starts (seconds)",
+                "expr": "max(0, rate - 50 * at_once) * x / (50 * at_once)"
+              }
+            ],
+            "markers": [
+              {
+                "x": 20,
+                "label": "20 s"
+              },
+              {
+                "y": 10,
+                "label": "10 s: checkout wait"
+              }
+            ],
+            "points": [
+              {
+                "curve": "Wait before work starts (seconds)",
+                "x": 20,
+                "label": "at 20 s"
+              }
+            ]
+          },
+          "tasks": [
+            {
+              "id": "t1",
+              "prompt": "Set the worked example: 600 arrivals a second and 12 requests at once.",
+              "when": {
+                "all": [
+                  {
+                    "var": "rate",
+                    "op": "==",
+                    "value": 600
+                  },
+                  {
+                    "var": "at_once",
+                    "op": "==",
+                    "value": 12
+                  }
+                ]
+              },
+              "aha_md": "The wait stays at zero: 12 places start 600 a second, exactly the demand. Now work out 750 below, with the numbers rather than the sliders."
             }
           ]
         }
-      }
-    },
-    {
-      "id": "s-turn-milliseconds-seconds-first",
-      "kind": "worked",
-      "title": "Turn milliseconds into seconds first",
-      "block": {
-        "type": "worked_example",
-        "title": "A busier service",
-        "problem_md": "A service runs steadily at 3,000 requests per second, and each takes 20 ms on average. How many are in progress at once, on average?",
-        "steps": [
-          {
-            "md": "Throughput is per second, so latency must be in seconds too: 20 ms = 0.02 s.",
-            "why_md": "Then the seconds cancel and a plain count of requests is left."
-          },
-          {
-            "md": "Multiply throughput by latency: 3,000 × 0.02."
-          }
-        ],
-        "answer_md": "Requests in flight = 3,000 × 0.02."
-      },
+      ],
       "turn": {
         "type": "turn",
-        "id": "tn-fill-in-flight",
-        "form": "fill",
-        "prompt_md": "Finish it.",
+        "id": "tn-fewest-places",
+        "form": "number",
+        "prompt_md": "Hold arrivals at 750 a second. What is the fewest requests at once that keeps the wait at zero? Work it out from the demand, then type the number.",
         "spec": {
-          "text": "On average, about {{1}} requests are in progress at once.",
-          "blanks": [
+          "typed": true,
+          "answer": 15,
+          "tolerance": 0,
+          "common_wrong": [
             {
-              "id": "1",
-              "answer": "60",
-              "options": [
-                "60",
-                "150",
-                "60,000"
-              ]
+              "value": 10,
+              "why_md": "That is the server's present 10 places, which give a wait that keeps growing."
+            },
+            {
+              "value": 14,
+              "why_md": "That still leaves a wait of about 1.4 s at 20 s: 14 places start only 700 a second."
+            },
+            {
+              "value": 12,
+              "why_md": "That halves the wait but does not stop it: 12 places start 600 a second, short of 750."
+            },
+            {
+              "value": 20,
+              "why_md": "20 also gives zero wait, but the question asks for the fewest."
             }
           ]
         },
-        "explain_md": "3,000 × 0.02 = 60 on average. Dividing (3,000 ÷ 20 = 150) or skipping the seconds (3,000 × 20 = 60,000) breaks the units: requests per second × seconds = requests."
-      }
+        "explain_md": "750 × 0.020 = 15, so 15 places are needed; 14 is not enough.",
+        "carry": "Fewest places for 750 a second"
+      },
+      "after_md": "**15 places**, because the demand is 750 × 0.020 = 15. Fifteen places start 15 ÷ 0.020 = 750 a second, exactly what arrives, so in this smooth model no line forms. Fourteen start only 700, so the line still grows, by 50 a second instead of 250, and the wait at 20 s is about 1.4 s instead of 10. Places help only once they reach the demand.\n\nThe other lever is cheaper requests. The limit is places ÷ time each takes, so at 10 ms each the same 10 places finish 1,000 a second. And a demand of 15 is not a count in flight: a server with 10 places never has more than 10."
+    },
+    {
+      "id": "s-refuse-queue-or-bound-the-line",
+      "title": "Refuse, queue, or bound the line",
+      "md": "In a long overload a server finishes at most its limit, so the real choice is **who waits, for how long, and who is told \"not now\"**. Queue everything, and the wait grows for as long as the overload lasts. Refuse everything above the limit with a 503, and nobody waits, but a short burst that a little room could have absorbed is turned away too. The third design sits between: a **bounded line** holds at most a fixed number of requests and answers 503 to the rest.\n\nIts wait is capped at its length ÷ the rate the server starts requests. With room for 1,000 at 500 a second, the back of the line waits about 1,000 ÷ 500 = **2 s**; once it is full, the excess gets a 503. It caps the wait; it does not raise the 500. Stubwhistle's servers refuse at once: each of the four turns away 250 a second, 1,000 in all.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Three designs at 750 a second, limit 500",
+          "columns": [
+            "Design",
+            "A short burst",
+            "A long overload"
+          ],
+          "rows": [
+            [
+              "Queue everything",
+              "Absorbed",
+              "Wait grows 0.5 s every second"
+            ],
+            [
+              "Refuse above 500 at once",
+              "Turned away with 503",
+              "No wait; 250 a second get 503"
+            ],
+            [
+              "Bounded line of 1,000",
+              "Absorbed",
+              "Wait at most about 2 s; then 503s"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-data-per-second",
+      "sitting": {
+        "title": "Data per second",
+        "recap_md": "An app server works on at most 10 requests at once, 20 ms each: 500 a second. Past that, throughput stays at 500, and a line makes waits grow by about 0.5 s every second, so Stubwhistle sends 503 instead. In flight = rate × time each takes. Now: the third word, bandwidth."
+      },
+      "title": "Data per second",
+      "introduces": [
+        "bandwidth"
+      ],
+      "md": "**Bandwidth** is the most data a link can carry each second, counted in bits: **1 Gbps** is a billion bits a second and **1 Mbps** a million. Assume the link runs at full speed throughout.\n\nWorked example: Stubwhistle's edge link is 1 Gbps (scenario), and the event page is a **50 KB** reply. 1 KB is 1,000 bytes and a byte is 8 bits, so the page is 50,000 × 8 = 400,000 bits, and 400,000 ÷ 1,000,000,000 = 0.0004 s: **0.4 ms** on the wire. That is 1% of a 40 ms round trip, so a small reply waits on round trips, not on the link.\n\nThe page's 20 assets come from a **CDN**, servers near fans that hold copies of files. *HTTP: requests, status codes and the lost reply* counted them as one 40 ms round trip on the fan-to-CDN path, without transfer time. They come to **2 MB**, over the fan's **50 Mbps** home link.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-assets-wire-time",
+        "form": "number",
+        "prompt_md": "At the fan's 50 Mbps, how long does it take to put the 2 MB of assets on the wire? 1 MB is 1,000,000 bytes. Type milliseconds.",
+        "spec": {
+          "typed": true,
+          "answer": 320,
+          "tolerance": 0,
+          "unit": "ms",
+          "common_wrong": [
+            {
+              "value": 40,
+              "why_md": "That forgets the 8 bits in a byte. 2 MB is 16 megabits."
+            },
+            {
+              "value": 16,
+              "why_md": "That is the time on a 1 Gbps link. The fan's link is 50 Mbps."
+            },
+            {
+              "value": 0.32,
+              "why_md": "That is 0.32 seconds. The question asks for milliseconds."
+            }
+          ]
+        },
+        "explain_md": "2 MB × 8 = 16 Mbit; 16 Mbit ÷ 50 Mbps = 0.32 s = 320 ms.",
+        "carry": "20 assets on the fan's link"
+      },
+      "after_md": "**320 ms**: 2 MB is 16 million bits, and 16 million ÷ 50 million a second = 0.32 s. That is eight times the 40 ms round trip counted in *HTTP: requests, status codes and the lost reply* for the assets, so a large transfer waits on bandwidth. More bandwidth shortens it: on a 1 Gbps link the same 2 MB takes 16 ms. It leaves the 40 ms round trip as it is, because bandwidth is how much a link carries each second, not how fast one trip travels."
+    },
+    {
+      "id": "s-three-words-that-sound-alike",
+      "title": "Three words that sound alike",
+      "md": "The three words sound alike but answer different questions. **Latency** is a time: how long one operation takes. **Throughput** is what a system delivers each second, requests finished or bits of data. **Bandwidth** is the most a link *can* carry each second.\n\nDelivered and possible differ, and that is the line between the last two. At the eu-west peak of 1,500 requests a second, if every request were a 50 KB page, the edge link would deliver 1,500 × 400,000 bits = 600 million bits a second: **600 Mbps** of throughput, 60% of its 1 Gbps bandwidth. Compare like with like: the whole edge's traffic against the whole link.\n\nNor does one stand in for another. A fast link does not remove the round trips or the 20 ms of server time, and a fast server does not lift a link's limit.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Three words, one system",
+          "columns": [
+            "Word",
+            "The question it answers",
+            "At Stubwhistle"
+          ],
+          "rows": [
+            [
+              "Latency",
+              "How long does one request take?",
+              "142 ms to the first byte"
+            ],
+            [
+              "Throughput",
+              "How much finishes each second?",
+              "500/s per server; 600 Mbps if every request is 50 KB (model)"
+            ],
+            [
+              "Bandwidth",
+              "How much can a link carry each second?",
+              "1 Gbps edge link; 50 Mbps home link"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-which-limit-comes-first",
+      "title": "Which limit comes first",
+      "md": "In the failover the 4 eu-west app servers share one 1 Gbps edge link. **Suppose** every completed request sends a 50 KB event page, counting only the reply, with decimal units and the link at full speed. This is a simplification: the real mix includes list and order calls, and the 20 assets come from the CDN.\n\nA system keeps up only until its first limit, so find each limit in the same unit, pages a second, and take the lower. The link's limit is the bits it carries a second ÷ the bits in one page. The servers' limit is the number of servers × each one's limit. The lower one is the system's limit, and the other shows how much room is left.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-system-limit-pages",
+        "form": "number",
+        "prompt_md": "What is the largest rate this model can sustain, in pages a second? Work out the link's limit and the servers' limit, and take the lower.",
+        "spec": {
+          "typed": true,
+          "answer": 2000,
+          "tolerance": 0,
+          "unit": "pages/s",
+          "common_wrong": [
+            {
+              "value": 2500,
+              "why_md": "That is what the link alone could carry. The servers run out first."
+            },
+            {
+              "value": 500,
+              "why_md": "That is one server. The four finish 2,000 together."
+            },
+            {
+              "value": 20000,
+              "why_md": "That divides by 50,000 bytes, not by 400,000 bits. A byte is 8 bits."
+            }
+          ]
+        },
+        "explain_md": "Link: 10⁹ ÷ 400,000 = 2,500 pages a second. Servers: 4 × 500 = 2,000. The lower one is the limit.",
+        "carry": "System limit, pages a second"
+      },
+      "after_md": "**2,000 pages a second**: the servers run out first. The link could carry 10⁹ ÷ 400,000 = 2,500; the four servers finish 4 × 500 = 2,000. At 2,000 pages of 50 KB the link carries **800 Mbps**, 80% of it, so the link has room and the servers set the limit.\n\nIn an interview a \"bandwidth estimate\" is **requests a second × payload size**: a data rate, a throughput of data, that must fit under the link's bandwidth. Ask the same of any system: which limit is reached first, and by how much."
+    },
+    {
+      "id": "s-say-it",
+      "title": "Say it",
+      "md": "An interviewer asks you to explain the figures you have worked out. Constants: an app server works on 10 requests at once, 20 ms each; the edge link is 1 Gbps; a page is 50 KB. Your own answers from this lesson are below. Use them.",
+      "blocks": [
+        {
+          "type": "carried",
+          "title": "Your answers so far",
+          "turns": [
+            "tn-first-byte-new",
+            "tn-p99-of-sample",
+            "tn-system-limit-pages"
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-say-it",
+        "form": "open",
+        "prompt_md": "Stubwhistle's app server works on 10 requests at once, 20 ms each. In five or six sentences, explain latency, throughput and bandwidth for this system, how they relate, and what happens past the limit.",
+        "spec": {
+          "lines": 6,
+          "rubric": [
+            {
+              "id": "lat",
+              "md": "Latency: one request's time, with a clock figure (142 ms to the first byte) and what it leaves out (DNS, the page)."
+            },
+            {
+              "id": "thr",
+              "md": "Throughput: requests finished a second, with the limit 10 ÷ 0.020 s = 500 (Little's law: in flight = rate × time each takes)."
+            },
+            {
+              "id": "bw",
+              "md": "Bandwidth: the most data a second a link carries; the data moved must fit under it (800 Mbps of 1 Gbps at 2,000 pages)."
+            },
+            {
+              "id": "past",
+              "md": "Past the limit: throughput stays at 500; a line makes the wait grow (0.5 s each second at 750 offered), or the server answers 503."
+            },
+            {
+              "id": "bonus",
+              "md": "Bonus: mean for capacity, p99 for the slow end."
+            }
+          ],
+          "model_md": "Latency is the time one request takes. For an average request on a new connection, the first byte reaches the browser at 142 ms: 120 ms of network, 2 ms inside, 20 ms of app server. DNS lookup and the rest of the page are outside that clock. Throughput is requests finished a second. An app server works on 10 at once, 20 ms each, so by Little's law its limit is 10 ÷ 0.020 = 500 a second. Bandwidth is the most data a second a link carries: 50 KB pages at 2,000 a second use 800 Mbps of a 1 Gbps link. Past 500 a second, throughput stays flat; a line makes the wait grow by about 0.5 s each second at 750 offered, so Stubwhistle answers 503.",
+          "pushback": {
+            "md": "Why not size the servers with p99, 90 ms, instead of the mean?",
+            "model_md": "Because Little's law works on averages: the work to do is the mean time times the count. If every request were budgeted at 90 ms, 10 ÷ 0.090 would give about 111 a second against the modelled saturation rate of 500. That mixes a slow-end figure into a capacity average. Sizing for a percentile or a burst is a different question: I would keep headroom because arrivals bunch up, and use p99 for the promise to fans."
+          }
+        },
+        "carry": "Your latency, throughput and bandwidth answer"
+      },
+      "after_md": "You can now say how long one request takes and how many a system finishes. Next, optionally, *Latency numbers every engineer should know* shows where the time inside those 20 ms and 40 ms goes. After it, or straight from here, *REST APIs: resources, statelessness, pagination* shows how programs, not only browsers, ask Stubwhistle for data."
     }
   ],
   "recap": {
-    "ask": "Each request now takes twice as long, at the same throughput. What happens to the number in flight?",
+    "ask": "What are latency, throughput and bandwidth, and which number goes into Little's law?",
     "points": [
-      "Latency: time per request. Throughput: requests finished per second. Bandwidth: the most data per second a link carries.",
-      "Average in flight = throughput × average latency, in a steady system.",
-      "Aim for the most throughput at a latency users accept; batching trades one for the other."
+      "Latency is one request's time, throughput is what finishes each second, bandwidth is the most a link carries.",
+      "In flight = rate × time each takes; limit = places ÷ time each takes (the mean).",
+      "Past the limit throughput stays flat, and waiting grows or requests are refused; p99 describes the slow end."
     ],
-    "pitfall": "Don't treat latency, throughput and bandwidth as one number: a fast link or a high request rate doesn't determine how long one request takes.",
-    "formula": "average in flight = throughput × average latency (latency in seconds)"
+    "pitfall": "Using p99 or the slowest time where Little's law needs the mean."
   },
   "deeper": [
     {
-      "title": "Tail latency: why the average hides slow requests",
-      "md": "**Tail latency** is the latency of the slowest requests, often reported as p99: the time that 99% of requests take at most. A service can average 30 ms and still have a p99 of 2 s.\n\nIt gets worse when one page makes many calls. If each of 100 calls independently has a 1% chance of being that slow, the chance that none is slow is 0.99^100 ≈ 0.37, so about 63% of page loads hit at least one slow call. Tail targets catch delays that averages hide."
+      "title": "Real arrivals bunch up (simulation)",
+      "md": "The queue in the main lesson had evenly spread arrivals and exactly 20 ms each. A simulation, a model run and not a measurement, sent random arrivals at an average rate to a server that works on 10 at once, with times sampled from the 100-request histogram (mean 20 ms, limit still 500 a second). It used 400,000 requests at each rate. At 300 a second, 60% of the places in use on average, 10.2% of requests had to wait. At 375 (75%) it was 31.4%, with a mean wait of 3.1 ms and a p99 wait of 42.6 ms. At 450, 68%; at 475, 83%, with a p99 wait of about 416 ms. Even evenly spread arrivals gave 11% waiting at 375, because the slow requests hold a place. Three seeds agree on the direction: waits start well before the limit and climb steeply near it. 75% is an average occupancy; whether it is acceptable depends on the promise made."
     },
     {
-      "title": "Why throughput stays below bandwidth",
-      "md": "Time for a transfer at full bandwidth is size ÷ bandwidth. A 1 GB file is 8,000 megabits, so over a 100 Mbps link it takes at least 8,000 ÷ 100 = 80 s. Watch the units: Mbps is bits, and MB is bytes, 8 bits each.\n\nReal transfers run slower: headers use part of every packet, other users share the link, and the far server may be slower than the link. TCP also sends only a limited amount before waiting for a reply: with 64 KiB (524,288 bits) in flight and a 100 ms round trip, one connection gets at most 524,288 ÷ 0.1 ≈ 5.2 Mbps."
+      "title": "Batching trades latency for throughput",
+      "md": "Suppose a database write call costs 18 ms plus 2 ms for each item in it, so a lone write with no queue takes 20 ms. One place finishing lone writes manages 50 a second. At 200 evenly spaced writes a second, that one-at-a-time place falls behind. Grouping 10 writes into one call costs 38 ms, so the place finishes 263 writes a second and keeps up: a group arrives every 50 ms and the call takes 38. The price is delay for the early writes: the first write of a group needs 45 ms to collect the nine others, then 38 ms for the call, 83 ms in all. Under light load batching can only add delay; under overload it can remove a growing wait. It moves a system along the trade-off."
     },
     {
-      "title": "Interview angle: sizing with Little's law",
-      "md": "If a service must take 3,000 requests per second at an average of 20 ms, it holds about 60 requests at once on average. Use that as a starting point for connection pools and worker counts, then add headroom for bursts and slow requests. Little's law needs the mean latency, not the p99, so say which latency you mean and in what unit."
+      "title": "A different model: re-encrypting inside",
+      "md": "The 142 ms assumed the inside hop is plain HTTP over an open connection: one 2 ms round trip. Suppose instead every request opened a new inside connection with TCP and TLS, costing two more 2 ms round trips. Then the first byte arrives at 142 + 4 = **146 ms**. On an open inside connection it is 142 ms again. Both figures are right for their model; a design says which one it uses, and a number without its model is not an answer."
+    },
+    {
+      "title": "What the numbers leave out",
+      "md": "Every timing is for eu-west. We did not estimate database travel or an actual us-east latency, so the 500 a second per server is a scenario assumption for both regions. TCP starts a new connection slowly, so the 0.4 ms and 320 ms assume a full-speed link they would not get at first. DNS lookup, the rest of the page and retries are outside the 142 ms. The classic table is old (Dean's talk is from 2009): its ratios show the direction, ocean against building, and its figures are rough sizes, not today's values."
     }
   ],
-  "visual_fit": {
-    "kind": "chart",
-    "why": "Little's law relates changing quantities; a chart shows in-flight requests growing with throughput, faster at higher latency."
-  },
   "glossary": [
     {
       "term": "latency",
-      "md": "The time one operation takes from start to finish, for example 50 ms for one request."
+      "md": "The time one operation takes, from when it starts to when it finishes, for example 142 ms from a browser's first TCP message to the first byte of the reply."
     },
     {
       "term": "throughput",
-      "md": "The number of operations completed per unit of time, for example 2,000 requests per second, or the data rate a transfer actually achieves."
+      "md": "How many operations finish each second, for example 500 requests a second, or the data a system delivers each second."
     },
     {
       "term": "bandwidth",
-      "md": "The maximum data rate a link can carry, for example 1 Gbps. Throughput over the link is at most this."
+      "md": "The most data per second a link can carry, counted in bits per second, for example 1 Gbps. What a link delivers is at most this."
     },
     {
       "term": "little's law",
-      "md": "Requests in flight = throughput × latency. At 200 requests per second and 0.05 s each, about 10 requests are in progress at once."
+      "md": "Pick a part of the system: the average number inside equals the rate through it times the average time spent there, for long-run averages in a steady system. 375 a second × 0.020 s = 7.5."
+    },
+    {
+      "term": "in flight",
+      "md": "A request an app server has started and not yet finished."
+    },
+    {
+      "term": "median",
+      "md": "The middle time when requests are sorted from fastest to slowest; for 100 times, the average of the 50th and 51st."
+    },
+    {
+      "term": "p99",
+      "md": "The time at or below which at least 99% of requests finish: sort 100 from fastest to slowest, and the 99th one is p99."
+    },
+    {
+      "term": "percentile",
+      "md": "A place in the sorted times named by share: the p99 is the 99th percentile."
     },
     {
       "term": "tail latency",
-      "md": "The latency of the slowest requests, usually reported as a high percentile such as p99: the time 99% of requests beat."
+      "md": "The slow end of the times: the p99 and beyond, where the rare slow requests sit."
+    },
+    {
+      "term": "first byte",
+      "md": "The first piece of a reply to reach the browser."
+    },
+    {
+      "term": "503",
+      "md": "The HTTP status a server sends when it cannot take a request right now: \"service unavailable\", a temporary state, not a missing page."
+    },
+    {
+      "term": "edge proxy",
+      "md": "A region's front door: it takes the fan's connection and passes requests to the app servers behind it."
+    },
+    {
+      "term": "datacenter",
+      "md": "A building full of servers."
     }
   ],
   "misconceptions": [
@@ -312,7 +939,51 @@
       "id": "mc-average-latency-enough",
       "statement": "If the average latency is low, nearly all users get fast responses.",
       "tags": [
+        "kc-percentiles"
+      ]
+    },
+    {
+      "id": "mc-faster-server-halves",
+      "statement": "A server that is twice as fast halves the time a fan waits.",
+      "tags": [
         "kc-latency-vs-throughput"
+      ]
+    },
+    {
+      "id": "mc-142-is-checkout",
+      "statement": "The 142 ms first byte is the checkout time or the page load time.",
+      "tags": [
+        "kc-latency-vs-throughput"
+      ]
+    },
+    {
+      "id": "mc-queue-only-delays",
+      "statement": "A queue only delays requests; if the server queues, nobody loses anything.",
+      "tags": [
+        "kc-overload"
+      ]
+    },
+    {
+      "id": "mc-size-with-p99",
+      "statement": "Servers should be sized with p99 in Little's law.",
+      "tags": [
+        "kc-littles-law",
+        "kc-percentiles"
+      ]
+    },
+    {
+      "id": "mc-places-in-flight",
+      "statement": "If a server would need 15 places, 15 requests are in flight at once.",
+      "tags": [
+        "kc-littles-law",
+        "kc-overload"
+      ]
+    },
+    {
+      "id": "mc-busy-75",
+      "statement": "75% of the places in use means the server is nearly full, or means it is fine.",
+      "tags": [
+        "kc-littles-law"
       ]
     }
   ],
@@ -327,12 +998,12 @@
         "isn't throughput just",
         "difference between latency and throughput"
       ],
-      "answer_md": "No. Latency is how long one request takes; throughput is how many finish per second. A server working on many requests at once can have high throughput even if each request is slow. Batching raises throughput while making each request wait longer.",
-      "deeper_md": "A highway has the same idea: the trip takes 1 hour whether 10 cars or 1,000 cars an hour use it. More lanes raise cars per hour without shortening anyone's trip. The analogy breaks when traffic jams form, because then crowding also slows each car.",
+      "answer_md": "No. Latency is how long one request takes; throughput is how many finish each second. A server that works on many requests at once can finish many a second even if each one is slow.",
+      "deeper_md": "Batching raises throughput and can make each request wait longer. A road works the same way: the trip takes an hour whether 10 or 1,000 cars an hour use it, and more lanes raise cars an hour without shortening any trip.",
       "bridge": {
         "kind": "contrast",
         "title": "Same latency, different throughput",
-        "md": "Server A works on 1 request at a time, 100 ms each: 1 ÷ 0.1 = 10 requests per second. Server B works on 50 at once, still 100 ms each: 50 ÷ 0.1 = 500 requests per second. Same latency, 50 times the throughput.",
+        "md": "A server that works on one request at a time, 100 ms each, finishes 1 ÷ 0.1 = 10 a second. One that works on 50 at once, still 100 ms each, finishes 50 ÷ 0.1 = 500 a second. Same latency, fifty times the throughput.",
         "verify": {
           "id": "q-br-latency-throughput-same",
           "kind": "mcq",
@@ -340,26 +1011,25 @@
           "kcs": [
             "kc-latency-vs-throughput"
           ],
-          "prompt_md": "A server can work on 20 requests at once, and each takes 200 ms. What is its top throughput?",
+          "prompt_md": "A server can work on 20 requests at once, and each takes 200 ms. What is the most requests a second it can finish?",
           "options": [
             {
               "id": "a",
-              "md": "100 requests per second",
+              "md": "100 requests a second",
               "correct": true,
-              "why_md": "Right. 20 ÷ 0.2 s = 100 requests per second."
+              "why_md": "Right: 20 ÷ 0.2 s = 100 a second."
             },
             {
               "id": "b",
-              "md": "5 requests per second",
+              "md": "5 requests a second",
               "correct": false,
-              "why_md": "That is one request at a time (1 ÷ 0.2). The server works on 20 at once.",
-              "misconception": "mc-latency-throughput-same"
+              "why_md": "That is one request at a time (1 ÷ 0.2). The server works on 20 at once."
             },
             {
               "id": "c",
-              "md": "4,000 requests per second",
+              "md": "4,000 requests a second",
               "correct": false,
-              "why_md": "That multiplies 20 by 200. Divide the requests in progress by the latency in seconds."
+              "why_md": "That multiplies 20 by 200. Divide the requests at once by the time in seconds."
             }
           ]
         }
@@ -373,28 +1043,37 @@
         "slower than my plan",
         "why is my download slow",
         "below bandwidth",
-        "only reach"
+        "only reach",
+        "plan says"
       ],
-      "answer_md": "1 Gbps is the link's bandwidth: the ceiling. What you measure is throughput, the rate actually achieved. Headers use part of each packet, other devices share the link, and the server at the other end may be slower than your link.",
-      "deeper_md": "TCP also waits for replies before sending more. With a long round trip, one connection can't fill a fast link, which is why big downloads often open several connections.",
+      "answer_md": "1 Gbps is the link's bandwidth: the most it can carry. What you measure is the throughput, the data actually delivered each second. Headers take part of each packet, other devices share the link, and the server at the other end may be slower than the link.",
+      "deeper_md": "A link is a ceiling on the data a second, not a promise for each transfer. A small reply is also limited by round trips, long before the link is full.",
       "bridge": {
         "kind": "worked-example",
-        "title": "Time at full bandwidth",
-        "md": "A 1 GB file is 8,000 megabits. At the full 100 Mbps it takes 8,000 ÷ 100 = 80 s. If throughput is only 50 Mbps, it takes 8,000 ÷ 50 = 160 s.",
+        "title": "Time on the wire",
+        "md": "A 50 KB reply is 400,000 bits. On a 1 Gbps link that takes 0.4 ms. On a 50 Mbps link, 2 MB (16 megabits) takes 320 ms.",
         "verify": {
           "id": "q-br-bandwidth-time",
-          "kind": "numeric",
+          "kind": "mcq",
           "difficulty": 2,
           "kcs": [
             "kc-bandwidth"
           ],
-          "prompt_md": "A 500 MB file is sent over a 200 Mbps link at full bandwidth. How many seconds does it take? (1 MB = 8 megabits.)",
-          "answer": {
-            "value": 20,
-            "tolerance": 0,
-            "unit": "s"
-          },
-          "options": []
+          "prompt_md": "A link runs at full speed at 100 Mbps. How long does a 1 MB file need on the wire? 1 MB is 1,000,000 bytes.",
+          "options": [
+            {
+              "id": "a",
+              "md": "80 ms",
+              "correct": true,
+              "why_md": "Right: 1 MB is 8 megabits, and 8 ÷ 100 = 0.08 s."
+            },
+            {
+              "id": "b",
+              "md": "10 ms",
+              "correct": false,
+              "why_md": "That forgets that a byte is 8 bits."
+            }
+          ]
         }
       }
     },
@@ -408,40 +1087,74 @@
         "units in little's law",
         "why seconds"
       ],
-      "answer_md": "Throughput is counted per second, so latency must be in seconds too. Then the seconds cancel and you get a plain count of requests. 200 per second × 0.05 s = 10 requests. Using 50 instead of 0.05 gives 10,000, which is 1,000 times too big.",
-      "deeper_md": "Any matching units work. 200 per second is 0.2 per millisecond, and 0.2 × 50 ms = 10, the same answer.",
+      "answer_md": "The rate is counted per second, so the time must be in seconds too. The seconds then cancel and you get a plain count of requests: 200 a second × 0.05 s = 10 requests. Using 50 instead of 0.05 gives 10,000, a thousand times too many.",
+      "deeper_md": "It is a units check. Requests a second times seconds is requests. If the answer looks a thousand times too big, a time in ms was used as if it were in seconds.",
       "bridge": {
         "kind": "rewind",
         "title": "Make the units match",
-        "md": "Write the units out: (requests ÷ s) × s = requests. 3,000 requests/s × 0.02 s = 60 requests in flight.",
+        "md": "20 ms is 0.020 s. 375 a second × 0.020 s = 7.5 requests. With 20 in place of 0.020 the answer would be 7,500.",
         "verify": {
-          "id": "q-br-littles-law-units",
+          "id": "q-br-littles-units",
           "kind": "mcq",
-          "difficulty": 1,
+          "difficulty": 2,
           "kcs": [
             "kc-littles-law"
           ],
-          "prompt_md": "A service handles 1,000 requests per second at 5 ms each. How many requests are in flight?",
+          "prompt_md": "A server gets 400 requests a second, each taking 50 ms. On average, how many requests is it working on at once?",
           "options": [
             {
               "id": "a",
-              "md": "5",
+              "md": "20",
               "correct": true,
-              "why_md": "Right. 5 ms is 0.005 s, and 1,000 × 0.005 = 5."
+              "why_md": "Right: 400 × 0.050 s = 20."
             },
             {
               "id": "b",
-              "md": "5,000",
+              "md": "20,000",
               "correct": false,
-              "why_md": "That uses 5 ms as if it were 5 s. Convert to 0.005 s first.",
-              "misconception": "mc-littles-law-units"
+              "why_md": "That multiplies by 50 and forgets that 50 ms is 0.050 s."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-why-not-p99-sizing",
+      "beat": "b-lesson",
+      "question": "If a fan feels the slow requests, why not size the servers with p99?",
+      "match": [
+        "size with p99",
+        "use p99",
+        "p99 in little",
+        "why the mean",
+        "percentile capacity"
+      ],
+      "answer_md": "Little's law works on averages: the work to do is the mean time times the count. A p99 of 90 ms against a mean of 20 ms would make the server look 4.5 times smaller than the average work needs. Use p99 for the promise to fans, and keep headroom for bursts.",
+      "deeper_md": "Sizing for a percentile or a burst is a different question from the law. Arrivals bunch up and times vary, so a design keeps spare capacity above the average.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Which number for which job",
+        "md": "Mean 20 ms: total work and capacity. Median 15 ms: the typical request. p99 90 ms: the promise about the slow end.",
+        "verify": {
+          "id": "q-br-p99-job",
+          "kind": "mcq",
+          "difficulty": 2,
+          "kcs": [
+            "kc-percentiles"
+          ],
+          "prompt_md": "Which number goes into Little's law for the number of requests in flight?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The mean time per request",
+              "correct": true,
+              "why_md": "Right: the law works on averages."
             },
             {
-              "id": "c",
-              "md": "200",
+              "id": "b",
+              "md": "The p99 time",
               "correct": false,
-              "why_md": "That is 1,000 ÷ 5. Little's law multiplies throughput by latency.",
-              "misconception": "mc-littles-law-units"
+              "why_md": "p99 describes the slow end; the law needs the average work."
             }
           ]
         }
@@ -471,56 +1184,6 @@
       "status": "stub"
     }
   ],
-  "schema": "adhy.topic/2",
-  "id": "sd-latency-throughput",
-  "version": 3,
-  "title": "Latency, throughput and bandwidth",
-  "size": "standard",
-  "est_min": 28,
-  "kcs": [
-    {
-      "id": "kc-latency-vs-throughput",
-      "version": 1,
-      "statement": "Latency is the time one operation takes (e.g. 50 ms per request) and throughput is the number of operations completed per unit time (e.g. 2,000 requests per second); a system should maximise throughput while keeping latency acceptable."
-    },
-    {
-      "id": "kc-bandwidth",
-      "version": 1,
-      "statement": "Bandwidth is the maximum data rate a link can carry (e.g. 1 Gbps); throughput is the rate actually achieved, which is at most the bandwidth."
-    },
-    {
-      "id": "kc-littles-law",
-      "version": 1,
-      "statement": "Little's law: requests in flight = throughput × latency, so a server handling 200 requests per second at 50 ms average latency has about 10 requests in progress at once."
-    }
-  ],
-  "mode_hint": "prediction",
-  "requires": [],
-  "suggests": [
-    "sd-client-server"
-  ],
-  "confusable_with": [
-    "sd-latency-numbers"
-  ],
-  "introduces": [
-    "latency",
-    "throughput",
-    "bandwidth",
-    "little's law",
-    "tail latency"
-  ],
-  "uses": [
-    "client",
-    "server"
-  ],
-  "problem_ideas": [
-    "A worker pool of 50 threads, each request takes 100 ms: what is the maximum throughput?",
-    "Batching writes raises throughput from 1k to 10k/s but p99 latency from 5 ms to 40 ms; when is that acceptable?",
-    "How long does a 1 GB file take over a 100 Mbps link at full bandwidth?",
-    "A service gets 3,000 req/s at 20 ms; how many concurrent requests must it hold?",
-    "Average latency is 30 ms but p99 is 2 s; explain why users still complain.",
-    "A link is 1 Gbps but uploads reach 200 Mbps; name two reasons throughput is below bandwidth."
-  ],
   "sources": [
     {
       "source": "sd-primer",
@@ -535,301 +1198,1022 @@
       "entry": "latency-vs-throughput/latency-vs-throughput"
     }
   ],
-  "mode": "prediction",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-120-counted",
+      "form": "pick",
+      "prompt_md": "*HTTPS and TLS: what the observer sees, and what the padlock proves* ended on 120 ms, from the first TCP message to the first byte of the reply on a new connection. What did the 120 ms count?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "The three round trips between the browser and the edge proxy: TCP, the TLS 1.3 handshake, and request and reply",
+            "why_md": "Right. Nothing behind the edge proxy was counted, so the app server's time is still to come.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "The app server's time plus one round trip",
+            "why_md": "The app server's time was not in the 120 ms."
+          },
+          {
+            "id": "c",
+            "md": "The time for the whole page and its 20 assets to load",
+            "why_md": "The page and assets were left out: 120 ms stops at the first byte."
+          }
+        ]
+      },
+      "explain_md": "120 ms = 3 × 40 ms of browser-to-edge round trips. Server time, DNS lookup and transfer time were left out."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-503",
+      "form": "pick",
+      "prompt_md": "In Stubwhistle's scenario an app server that cannot take a request answers 503. What does a 503 tell the client?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "\"Not now\": the server cannot take this request at the moment, and trying again later may work",
+            "why_md": "Right. A 503 covers overload and also temporary maintenance, and a Retry-After header can say when to try again.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "The server has crashed for good",
+            "why_md": "A 503 says \"not now\", not \"never\"."
+          },
+          {
+            "id": "c",
+            "md": "The page does not exist",
+            "why_md": "That is a 404. A 503 is about the server's state at the moment."
+          }
+        ]
+      },
+      "explain_md": "503 means \"service unavailable\", a temporary state. This lesson asks what an overloaded server should do instead of queueing."
+    }
+  ],
   "exit_ticket": [
     "sd-latency-throughput/exit-1",
     "sd-latency-throughput/exit-2",
-    "sd-latency-throughput/exit-3"
+    "sd-latency-throughput/exit-3",
+    "sd-latency-throughput/exit-4",
+    "sd-latency-throughput/exit-5",
+    "sd-latency-throughput/exit-6"
   ],
   "status": "drafted",
   "provenance": {
     "origin": "static",
     "job": "manual",
-    "note": "manual rewrite applied with tools/lesson-apply.mjs from sd-latency-throughput.json on 2026-12-07"
+    "note": "redesigned as a screen lesson from design.v2.md by author-A on 2026-12-10"
   },
   "parts": [
     {
       "id": "p1",
-      "title": "Latency, throughput and bandwidth",
+      "title": "Latency, throughput and bandwidth: how long one request takes, and how many finish",
       "beats": [
         {
           "id": "b-lesson",
-          "title": "Latency, throughput and bandwidth",
+          "title": "Latency, throughput and bandwidth: how long one request takes, and how many finish",
           "kcs": [
             "kc-latency-vs-throughput",
-            "kc-bandwidth",
-            "kc-littles-law"
+            "kc-littles-law",
+            "kc-overload",
+            "kc-percentiles",
+            "kc-bandwidth"
           ],
-          "est_minutes": 25,
+          "est_minutes": 33,
           "blocks": [
             {
-              "id": "blk-sd-latency-throughput-hook-01",
-              "block": {
-                "type": "prose",
-                "md": "A web server, running steadily, finishes 200 requests every second. On average, each request spends 50 ms (thousandths of a second) inside it, from arriving to its response leaving. On average, how many requests is the server in the middle of handling?"
-              }
-            },
-            {
-              "id": "blk-sd-latency-throughput-hook-02",
+              "id": "blk-sd-latency-throughput-recall-01",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-in-flight",
-                "form": "number",
-                "prompt_md": "On average, how many requests are in progress at once?",
+                "id": "tn-recall-120-counted",
+                "form": "pick",
+                "prompt_md": "*HTTPS and TLS: what the observer sees, and what the padlock proves* ended on 120 ms, from the first TCP message to the first byte of the reply on a new connection. What did the 120 ms count?",
                 "spec": {
-                  "min": 0,
-                  "max": 100,
-                  "step": 1,
-                  "start": 50,
-                  "answer": 10,
-                  "tolerance": 1,
-                  "unit": "requests"
-                },
-                "explain_md": "50 ms is 0.05 s. 200 requests per second × 0.05 s = 10 requests in progress, on average. At any one instant it can be more or fewer."
-              }
-            },
-            {
-              "id": "blk-sd-latency-throughput-hook-03",
-              "block": {
-                "type": "prose",
-                "md": "**Latency** is the time one request takes, such as 50 ms; **throughput** is how many requests finish per second, such as 200. Multiply the averages, latency in seconds, and you get the average number in progress: 200 × 0.05 = 10."
-              }
-            },
-            {
-              "id": "blk-sd-latency-throughput-time-rate-ceiling-01",
-              "block": {
-                "type": "prose",
-                "title": "A time, a rate and a ceiling",
-                "md": "Open google.com. If the reply arrives 50 ms after the browser sends the request, that request's latency is 50 ms. Google's servers finish many thousands of requests every second: that count is their throughput.\n\nSay your home link has a capacity of 100 Mbps (megabits per second). That is its **bandwidth**, the most data per second it can carry. A download running at 80 Mbps is throughput, and it can never pass 100 Mbps."
-              }
-            },
-            {
-              "id": "blk-sd-latency-throughput-tell-three-numbers-apart-03",
-              "block": {
-                "type": "turn",
-                "id": "tn-sort-measures",
-                "form": "sort",
-                "prompt_md": "Sort each number by what it measures.",
-                "spec": {
-                  "buckets": [
-                    {
-                      "id": "lat",
-                      "label": "Latency"
-                    },
-                    {
-                      "id": "thr",
-                      "label": "Throughput"
-                    },
-                    {
-                      "id": "bw",
-                      "label": "Bandwidth"
-                    }
-                  ],
-                  "items": [
+                  "options": [
                     {
                       "id": "a",
-                      "md": "A search answered in 120 ms",
-                      "bucket": "lat",
-                      "why_md": "A time for one operation, from start to finish, is latency."
+                      "md": "The three round trips between the browser and the edge proxy: TCP, the TLS 1.3 handshake, and request and reply",
+                      "why_md": "Right. Nothing behind the edge proxy was counted, so the app server's time is still to come.",
+                      "correct": true
                     },
                     {
                       "id": "b",
-                      "md": "2,000 requests finished per second",
-                      "bucket": "thr",
-                      "why_md": "A count of operations finished per second is throughput."
+                      "md": "The app server's time plus one round trip",
+                      "why_md": "The app server's time was not in the 120 ms."
                     },
                     {
                       "id": "c",
-                      "md": "A fibre link with 1 Gbps capacity",
-                      "bucket": "bw",
-                      "why_md": "A link's capacity, the most it can ever carry, is bandwidth."
-                    },
-                    {
-                      "id": "d",
-                      "md": "A download running at 80 Mbps",
-                      "bucket": "thr",
-                      "why_md": "It is the rate actually achieved, below the link's ceiling, so it is throughput."
-                    },
-                    {
-                      "id": "e",
-                      "md": "A page that takes 1.2 s to load",
-                      "bucket": "lat",
-                      "why_md": "How long one page takes to load is a time, so it is latency, measured over the whole page rather than one request."
-                    },
-                    {
-                      "id": "f",
-                      "md": "Wi-Fi that carries at most 300 Mbps",
-                      "bucket": "bw",
-                      "why_md": "\"At most 300 Mbps\" names the ceiling of the link, so it is bandwidth."
+                      "md": "The time for the whole page and its 20 assets to load",
+                      "why_md": "The page and assets were left out: 120 ms stops at the first byte."
                     }
                   ]
                 },
-                "explain_md": "Latency is a time. Throughput is a rate actually achieved. Bandwidth is the ceiling on that rate.",
-                "step_title": "Tell the three numbers apart"
+                "explain_md": "120 ms = 3 × 40 ms of browser-to-edge round trips. Server time, DNS lookup and transfer time were left out."
               }
             },
             {
-              "id": "blk-sd-latency-throughput-flight-throughput-latency-01",
+              "id": "blk-sd-latency-throughput-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-503",
+                "form": "pick",
+                "prompt_md": "In Stubwhistle's scenario an app server that cannot take a request answers 503. What does a 503 tell the client?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "\"Not now\": the server cannot take this request at the moment, and trying again later may work",
+                      "why_md": "Right. A 503 covers overload and also temporary maintenance, and a Retry-After header can say when to try again.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "The server has crashed for good",
+                      "why_md": "A 503 says \"not now\", not \"never\"."
+                    },
+                    {
+                      "id": "c",
+                      "md": "The page does not exist",
+                      "why_md": "That is a 404. A 503 is about the server's state at the moment."
+                    }
+                  ]
+                },
+                "explain_md": "503 means \"service unavailable\", a temporary state. This lesson asks what an overloaded server should do instead of queueing."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-put-the-app-server-on-the-clock-01",
               "block": {
                 "type": "prose",
-                "title": "In flight = throughput × latency",
-                "md": "**Little's law** links the long-run averages of a steady system: average requests in flight (arrived, not yet finished) = throughput × average latency.\n\n1. A server finishes 200 requests per second.\n2. Each spends 50 ms, 0.05 s, inside it on average.\n3. Multiply: 200 × 0.05 = 10 requests in progress, on average.\n\nLower latency and higher throughput are different goals. Batching, grouping many requests into one job, can raise throughput while each request waits longer."
+                "title": "Put the app server on the clock",
+                "md": "A team wants to know what a faster app server could save. A change can only save time on the clock, so you need the whole clock for one request. The **120 ms** in *HTTPS and TLS: what the observer sees, and what the padlock proves* counted only the three 40 ms round trips between a fan in Berlin and the eu-west edge proxy, the front server that receives her connection.\n\nBehind the edge proxy are two more legs, both *scenario* figures for eu-west, not measurements. The edge proxy passes the request to the app server over an open plain HTTP connection: a **2 ms** round trip. An average request then needs **20 ms** of the app server's time.\n\nThe time one operation takes is its **latency**. Here the operation runs from clock 0 to the **first byte**: the first piece of the reply to reach the browser. The picture takes the request as far as the app server."
               }
             },
             {
-              "id": "blk-sd-latency-throughput-flight-throughput-latency-02",
+              "id": "blk-sd-latency-throughput-put-the-app-server-on-the-clock-11",
               "block": {
                 "type": "diagram",
-                "id": "dg-littles-law",
-                "kind": "chart",
-                "title": "Little's law: in flight = throughput × latency",
-                "alt": "A line chart of average requests in flight against throughput from 0 to 500 requests per second. At 50 ms per request the line reaches 25 in flight at 500 per second; at 100 ms it reaches 50. A marked point shows 200 requests per second at 50 ms gives 10 in flight on average.",
-                "caption_md": "Each line is one average latency. Read up from a throughput: the slower the requests, the more are in flight on average.",
+                "id": "dg-clock-one-request",
+                "kind": "sequence",
+                "title": "One request on a clock, to the app server",
+                "caption_md": "Clock 0 is the browser's SYN, its first TCP message. Set-up takes two 40 ms round trips; then each trip takes half its round trip. The way back is yours.",
+                "alt": "The browser's first TCP message leaves at 0 ms. TCP and TLS set-up take two round trips of 40 ms, so the request leaves at 80 ms, reaches the edge proxy at 100 ms and the app server at 101 ms.",
                 "spec": {
-                  "type": "line",
-                  "x": {
-                    "label": "Throughput",
-                    "unit": "requests/s",
-                    "min": 0,
-                    "max": 500
-                  },
-                  "y": {
-                    "label": "Average in flight",
-                    "unit": "requests",
-                    "min": 0,
-                    "max": 50
-                  },
-                  "series": [
+                  "participants": [
                     {
-                      "label": "100 ms each",
-                      "points": [
-                        [
-                          0,
-                          0
-                        ],
-                        [
-                          100,
-                          10
-                        ],
-                        [
-                          200,
-                          20
-                        ],
-                        [
-                          300,
-                          30
-                        ],
-                        [
-                          400,
-                          40
-                        ],
-                        [
-                          500,
-                          50
-                        ]
-                      ]
+                      "id": "br",
+                      "label": "Fan's browser",
+                      "type": "user"
                     },
                     {
-                      "label": "50 ms each",
-                      "points": [
-                        [
-                          0,
-                          0
-                        ],
-                        [
-                          100,
-                          5
-                        ],
-                        [
-                          200,
-                          10
-                        ],
-                        [
-                          300,
-                          15
-                        ],
-                        [
-                          400,
-                          20
-                        ],
-                        [
-                          500,
-                          25
-                        ]
-                      ]
+                      "id": "edge",
+                      "label": "Edge proxy",
+                      "type": "server"
+                    },
+                    {
+                      "id": "app",
+                      "label": "App server",
+                      "type": "server"
                     }
                   ],
-                  "annotations": [
+                  "messages": [
                     {
-                      "x": 200,
-                      "y": 10,
-                      "label": "200/s × 0.05 s = 10 in flight",
-                      "step": 3
+                      "from": "br",
+                      "to": "edge",
+                      "label": "0 ms: connection starts",
+                      "detail": "The browser's first TCP message."
                     },
                     {
-                      "x": 500,
-                      "y": 50,
-                      "label": "50 at once, 100 ms: 500/s"
+                      "from": "br",
+                      "to": "edge",
+                      "label": "80 ms: request leaves",
+                      "detail": "Two round trips of 40 ms (TCP, then TLS 1.3)."
+                    },
+                    {
+                      "from": "edge",
+                      "kind": "note",
+                      "label": "100 ms: edge proxy"
+                    },
+                    {
+                      "from": "edge",
+                      "to": "app",
+                      "label": "101 ms: app server",
+                      "detail": "1 ms more, half of 2 ms."
                     }
                   ]
                 }
               }
             },
             {
-              "id": "blk-sd-latency-throughput-turn-milliseconds-seconds-first-02",
+              "id": "blk-sd-latency-throughput-put-the-app-server-on-the-clock-12",
               "block": {
-                "type": "worked_example",
-                "title": "A busier service",
-                "problem_md": "A service runs steadily at 3,000 requests per second, and each takes 20 ms on average. How many are in progress at once, on average?",
-                "steps": [
-                  {
-                    "md": "Throughput is per second, so latency must be in seconds too: 20 ms = 0.02 s.",
-                    "why_md": "Then the seconds cancel and a plain count of requests is left."
-                  },
-                  {
-                    "md": "Multiply throughput by latency: 3,000 × 0.02."
-                  }
-                ],
-                "answer_md": "Requests in flight = 3,000 × 0.02.",
-                "step_title": "Turn milliseconds into seconds first"
+                "type": "callout",
+                "kind": "tip",
+                "title": "What this clock leaves out",
+                "md": "Ignore queueing and any work at the edge proxy. DNS lookup, the rest of the page and the 20 assets are not on this clock."
               }
             },
             {
-              "id": "blk-sd-latency-throughput-turn-milliseconds-seconds-first-03",
+              "id": "blk-sd-latency-throughput-put-the-app-server-on-the-clock-03",
               "block": {
                 "type": "turn",
-                "id": "tn-fill-in-flight",
-                "form": "fill",
-                "prompt_md": "Finish it.",
+                "id": "tn-first-byte-new",
+                "form": "number",
+                "prompt_md": "Finish the clock. The app server needs 20 ms, and each trip back takes as long as its trip there. At what time does the first byte reach the browser? Type milliseconds.",
                 "spec": {
-                  "text": "On average, about {{1}} requests are in progress at once.",
-                  "blanks": [
+                  "typed": true,
+                  "answer": 142,
+                  "tolerance": 0,
+                  "unit": "ms",
+                  "common_wrong": [
                     {
-                      "id": "1",
-                      "answer": "60",
-                      "options": [
-                        "60",
-                        "150",
-                        "60,000"
-                      ]
+                      "value": 140,
+                      "why_md": "That is 120 + 20. It leaves out the 2 ms inside round trip."
+                    },
+                    {
+                      "value": 122,
+                      "why_md": "That is when the reply reaches the edge proxy. The 20 ms back to Berlin is still to come."
+                    },
+                    {
+                      "value": 121,
+                      "why_md": "That is when the app server finishes, not when the browser gets the first byte."
+                    },
+                    {
+                      "value": 101,
+                      "why_md": "That is when the request arrives. The 20 ms of work and the trip back are still to come."
                     }
                   ]
                 },
-                "explain_md": "3,000 × 0.02 = 60 on average. Dividing (3,000 ÷ 20 = 150) or skipping the seconds (3,000 × 20 = 60,000) breaks the units: requests per second × seconds = requests."
+                "explain_md": "The server starts at 101 and finishes at 121 (+20). The reply reaches the edge at 122 (+1) and the browser at 142 (+20).",
+                "carry": "First byte, new connection"
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-put-the-app-server-on-the-clock-04",
+              "block": {
+                "type": "prose",
+                "md": "**142 ms.** The clock reads 101 → 121 (+20 for the server) → 122 (+1 back inside) → 142 (+20 back to Berlin): 120 ms of network, 2 ms inside and 20 ms of server. In Stubwhistle's eu-west scenario, that is the latency of an average request on a new connection, to its first byte.\n\nIt is not the checkout time or the page load time. DNS lookup, the rest of the page and the 20 assets are outside it, and a number is only useful with what it counts."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-what-a-faster-server-saves-01",
+              "block": {
+                "type": "prose",
+                "title": "What a faster server saves",
+                "md": "Now price the upgrade. Hold every leg fixed except the one the change touches. **Suppose** the new app server halves all 20 ms of server time, database waits inside it included, so an average request needs **10 ms**. This is a supposition, not a measurement.\n\nThe server has become twice as fast, so it is natural to expect the fan's wait to shrink a lot. Before you work it out on the clock, guess what happens to the 142 ms."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-what-a-faster-server-saves-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-faster-server",
+                "form": "pick",
+                "prompt_md": "With the 10 ms server and every other leg unchanged, about how long is the first byte of an average request on a new connection?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "About 71 ms: half as long",
+                      "why_md": "No marks. This is the natural guess: halve the server, halve the time.",
+                      "misconception": "mc-faster-server-halves"
+                    },
+                    {
+                      "id": "b",
+                      "md": "About 132 ms: a little less",
+                      "why_md": "No marks. This is the careful answer; the reveal checks it.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "No change at all",
+                      "why_md": "No marks. The server's time is in the sum, so it does change, by a little."
+                    }
+                  ]
+                },
+                "explain_md": "Only the server's own share of the clock shrinks."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-what-a-faster-server-saves-04",
+              "block": {
+                "type": "prose",
+                "md": "**About 132 ms.** Halving the whole 142 ms is the natural guess. But only the server's own 20 ms halves: 10 ms saved, about 7%. The other 122 ms is travel (120 ms) and the inside hop (2 ms), which no server shortens.\n\nThe share depends on the clock. A **reused** connection, like the Buy button's (the order button in *HTTP: requests, status codes and the lost reply*), has no set-up: an average request reaches its first byte at 40 + 2 + 20 = **62 ms**, and with the faster server at **52 ms**. The same 10 ms is now about 16%. A change saves its share of the total."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-distance-sets-a-floor-01",
+              "block": {
+                "type": "prose",
+                "title": "Distance sets a floor",
+                "md": "Some of the clock cannot be bought back at any price. A signal in ordinary glass fibre travels at about **200,000 km a second**, light slowed by the glass, so distance alone puts a floor under every round trip.\n\nWork it for San Francisco to Amsterdam, about **8,800 km** apart (8,773 km between the city centres, rounded). A round trip goes out and back, 17,600 km, and 17,600 ÷ 200,000 = 0.088 s: at least **88 ms**. Counting one way only gives 44 ms, the usual slip. Real cables bend and pass through equipment, so real times sit above the floor; even in empty space light would need about 59 ms.\n\nThe classic table quotes **150 ms** for a similar path, above the floor as it should be. A **datacenter** is a building full of servers. Below, the classic table's *cited* figures sit beside Stubwhistle's *scenario* ones."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-distance-sets-a-floor-11",
+              "block": {
+                "type": "compare",
+                "title": "One round trip inside, and one across an ocean",
+                "columns": [
+                  "Figure",
+                  "Inside",
+                  "Across an ocean",
+                  "Across ÷ inside"
+                ],
+                "rows": [
+                  [
+                    "Classic table (cited)",
+                    "0.5 ms, in one datacenter",
+                    "150 ms, California ↔ Netherlands",
+                    "300 times"
+                  ],
+                  [
+                    "Stubwhistle (scenario)",
+                    "2 ms, within the region",
+                    "100 ms, Berlin ↔ us-east",
+                    "50 times"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-distance-sets-a-floor-12",
+              "block": {
+                "type": "callout",
+                "kind": "history",
+                "title": "Quote old tables by size",
+                "md": "The classic figures come from Dean's 2009 talk and Norvig's page (first written 2001, updated since). They are old, so quote them by rough size, not as today's value. Their ratios still hold: an ocean round trip is hundreds of trips inside a building. Stubwhistle's 2 ms is rounded up from the cited 0.5 ms."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-a-real-request-timed-01",
+              "block": {
+                "type": "prose",
+                "title": "A real request, timed",
+                "md": "Real tools split a request the same way. `curl` can print when each stage of a request finished, in seconds from the start of the command. Below is **real output, measured on one laptop on 9 December 2026**, for `https://example.com/`, a public site that is not Stubwhistle's.\n\nEach line is a finishing time, so a stage's own time is the gap between two lines, as the table works out: TCP took 74 ms, TLS 123 ms, and the request to its first byte 98 ms. A gap can hold other work between its two timestamps, so this alone cannot say why TLS took longer than TCP.\n\nThis is the fastest of five runs, shown on purpose: it is the floor the network allowed that day. The other four first bytes ran 413 to 1,426 ms, so one request is one draw from a spread. The next screen puts numbers on a spread."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-a-real-request-timed-11",
+              "block": {
+                "type": "code",
+                "lang": "text",
+                "code": "time_namelookup 0.003074\ntime_connect 0.077287\ntime_appconnect 0.200773\ntime_starttransfer 0.298552\ntime_total 0.298771",
+                "caption_md": "Real output, curl 8.7.1 on one laptop, 9 December 2026: run 4 of 5, the smallest total time. Seconds from the start of the command."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-a-real-request-timed-12",
+              "block": {
+                "type": "compare",
+                "title": "Reading the run",
+                "columns": [
+                  "Line",
+                  "Stage that finished",
+                  "Finished at",
+                  "Took"
+                ],
+                "rows": [
+                  [
+                    "time_namelookup",
+                    "Name lookup",
+                    "3 ms",
+                    "3 ms"
+                  ],
+                  [
+                    "time_connect",
+                    "TCP set-up",
+                    "77 ms",
+                    "74 ms"
+                  ],
+                  [
+                    "time_appconnect",
+                    "TLS handshake",
+                    "201 ms",
+                    "123 ms"
+                  ],
+                  [
+                    "time_starttransfer",
+                    "First byte arrived",
+                    "299 ms",
+                    "98 ms"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-a-hundred-requests-four-numbers-01",
+              "block": {
+                "type": "prose",
+                "title": "A hundred requests, four numbers",
+                "md": "One average hides the spread, so look at all of them. Here are 100 app-server times from eu-west, a scenario sample the rest of the lesson uses. Their **mean**, the average you have used so far, is the total over the count: 2,000 ms ÷ 100 = 20 ms.\n\nNow sort them from fastest to slowest and name places in that order. The **median** is the middle: for 100 times, the average of the 50th and 51st. Count down the table: the 45 requests at 10 ms are the 1st to the 45th, and the 25 at 15 ms are the 46th to the 70th. So the 50th and 51st are both 15 ms, and the median is **15 ms**.\n\nThe **p99** is the time at or below which at least 99% of requests finish: the 99th of the 100 sorted times. It describes the slow end, which the mean blurs."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-a-hundred-requests-four-numbers-11",
+              "block": {
+                "type": "compare",
+                "title": "100 app-server times (scenario sample, eu-west)",
+                "columns": [
+                  "Server time",
+                  "Requests"
+                ],
+                "rows": [
+                  [
+                    "10 ms",
+                    "45"
+                  ],
+                  [
+                    "15 ms",
+                    "25"
+                  ],
+                  [
+                    "20 ms",
+                    "20"
+                  ],
+                  [
+                    "35 ms",
+                    "6"
+                  ],
+                  [
+                    "75 ms",
+                    "2"
+                  ],
+                  [
+                    "90 ms",
+                    "1"
+                  ],
+                  [
+                    "325 ms",
+                    "1"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-a-hundred-requests-four-numbers-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-p99-of-sample",
+                "form": "pick",
+                "prompt_md": "Count on down the table the same way. What is the p99 of these 100 times: the time at or below which at least 99 of them finish, the 99th in sorted order?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "20 ms",
+                      "why_md": "That is the mean, 2,000 ms ÷ 100: an average, not a place in the order.",
+                      "misconception": "mc-average-latency-enough"
+                    },
+                    {
+                      "id": "b",
+                      "md": "75 ms",
+                      "why_md": "The 75 ms requests are the 97th and 98th. One more place gets to the 99th."
+                    },
+                    {
+                      "id": "c",
+                      "md": "90 ms",
+                      "why_md": "Right: 90, 96 and 98 requests are at or below 20, 35 and 75 ms, so the 99th is the 90 ms one.",
+                      "correct": true
+                    },
+                    {
+                      "id": "d",
+                      "md": "325 ms",
+                      "why_md": "That is the slowest, the 100th. The p99 is one place earlier."
+                    }
+                  ]
+                },
+                "explain_md": "Count in sorted order: the 99th request is the 90 ms one.",
+                "carry": "p99 of the 100 times"
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-a-hundred-requests-four-numbers-04",
+              "block": {
+                "type": "prose",
+                "md": "**90 ms.** At or below 20, 35 and 75 ms there are 90, 96 and 98 requests, so the 99th is the one 90 ms request. Only one took longer: 325 ms, the slowest, the 100th. That is the **maximum**, a different number from the p99, and it moves whenever one bad request arrives."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-which-number-for-which-job-01",
+              "block": {
+                "type": "prose",
+                "title": "Which number for which job",
+                "md": "A **percentile** names a place in the sorted times by share: the p99 is the 99th percentile, the median the 50th. The slow end, the p99 and beyond, is called **tail latency**. The three numbers answer different questions, so a calculation should say which one it uses.\n\nThe **mean** carries the total work: 100 requests need 100 × 20 = 2,000 ms of server time, which is why capacity is sized with it. The **median** says what a typical request feels. The **p99** is what a promise is made from: \"99 of every 100 requests within 90 ms, each day\".\n\nOn the clock they are different waits for a fan, as the table shows. The one 325 ms request lifts the mean by only about 3 ms (the other 99 average 16.9 ms), yet one fan lives through 447 ms. A sample of 100 only estimates what the next 100 will do."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-which-number-for-which-job-11",
+              "block": {
+                "type": "compare",
+                "title": "First byte on a new connection, by server time",
+                "columns": [
+                  "Number",
+                  "Server time",
+                  "First byte (120 + 2 + server)"
+                ],
+                "rows": [
+                  [
+                    "Median",
+                    "15 ms",
+                    "137 ms"
+                  ],
+                  [
+                    "Mean",
+                    "20 ms",
+                    "142 ms"
+                  ],
+                  [
+                    "p99",
+                    "90 ms",
+                    "212 ms"
+                  ],
+                  [
+                    "Slowest",
+                    "325 ms",
+                    "447 ms"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-put-the-app-server-on-the-clock-08",
+              "block": {
+                "type": "remember",
+                "ask": "What does the 142 ms contain, and which number describes a typical fan?",
+                "points": [
+                  "142 ms is 120 ms of network, 2 ms inside and 20 ms of server: a first byte, nothing more.",
+                  "A change saves only its own share; glass fibre sets a floor of about 88 ms across an ocean.",
+                  "Mean 20 ms sizes capacity, median 15 ms is typical, p99 90 ms marks the slow end."
+                ],
+                "pitfall": "Calling 142 ms \"the checkout time\" or \"the page load time\"."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-how-many-a-second-01",
+              "block": {
+                "type": "prose",
+                "title": "How many a second",
+                "md": "Latency is how long one request takes. **Throughput** is how many requests finish each second. They are different questions: a road can be fast for one car and still carry few cars an hour.\n\nStart with the smallest case, a server that works on **one request at a time**, each needing **20 ms** of its time. It never rests, so in one second, 1,000 ms, it finishes 1,000 ÷ 20 = **50**. Stubwhistle's app server works on at most **10 requests at once**, each needing the same 20 ms. It is ten such places side by side, so it finishes 10 × 50 = **500 a second**.\n\nAs a rule: **limit = requests at once ÷ time each takes**, with the time in seconds: 10 ÷ 0.020 s = 500. That is where Stubwhistle's 500 a second for one app server comes from. However many requests arrive, the number finished each second stays at or below it."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-how-many-are-in-flight-at-once-01",
+              "block": {
+                "type": "prose",
+                "title": "How many are in flight at once",
+                "md": "A request is **in flight** while an app server is working on it, from its start to its finish. At the sale peak 3,000 requests a second reach Stubwhistle's 8 app servers, 375 each (scenario figures). How many is one server working on at any moment?\n\n**Little's law** answers it. Pick a part of the system: the average number inside it equals the rate through it times the average time each spends there. In the smooth model, arrivals find a free place, so the time in the law is the server's 0.020 s, and one server has 375 × 0.020 = **7.5** in flight: 75% of its 10 places. For all 8 servers, 3,000 × 0.020 = **60**, 30 in each region.\n\nThe law also runs the other way. With all 10 places full, the rate through them is 10 ÷ 0.020 = 500 a second: the limit from the last screen is Little's law solved for the rate."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-how-many-are-in-flight-at-once-11",
+              "block": {
+                "type": "callout",
+                "kind": "warning",
+                "title": "When the law holds",
+                "md": "It holds for long-run averages in a steady system, and the time in it is the **mean**, because the places must carry the total work, and the total is the mean times the count. 7.5 is an average: it says nothing about how arrivals bunch up (see Go deeper). Keep the time in seconds: 20 ms is 0.020 s."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-what-if-the-server-queued-01",
+              "block": {
+                "type": "prose",
+                "title": "What if the server queued instead of refusing",
+                "md": "Now push past the limit. A region goes down and the 4 eu-west servers take all the load: **750 requests a second** each, but a server finishes at most **500**. Stubwhistle's servers answer **503** to the surplus. Suppose one queued it instead.\n\n**Model.** Serve in arrival order. For this estimate, treat arrivals and service as smooth rates and start with no backlog: arrivals evenly spread, each taking 20 ms. Under this model nobody waits below 500 a second. Real arrivals bunch up, so some wait sooner (see Go deeper). Time 0 is the failure, and the load stays at 750."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-what-if-the-server-queued-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-wait-after-20s",
+                "form": "pick",
+                "prompt_md": "The line has grown for 20 seconds, and a new request joins it. About how long does it wait before the server starts on it?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "A fraction of a second: the server is only a little behind",
+                      "why_md": "No marks. This is the natural guess: 750 against 500 sounds like a small gap.",
+                      "misconception": "mc-queue-only-delays"
+                    },
+                    {
+                      "id": "b",
+                      "md": "About 2 seconds",
+                      "why_md": "No marks. The wait is 2 s only 4 seconds in, and it keeps growing."
+                    },
+                    {
+                      "id": "c",
+                      "md": "About 10 seconds",
+                      "why_md": "No marks. The reveal shows the numbers.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "The line grows 250 requests every second, and nobody ever catches up."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-what-if-the-server-queued-04",
+              "block": {
+                "type": "prose",
+                "md": "**About 10 seconds**, and still growing. A fraction of a second is the natural guess, because 750 against 500 sounds like a small gap. But the gap adds up: 750 arrive and 500 start each second, so the line grows by 250 every second. After 10 s it holds 2,500 and after 20 s 5,000. The server starts 500 a second, so a request joining at 20 s waits 5,000 ÷ 500 = **10 s**: the whole wait of the checkout script (the page code that sends a fan's order) before it sends once more. The wait grows 0.5 s every second, so at 30 s it is about 15 s. Throughput stays at 500; only the waiting grows."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-steer-the-wait-01",
+              "block": {
+                "type": "prose",
+                "title": "Steer the wait",
+                "md": "Why does the line grow, and how many places would stop it? Compare the work arriving with the places to do it. Each arrival holds a place for 0.020 s, so arrivals × 0.020 is how many places the arriving work keeps busy: the **demand for places**. When it is more than the places a server has, the server cannot start everyone, and the line grows.\n\nWorked on a gentler overload: at **600** arrivals a second the demand is 600 × 0.020 = **12** places. With 10 places the limit is 500 a second, so the line grows by 100 a second. With 12 places the limit is 12 ÷ 0.020 = 600, which meets the demand, and in this smooth model the wait stays at zero.\n\nThe plot draws a new request's wait before work starts, under the same model. Set the worked example first, 600 arrivals and 12 places, and see the wait stay flat."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-steer-the-wait-11",
+              "block": {
+                "type": "visual",
+                "id": "v-queue-wait",
+                "widget": "plot",
+                "title": "Wait before work starts",
+                "goal_md": "Move the two sliders and watch where the wait stops growing.",
+                "alt": "A line from 0 that climbs steadily while arrivals exceed requests at once times 50 a second, and stays at 0 when they do not. The wait never exceeds 30 seconds inside these slider ranges, so nothing is cut off. Sliders set arrivals a second from 300 to 750 and requests at once from 10 to 20.",
+                "params": {
+                  "x": {
+                    "label": "Seconds since the failure",
+                    "min": 0,
+                    "max": 60
+                  },
+                  "y": {
+                    "min": 0,
+                    "max": 30
+                  },
+                  "sliders": [
+                    {
+                      "name": "rate",
+                      "label": "Arrivals a second (per server)",
+                      "min": 300,
+                      "max": 750,
+                      "step": 50,
+                      "value": 750
+                    },
+                    {
+                      "name": "at_once",
+                      "label": "Requests at once",
+                      "min": 10,
+                      "max": 20,
+                      "step": 1,
+                      "value": 10
+                    }
+                  ],
+                  "curves": [
+                    {
+                      "label": "Wait before work starts (seconds)",
+                      "expr": "max(0, rate - 50 * at_once) * x / (50 * at_once)"
+                    }
+                  ],
+                  "markers": [
+                    {
+                      "x": 20,
+                      "label": "20 s"
+                    },
+                    {
+                      "y": 10,
+                      "label": "10 s: checkout wait"
+                    }
+                  ],
+                  "points": [
+                    {
+                      "curve": "Wait before work starts (seconds)",
+                      "x": 20,
+                      "label": "at 20 s"
+                    }
+                  ]
+                },
+                "tasks": [
+                  {
+                    "id": "t1",
+                    "prompt": "Set the worked example: 600 arrivals a second and 12 requests at once.",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "rate",
+                          "op": "==",
+                          "value": 600
+                        },
+                        {
+                          "var": "at_once",
+                          "op": "==",
+                          "value": 12
+                        }
+                      ]
+                    },
+                    "aha_md": "The wait stays at zero: 12 places start 600 a second, exactly the demand. Now work out 750 below, with the numbers rather than the sliders."
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-steer-the-wait-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-fewest-places",
+                "form": "number",
+                "prompt_md": "Hold arrivals at 750 a second. What is the fewest requests at once that keeps the wait at zero? Work it out from the demand, then type the number.",
+                "spec": {
+                  "typed": true,
+                  "answer": 15,
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 10,
+                      "why_md": "That is the server's present 10 places, which give a wait that keeps growing."
+                    },
+                    {
+                      "value": 14,
+                      "why_md": "That still leaves a wait of about 1.4 s at 20 s: 14 places start only 700 a second."
+                    },
+                    {
+                      "value": 12,
+                      "why_md": "That halves the wait but does not stop it: 12 places start 600 a second, short of 750."
+                    },
+                    {
+                      "value": 20,
+                      "why_md": "20 also gives zero wait, but the question asks for the fewest."
+                    }
+                  ]
+                },
+                "explain_md": "750 × 0.020 = 15, so 15 places are needed; 14 is not enough.",
+                "carry": "Fewest places for 750 a second"
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-steer-the-wait-04",
+              "block": {
+                "type": "prose",
+                "md": "**15 places**, because the demand is 750 × 0.020 = 15. Fifteen places start 15 ÷ 0.020 = 750 a second, exactly what arrives, so in this smooth model no line forms. Fourteen start only 700, so the line still grows, by 50 a second instead of 250, and the wait at 20 s is about 1.4 s instead of 10. Places help only once they reach the demand.\n\nThe other lever is cheaper requests. The limit is places ÷ time each takes, so at 10 ms each the same 10 places finish 1,000 a second. And a demand of 15 is not a count in flight: a server with 10 places never has more than 10."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-refuse-queue-or-bound-the-line-01",
+              "block": {
+                "type": "prose",
+                "title": "Refuse, queue, or bound the line",
+                "md": "In a long overload a server finishes at most its limit, so the real choice is **who waits, for how long, and who is told \"not now\"**. Queue everything, and the wait grows for as long as the overload lasts. Refuse everything above the limit with a 503, and nobody waits, but a short burst that a little room could have absorbed is turned away too. The third design sits between: a **bounded line** holds at most a fixed number of requests and answers 503 to the rest.\n\nIts wait is capped at its length ÷ the rate the server starts requests. With room for 1,000 at 500 a second, the back of the line waits about 1,000 ÷ 500 = **2 s**; once it is full, the excess gets a 503. It caps the wait; it does not raise the 500. Stubwhistle's servers refuse at once: each of the four turns away 250 a second, 1,000 in all."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-refuse-queue-or-bound-the-line-11",
+              "block": {
+                "type": "compare",
+                "title": "Three designs at 750 a second, limit 500",
+                "columns": [
+                  "Design",
+                  "A short burst",
+                  "A long overload"
+                ],
+                "rows": [
+                  [
+                    "Queue everything",
+                    "Absorbed",
+                    "Wait grows 0.5 s every second"
+                  ],
+                  [
+                    "Refuse above 500 at once",
+                    "Turned away with 503",
+                    "No wait; 250 a second get 503"
+                  ],
+                  [
+                    "Bounded line of 1,000",
+                    "Absorbed",
+                    "Wait at most about 2 s; then 503s"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-how-many-a-second-08",
+              "block": {
+                "type": "remember",
+                "ask": "How many requests can one app server finish a second, and what happens past that?",
+                "points": [
+                  "Limit = requests at once ÷ time each takes: 10 ÷ 0.020 s = 500 a second.",
+                  "In flight = rate × time each takes: 375 a second gives 7.5.",
+                  "Past the limit, under sustained load, throughput stays flat: lines add waiting, a 503 refuses."
+                ],
+                "pitfall": "Using 20 for the time in Little's law, when 20 ms is 0.020 s."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-data-per-second-01",
+              "block": {
+                "type": "prose",
+                "title": "Data per second",
+                "md": "**Bandwidth** is the most data a link can carry each second, counted in bits: **1 Gbps** is a billion bits a second and **1 Mbps** a million. Assume the link runs at full speed throughout.\n\nWorked example: Stubwhistle's edge link is 1 Gbps (scenario), and the event page is a **50 KB** reply. 1 KB is 1,000 bytes and a byte is 8 bits, so the page is 50,000 × 8 = 400,000 bits, and 400,000 ÷ 1,000,000,000 = 0.0004 s: **0.4 ms** on the wire. That is 1% of a 40 ms round trip, so a small reply waits on round trips, not on the link.\n\nThe page's 20 assets come from a **CDN**, servers near fans that hold copies of files. *HTTP: requests, status codes and the lost reply* counted them as one 40 ms round trip on the fan-to-CDN path, without transfer time. They come to **2 MB**, over the fan's **50 Mbps** home link."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-data-per-second-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-assets-wire-time",
+                "form": "number",
+                "prompt_md": "At the fan's 50 Mbps, how long does it take to put the 2 MB of assets on the wire? 1 MB is 1,000,000 bytes. Type milliseconds.",
+                "spec": {
+                  "typed": true,
+                  "answer": 320,
+                  "tolerance": 0,
+                  "unit": "ms",
+                  "common_wrong": [
+                    {
+                      "value": 40,
+                      "why_md": "That forgets the 8 bits in a byte. 2 MB is 16 megabits."
+                    },
+                    {
+                      "value": 16,
+                      "why_md": "That is the time on a 1 Gbps link. The fan's link is 50 Mbps."
+                    },
+                    {
+                      "value": 0.32,
+                      "why_md": "That is 0.32 seconds. The question asks for milliseconds."
+                    }
+                  ]
+                },
+                "explain_md": "2 MB × 8 = 16 Mbit; 16 Mbit ÷ 50 Mbps = 0.32 s = 320 ms.",
+                "carry": "20 assets on the fan's link"
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-data-per-second-04",
+              "block": {
+                "type": "prose",
+                "md": "**320 ms**: 2 MB is 16 million bits, and 16 million ÷ 50 million a second = 0.32 s. That is eight times the 40 ms round trip counted in *HTTP: requests, status codes and the lost reply* for the assets, so a large transfer waits on bandwidth. More bandwidth shortens it: on a 1 Gbps link the same 2 MB takes 16 ms. It leaves the 40 ms round trip as it is, because bandwidth is how much a link carries each second, not how fast one trip travels."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-three-words-that-sound-alike-01",
+              "block": {
+                "type": "prose",
+                "title": "Three words that sound alike",
+                "md": "The three words sound alike but answer different questions. **Latency** is a time: how long one operation takes. **Throughput** is what a system delivers each second, requests finished or bits of data. **Bandwidth** is the most a link *can* carry each second.\n\nDelivered and possible differ, and that is the line between the last two. At the eu-west peak of 1,500 requests a second, if every request were a 50 KB page, the edge link would deliver 1,500 × 400,000 bits = 600 million bits a second: **600 Mbps** of throughput, 60% of its 1 Gbps bandwidth. Compare like with like: the whole edge's traffic against the whole link.\n\nNor does one stand in for another. A fast link does not remove the round trips or the 20 ms of server time, and a fast server does not lift a link's limit."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-three-words-that-sound-alike-11",
+              "block": {
+                "type": "compare",
+                "title": "Three words, one system",
+                "columns": [
+                  "Word",
+                  "The question it answers",
+                  "At Stubwhistle"
+                ],
+                "rows": [
+                  [
+                    "Latency",
+                    "How long does one request take?",
+                    "142 ms to the first byte"
+                  ],
+                  [
+                    "Throughput",
+                    "How much finishes each second?",
+                    "500/s per server; 600 Mbps if every request is 50 KB (model)"
+                  ],
+                  [
+                    "Bandwidth",
+                    "How much can a link carry each second?",
+                    "1 Gbps edge link; 50 Mbps home link"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-which-limit-comes-first-01",
+              "block": {
+                "type": "prose",
+                "title": "Which limit comes first",
+                "md": "In the failover the 4 eu-west app servers share one 1 Gbps edge link. **Suppose** every completed request sends a 50 KB event page, counting only the reply, with decimal units and the link at full speed. This is a simplification: the real mix includes list and order calls, and the 20 assets come from the CDN.\n\nA system keeps up only until its first limit, so find each limit in the same unit, pages a second, and take the lower. The link's limit is the bits it carries a second ÷ the bits in one page. The servers' limit is the number of servers × each one's limit. The lower one is the system's limit, and the other shows how much room is left."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-which-limit-comes-first-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-system-limit-pages",
+                "form": "number",
+                "prompt_md": "What is the largest rate this model can sustain, in pages a second? Work out the link's limit and the servers' limit, and take the lower.",
+                "spec": {
+                  "typed": true,
+                  "answer": 2000,
+                  "tolerance": 0,
+                  "unit": "pages/s",
+                  "common_wrong": [
+                    {
+                      "value": 2500,
+                      "why_md": "That is what the link alone could carry. The servers run out first."
+                    },
+                    {
+                      "value": 500,
+                      "why_md": "That is one server. The four finish 2,000 together."
+                    },
+                    {
+                      "value": 20000,
+                      "why_md": "That divides by 50,000 bytes, not by 400,000 bits. A byte is 8 bits."
+                    }
+                  ]
+                },
+                "explain_md": "Link: 10⁹ ÷ 400,000 = 2,500 pages a second. Servers: 4 × 500 = 2,000. The lower one is the limit.",
+                "carry": "System limit, pages a second"
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-which-limit-comes-first-04",
+              "block": {
+                "type": "prose",
+                "md": "**2,000 pages a second**: the servers run out first. The link could carry 10⁹ ÷ 400,000 = 2,500; the four servers finish 4 × 500 = 2,000. At 2,000 pages of 50 KB the link carries **800 Mbps**, 80% of it, so the link has room and the servers set the limit.\n\nIn an interview a \"bandwidth estimate\" is **requests a second × payload size**: a data rate, a throughput of data, that must fit under the link's bandwidth. Ask the same of any system: which limit is reached first, and by how much."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-say-it-01",
+              "block": {
+                "type": "prose",
+                "title": "Say it",
+                "md": "An interviewer asks you to explain the figures you have worked out. Constants: an app server works on 10 requests at once, 20 ms each; the edge link is 1 Gbps; a page is 50 KB. Your own answers from this lesson are below. Use them."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-say-it-11",
+              "block": {
+                "type": "carried",
+                "title": "Your answers so far",
+                "turns": [
+                  "tn-first-byte-new",
+                  "tn-p99-of-sample",
+                  "tn-system-limit-pages"
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-say-it-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-say-it",
+                "form": "open",
+                "prompt_md": "Stubwhistle's app server works on 10 requests at once, 20 ms each. In five or six sentences, explain latency, throughput and bandwidth for this system, how they relate, and what happens past the limit.",
+                "spec": {
+                  "lines": 6,
+                  "rubric": [
+                    {
+                      "id": "lat",
+                      "md": "Latency: one request's time, with a clock figure (142 ms to the first byte) and what it leaves out (DNS, the page)."
+                    },
+                    {
+                      "id": "thr",
+                      "md": "Throughput: requests finished a second, with the limit 10 ÷ 0.020 s = 500 (Little's law: in flight = rate × time each takes)."
+                    },
+                    {
+                      "id": "bw",
+                      "md": "Bandwidth: the most data a second a link carries; the data moved must fit under it (800 Mbps of 1 Gbps at 2,000 pages)."
+                    },
+                    {
+                      "id": "past",
+                      "md": "Past the limit: throughput stays at 500; a line makes the wait grow (0.5 s each second at 750 offered), or the server answers 503."
+                    },
+                    {
+                      "id": "bonus",
+                      "md": "Bonus: mean for capacity, p99 for the slow end."
+                    }
+                  ],
+                  "model_md": "Latency is the time one request takes. For an average request on a new connection, the first byte reaches the browser at 142 ms: 120 ms of network, 2 ms inside, 20 ms of app server. DNS lookup and the rest of the page are outside that clock. Throughput is requests finished a second. An app server works on 10 at once, 20 ms each, so by Little's law its limit is 10 ÷ 0.020 = 500 a second. Bandwidth is the most data a second a link carries: 50 KB pages at 2,000 a second use 800 Mbps of a 1 Gbps link. Past 500 a second, throughput stays flat; a line makes the wait grow by about 0.5 s each second at 750 offered, so Stubwhistle answers 503.",
+                  "pushback": {
+                    "md": "Why not size the servers with p99, 90 ms, instead of the mean?",
+                    "model_md": "Because Little's law works on averages: the work to do is the mean time times the count. If every request were budgeted at 90 ms, 10 ÷ 0.090 would give about 111 a second against the modelled saturation rate of 500. That mixes a slow-end figure into a capacity average. Sizing for a percentile or a burst is a different question: I would keep headroom because arrivals bunch up, and use p99 for the promise to fans."
+                  }
+                },
+                "carry": "Your latency, throughput and bandwidth answer"
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-say-it-04",
+              "block": {
+                "type": "prose",
+                "md": "You can now say how long one request takes and how many a system finishes. Next, optionally, *Latency numbers every engineer should know* shows where the time inside those 20 ms and 40 ms goes. After it, or straight from here, *REST APIs: resources, statelessness, pagination* shows how programs, not only browsers, ask Stubwhistle for data."
               }
             },
             {
               "id": "blk-sd-latency-throughput-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "Each request now takes twice as long, at the same throughput. What happens to the number in flight?",
+                "ask": "What are latency, throughput and bandwidth, and which number goes into Little's law?",
                 "points": [
-                  "Latency: time per request. Throughput: requests finished per second. Bandwidth: the most data per second a link carries.",
-                  "Average in flight = throughput × average latency, in a steady system.",
-                  "Aim for the most throughput at a latency users accept; batching trades one for the other."
+                  "Latency is one request's time, throughput is what finishes each second, bandwidth is the most a link carries.",
+                  "In flight = rate × time each takes; limit = places ÷ time each takes (the mean).",
+                  "Past the limit throughput stays flat, and waiting grows or requests are refused; p99 describes the slow end."
                 ],
-                "pitfall": "Don't treat latency, throughput and bandwidth as one number: a fast link or a high request rate doesn't determine how long one request takes.",
-                "formula": "average in flight = throughput × average latency (latency in seconds)"
+                "pitfall": "Using p99 or the slowest time where Little's law needs the mean."
               }
             },
             {
@@ -837,8 +2221,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Tail latency: why the average hides slow requests",
-                "md": "**Tail latency** is the latency of the slowest requests, often reported as p99: the time that 99% of requests take at most. A service can average 30 ms and still have a p99 of 2 s.\n\nIt gets worse when one page makes many calls. If each of 100 calls independently has a 1% chance of being that slow, the chance that none is slow is 0.99^100 ≈ 0.37, so about 63% of page loads hit at least one slow call. Tail targets catch delays that averages hide."
+                "title": "Real arrivals bunch up (simulation)",
+                "md": "The queue in the main lesson had evenly spread arrivals and exactly 20 ms each. A simulation, a model run and not a measurement, sent random arrivals at an average rate to a server that works on 10 at once, with times sampled from the 100-request histogram (mean 20 ms, limit still 500 a second). It used 400,000 requests at each rate. At 300 a second, 60% of the places in use on average, 10.2% of requests had to wait. At 375 (75%) it was 31.4%, with a mean wait of 3.1 ms and a p99 wait of 42.6 ms. At 450, 68%; at 475, 83%, with a p99 wait of about 416 ms. Even evenly spread arrivals gave 11% waiting at 375, because the slow requests hold a place. Three seeds agree on the direction: waits start well before the limit and climb steeply near it. 75% is an average occupancy; whether it is acceptable depends on the promise made."
               }
             },
             {
@@ -846,8 +2230,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Why throughput stays below bandwidth",
-                "md": "Time for a transfer at full bandwidth is size ÷ bandwidth. A 1 GB file is 8,000 megabits, so over a 100 Mbps link it takes at least 8,000 ÷ 100 = 80 s. Watch the units: Mbps is bits, and MB is bytes, 8 bits each.\n\nReal transfers run slower: headers use part of every packet, other users share the link, and the far server may be slower than the link. TCP also sends only a limited amount before waiting for a reply: with 64 KiB (524,288 bits) in flight and a 100 ms round trip, one connection gets at most 524,288 ÷ 0.1 ≈ 5.2 Mbps."
+                "title": "Batching trades latency for throughput",
+                "md": "Suppose a database write call costs 18 ms plus 2 ms for each item in it, so a lone write with no queue takes 20 ms. One place finishing lone writes manages 50 a second. At 200 evenly spaced writes a second, that one-at-a-time place falls behind. Grouping 10 writes into one call costs 38 ms, so the place finishes 263 writes a second and keeps up: a group arrives every 50 ms and the call takes 38. The price is delay for the early writes: the first write of a group needs 45 ms to collect the nine others, then 38 ms for the call, 83 ms in all. Under light load batching can only add delay; under overload it can remove a growing wait. It moves a system along the trade-off."
               }
             },
             {
@@ -855,8 +2239,17 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Interview angle: sizing with Little's law",
-                "md": "If a service must take 3,000 requests per second at an average of 20 ms, it holds about 60 requests at once on average. Use that as a starting point for connection pools and worker counts, then add headroom for bursts and slow requests. Little's law needs the mean latency, not the p99, so say which latency you mean and in what unit."
+                "title": "A different model: re-encrypting inside",
+                "md": "The 142 ms assumed the inside hop is plain HTTP over an open connection: one 2 ms round trip. Suppose instead every request opened a new inside connection with TCP and TLS, costing two more 2 ms round trips. Then the first byte arrives at 142 + 4 = **146 ms**. On an open inside connection it is 142 ms again. Both figures are right for their model; a design says which one it uses, and a number without its model is not an answer."
+              }
+            },
+            {
+              "id": "blk-sd-latency-throughput-deeper4-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "What the numbers leave out",
+                "md": "Every timing is for eu-west. We did not estimate database travel or an actual us-east latency, so the 500 a second per server is a scenario assumption for both regions. TCP starts a new connection slowly, so the 0.4 ms and 320 ms assume a full-speed link they would not get at first. DNS lookup, the rest of the page and retries are outside the 142 ms. The classic table is old (Dean's talk is from 2009): its ratios show the direction, ocean against building, and its figures are rough sizes, not today's values."
               }
             }
           ]
