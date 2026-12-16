@@ -1,39 +1,1406 @@
 {
   "schema": "adhy.topic/2",
   "id": "sd-distributed-rate-limiting",
-  "version": 1,
+  "version": 2,
   "title": "Rate limiting across many servers",
   "size": "standard",
-  "est_min": 20,
+  "est_min": 42,
   "kcs": [
     {
       "id": "kc-shared-counter",
-      "version": 1,
-      "statement": "When N gateway instances enforce one limit with local counters, a client can exceed the limit by up to N times; a shared counter store (e.g. an in-memory key-value store) keeps one global count."
+      "version": 2,
+      "statement": "Copies that count alone let a key through up to n × the limit; one shared count restores one number but costs a trip on every call and work at the store; a count kept in each copy and compared every few seconds makes no call wait, can go over by at most the key's speed × the gap with two copies however the calls are shared, and is never more over than counting alone."
     },
     {
       "id": "kc-atomic-counter-update",
+      "version": 2,
+      "statement": "Reading a count and writing it back are two steps; the check and the change must be one step in the store (add one and decide from what comes back, or a script for a bucket), and a read followed by a separate add is not enough."
+    },
+    {
+      "id": "kc-store-unreachable",
       "version": 1,
-      "statement": "Read-then-write counter updates race under concurrency, so two requests can both take the last slot; an atomic increment, or one script that checks and updates together, prevents this."
+      "statement": "When the store does not answer, a copy waits only a short while, then follows a policy the team chose beforehand for that kind of call (refuse, let through, or count alone at a share of the limit); the right one depends on what the limit protects."
     }
   ],
-  "mode_hint": "quiz",
+  "mode_hint": "prediction",
+  "mode": "prediction",
   "requires": [
     "sd-rate-limiting"
   ],
   "suggests": [
-    "sd-token-bucket"
+    "sd-token-bucket",
+    "sd-stateless-services"
   ],
   "confusable_with": [],
   "introduces": [
     "distributed rate limiting",
-    "race condition"
+    "race condition",
+    "atomic",
+    "timeout"
   ],
   "uses": [
     "rate limiting",
+    "rate-limit key",
+    "http 429",
+    "shared count",
     "api gateway",
-    "horizontal scaling",
-    "round trip time"
+    "round trip time",
+    "token bucket",
+    "shared store"
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-shared-store-is-right",
+      "statement": "A shared store means the count is right, whichever order the messages arrive in.",
+      "tags": [
+        "kc-atomic-counter-update"
+      ]
+    },
+    {
+      "id": "mc-race-too-rare",
+      "statement": "The race between two calls is too rare to matter.",
+      "tags": [
+        "kc-shared-counter",
+        "kc-atomic-counter-update"
+      ]
+    },
+    {
+      "id": "mc-atomic-add-enough",
+      "statement": "Making the add one step makes any design that uses it safe.",
+      "tags": [
+        "kc-atomic-counter-update"
+      ]
+    },
+    {
+      "id": "mc-bigger-store-fixes",
+      "statement": "A bigger or faster store fixes the race.",
+      "tags": [
+        "kc-atomic-counter-update"
+      ]
+    },
+    {
+      "id": "mc-bucket-is-a-count",
+      "statement": "A token bucket is a count, so adding one is enough for it.",
+      "tags": [
+        "kc-atomic-counter-update"
+      ]
+    },
+    {
+      "id": "mc-sync-always-half",
+      "statement": "A count kept in each copy and compared every gap can go over by at most half its speed × the gap, however its calls fall.",
+      "tags": [
+        "kc-shared-counter"
+      ]
+    },
+    {
+      "id": "mc-sync-always-cheaper",
+      "statement": "A count that is a little behind always costs fewer trips than the exact shared count.",
+      "tags": [
+        "kc-shared-counter"
+      ]
+    },
+    {
+      "id": "mc-wait-is-harmless",
+      "statement": "When the store is silent, holding every call until it answers is harmless.",
+      "tags": [
+        "kc-store-unreachable"
+      ]
+    },
+    {
+      "id": "mc-one-policy-for-all",
+      "statement": "One policy for the silent store is right for every kind of call.",
+      "tags": [
+        "kc-store-unreachable"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "distributed rate limiting",
+      "md": "Enforcing one limit across several gateway copies that share one count, so a key's limit holds whichever copy a call lands on."
+    },
+    {
+      "term": "race condition",
+      "md": "A fault where two calls happen close together and the result depends on which message gets there first."
+    },
+    {
+      "term": "atomic",
+      "md": "One step that nothing can come between."
+    },
+    {
+      "term": "timeout",
+      "md": "How long a gateway copy waits for the store to answer before it stops waiting and handles the call another way."
+    }
+  ],
+  "format": "protocol-stepper",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-copies",
+      "form": "pick",
+      "prompt_md": "A gateway runs as four copies, and each copy counts a key's calls on its own. The limit is 60 a minute. At most how many calls a minute can one key get through in all?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "240, because each copy keeps its own count and allows 60",
+            "why_md": "Each copy sees only its own calls, so each lets 60 through: 4 × 60 = 240.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "60, because the limit is 60 whichever copy a call lands on",
+            "why_md": "That would need the copies to share a count. Here each one keeps its own."
+          },
+          {
+            "id": "c",
+            "md": "15, because the four copies split the limit between them",
+            "why_md": "Nothing divides the limit. Each copy applies the whole 60."
+          }
+        ]
+      },
+      "explain_md": "Each copy keeps its own count, so a key gets the whole limit from each of them."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-store-share",
+      "form": "pick",
+      "prompt_md": "A service makes one lookup in a shared store for each request. It gets 2,000 requests a second, and the store can handle 8,000 lookups a second. What share of the store's capacity do the lookups use?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Three quarters of the store's capacity",
+            "why_md": "That is what is left over. The lookups use 2,000 of 8,000."
+          },
+          {
+            "id": "b",
+            "md": "Four times the store's capacity",
+            "why_md": "That turns the ratio upside down: 8,000 ÷ 2,000 is 4, but the question is 2,000 ÷ 8,000."
+          },
+          {
+            "id": "c",
+            "md": "A quarter of the store's capacity",
+            "why_md": "2,000 ÷ 8,000 = 0.25, a quarter.",
+            "correct": true
+          }
+        ]
+      },
+      "explain_md": "A share of the capacity is the use divided by what the store can handle."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-one-number-for-both-copies",
+      "title": "One number for both copies",
+      "introduces": [
+        "distributed rate limiting"
+      ],
+      "md": "*Rate limiting: why and where* ended with Bookbay's two gateway copies. If each copy counts alone, a partner can send 60 calls through each of them in a minute, and 120 get through, though neither copy saw more than 60. So the copies stop keeping their own counts and share one. Enforcing one limit across copies this way is called **distributed rate limiting**.\n\nThe shared count lives in a store: a program on its own machine that keeps numbers and hands them back when asked. For each partner key it holds one number, the calls that key has made this minute, and the number starts again from 0 every minute. The store does not decide anything. It keeps the number and answers messages one at a time, in the order they reach it. The deciding is done by whichever gateway copy has the call in its hands.\n\nEvery message takes time. Suppose it takes 1 ms to reach the store and 1 ms to come back, 2 ms in all, the supposed figure for a trip inside a region that earlier lessons used. A call at a gateway copy goes in three steps. The copy **reads**: it asks the store for the key's count. It **checks**: it compares that number with the limit, 100. And if the number is under 100, it lets the call through and **writes**: it tells the store the new count, one more than it read. Follow one call, for a key that has made 90 calls so far this minute.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-one-call",
+          "kind": "sequence",
+          "title": "One call, a count of 90",
+          "start": 1,
+          "caption_md": "One call: read the count, check it against the limit, write the new count. The copy decides; the store keeps the number.",
+          "alt": "A gateway copy asks the store for a key's count and hears 90. It sees that 90 is under the limit of 100 and lets the call through. Then it tells the store that the count is now 91, and the store confirms.",
+          "spec": {
+            "participants": [
+              {
+                "id": "gw",
+                "label": "Gateway copy",
+                "sub": "decides"
+              },
+              {
+                "id": "st",
+                "label": "Store",
+                "sub": "keeps the number"
+              }
+            ],
+            "messages": [
+              {
+                "kind": "note",
+                "from": "gw",
+                "label": "A call arrives with a partner's key"
+              },
+              {
+                "from": "gw",
+                "to": "st",
+                "label": "what is the count?"
+              },
+              {
+                "from": "st",
+                "to": "gw",
+                "kind": "reply",
+                "label": "90"
+              },
+              {
+                "kind": "note",
+                "from": "gw",
+                "label": "90 is under 100: let the call through"
+              },
+              {
+                "from": "gw",
+                "to": "st",
+                "label": "count is now 91"
+              },
+              {
+                "from": "st",
+                "to": "gw",
+                "kind": "reply",
+                "label": "stored"
+              }
+            ],
+            "frames": [
+              {
+                "kind": "group",
+                "label": "read",
+                "from": 2,
+                "to": 3
+              },
+              {
+                "kind": "group",
+                "label": "check",
+                "from": 4,
+                "to": 4
+              },
+              {
+                "kind": "group",
+                "label": "write",
+                "from": 5,
+                "to": 6
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-two-calls-one-slot-left",
+      "title": "Two calls, one slot left",
+      "guess": true,
+      "md": "Now the partner's key has made 99 calls this minute, so the count in the store reads 99 and exactly one slot is left. Two calls from that key arrive. Call A reaches gateway copy 1. Call B reaches gateway copy 2, 1 ms later. Each copy runs the three steps exactly as in the picture: read, check, write. The store handles messages one at a time in the order they reach it, and each trip takes 1 ms in each direction.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-guess-two-calls",
+        "form": "pick",
+        "prompt_md": "Guess first: there are no marks. How many of the two calls does Bookbay's gateway let through?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "One: call A takes the last slot and call B finds 100",
+              "why_md": "That would be right if B's read reached the store after A's write. Work out when each of them gets there."
+            },
+            {
+              "id": "b",
+              "md": "Neither: the two copies notice they are competing for one slot",
+              "why_md": "The copies never speak to each other. All a copy hears is the number in the store's reply."
+            },
+            {
+              "id": "c",
+              "md": "Both of them, and the store ends holding a count of 100",
+              "why_md": "B's read reaches the store at 2 ms. A's write reaches it only at 3 ms.",
+              "correct": true
+            },
+            {
+              "id": "d",
+              "md": "One or both: it depends which message the store handles first",
+              "why_md": "Here nothing is left to chance: the store gets A's read at 1 ms, B's at 2 ms and A's write at 3 ms."
+            }
+          ]
+        },
+        "explain_md": "Nothing decides it here but the times: work out when each read and each write reaches the store."
+      },
+      "after_md": "**Both of them, and the store is left holding 100.** The natural guess is one, because one slot is left, and that is also what you would see if you tested the design by sending one call at a time. But look at the times. Call A arrives at 0 ms. Its read reaches the store at 1 ms and the answer, 99, is back at copy 1 at 2 ms. Only then does copy 1 send its write, and that lands at 3 ms. Call B arrives at 1 ms, so its read reaches the store at 2 ms, a whole millisecond before A's write, and it is answered 99 too. Both copies have been told 99, both see a number under 100, and both let their call through.\n\nSo 101 calls have passed in a minute with a limit of 100, and the store says 100. Nobody looking at the number would find the extra one."
+    },
+    {
+      "id": "s-the-same-two-calls-step-by-step",
+      "title": "The same two calls, one message at a time",
+      "introduces": [
+        "race condition"
+      ],
+      "md": "Here are the same two calls, one message at a time. Play them, and look for the step where something is done wrongly, and stop where the picture stops: both reads have been answered, and neither write has been sent.\n\nThere is no wrong step. Each copy does what the design says, in order, and the store answers every message correctly. What goes wrong is the order the messages fell in: both reads got to the store before either write.\n\nThis kind of fault has a name: a **race condition**, or **race**: two things happen close together, and the result depends on which one gets there first. A faster copy or a faster store would meet it less often; the gap is what needs to go.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-two-calls",
+          "kind": "sequence",
+          "title": "Two calls, one slot left",
+          "start": 1,
+          "caption_md": "Each copy asks, is told 99, and writes 100. Nothing is broken; the order of the messages is the fault. The store ends at 100 after 101 calls.",
+          "alt": "Copy 1 and copy 2 each ask the store for the count and are both told 99. Each then decides to let its call through and tells the store the count is now 100. The store ends at 100 although 101 calls have passed.",
+          "pauses": [
+            {
+              "before": 7,
+              "note_md": "Stop here. The store has answered both reads with 99, and neither write has been sent."
+            }
+          ],
+          "spec": {
+            "participants": [
+              {
+                "id": "c1",
+                "label": "Gateway copy 1"
+              },
+              {
+                "id": "st",
+                "label": "Store",
+                "sub": "keeps the number"
+              },
+              {
+                "id": "c2",
+                "label": "Gateway copy 2"
+              }
+            ],
+            "messages": [
+              {
+                "kind": "note",
+                "from": "c1",
+                "label": "Call A arrives (0 ms)"
+              },
+              {
+                "from": "c1",
+                "to": "st",
+                "label": "what is the count?"
+              },
+              {
+                "kind": "note",
+                "from": "c2",
+                "label": "Call B arrives (1 ms)"
+              },
+              {
+                "from": "c2",
+                "to": "st",
+                "label": "what is the count?"
+              },
+              {
+                "from": "st",
+                "to": "c1",
+                "kind": "reply",
+                "label": "99"
+              },
+              {
+                "from": "st",
+                "to": "c2",
+                "kind": "reply",
+                "label": "99"
+              },
+              {
+                "kind": "note",
+                "from": "c1",
+                "label": "99 is under 100: let A through"
+              },
+              {
+                "from": "c1",
+                "to": "st",
+                "label": "count is now 100"
+              },
+              {
+                "kind": "note",
+                "from": "c2",
+                "label": "99 is under 100: let B through"
+              },
+              {
+                "from": "c2",
+                "to": "st",
+                "label": "count is now 100"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-three-calls-far-from-the-limit",
+      "title": "Three calls, far from the limit",
+      "md": "The race is not only about the last slot. Try it on a calm moment, with the same key at 90 calls, ten below its limit. Three calls arrive: A at 0 ms, B at 1 ms and C at 4 ms. The rest is as before. A message takes 1 ms to reach the store and 1 ms to come back, and a copy sends its write as soon as it has its answer. Nobody is near 100, so all three pass.\n\nTake a piece of paper and write the time at which each message reaches the store.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-three-calls",
+        "form": "number",
+        "prompt_md": "A arrives at 0 ms, B at 1 ms and C at 4 ms, and all three pass. What count does the store hold when the last write has landed?",
+        "spec": {
+          "typed": true,
+          "answer": 92,
+          "unit": "calls",
+          "tolerance": 0,
+          "common_wrong": [
+            {
+              "value": 93,
+              "why_md": "That is what it should hold: 90 and three more. But B asked before A's new number had landed."
+            },
+            {
+              "value": 91,
+              "why_md": "That would be right if all three had been told 90. C's read reaches the store at 5 ms. What does the store hold by then?"
+            }
+          ]
+        },
+        "explain_md": "Write down when each read and each write reaches the store, and what the store holds at that moment."
+      },
+      "after_md": "92, though three calls passed. A's read reaches the store at 1 ms and B's at 2 ms, and both are told 90. A writes 91 at 3 ms, and at 4 ms B writes 91 on top of it. C's read arrives at 5 ms, after both, is told 91, and C writes 92. One call has vanished from the count. So the race eats calls all minute long, and the key reaches its limit later than it should.\n\nHow close is too close? A call's read and its write are 2 ms apart, one round trip. Another call that reads inside that gap works from a number that is about to be old. C came later than that, so C was counted properly.\n\nYou can also count the orders. A reads and then writes, and so does B. Those four steps can fall in six different orders, and in four of them both calls are told the same number. Only the two orders where one call finishes before the other starts are safe, and those are the only two you meet when you test one call at a time."
+    },
+    {
+      "id": "s-rare-per-call-certain-over-a-day",
+      "title": "Rare for each call, certain over a day",
+      "md": "Two calls 1 ms apart are unusual. So how often does it happen, and how bad can it get? A program replayed this design with a stored count that starts from 0 each minute and a round trip of 2 ms.\n\nTake a key with calls arriving at random, about 150 in a minute on average, split at random over the two copies, with a limit of 100. For any one call the chance that another call from the same key lands inside its 2 ms gap is small: in the replay about one call in 202 wrote a number that was already old. But there were 20,000 minutes in the replay, and in 39.2% of them at least one call too many got through. A race that is rare for each call is close to certain over a day for a busy key.\n\nIt is far worse in a burst, because every call in the burst is inside everyone else's gap. Take the burst of 20 calls within 1 ms for a key at 90 calls. All 20 read 90 before the first write lands. All 20 pass, and the 20 writes all say 91, so the store now says 91. One at a time, 9 more calls can pass before it reads 100. In that minute 90 + 20 + 9 = 119 calls passed, against a limit of 100.\n\nAnd a test that sends one call at a time would never see it. Send 150 calls 10 ms apart and exactly 100 get through, every time.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The same design, three kinds of traffic",
+          "columns": [
+            "Calls in the minute",
+            "What happened"
+          ],
+          "rows": [
+            [
+              "150 calls, 10 ms apart (a test)",
+              "exactly 100 pass, every run"
+            ],
+            [
+              "150 calls at random, 20,000 minutes",
+              "too many in 39.2% of minutes"
+            ],
+            [
+              "20 calls at once, count at 90",
+              "119 pass: 19 too many"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-one-step-instead-of-two",
+      "title": "One step instead of two",
+      "introduces": [
+        "atomic"
+      ],
+      "md": "The trouble is the gap between reading the number and changing it. So close the gap: let the store do the changing, in the same message that fetches the number. Instead of \"what is the count?\" and then \"the count is now 100\", each copy sends one message: \"add one to this key's count, and tell me what it is now\".\n\nThe store handles messages one at a time, so it does A's add first (99 becomes 100 and 100 is the answer) and B's add after it (100 becomes 101 and 101 is the answer). Each call is handed a different number, whatever the timing. The copy still does the checking, but now it checks the number that came back: 100 is not over the limit, so A passes; 101 is, so B is refused. A step like that, that nothing can come between, is called **atomic**.\n\nTwo things to notice. The store's number counts every ask, not every call let through, so it reads 101 here and a refused call still adds to it. That is harmless while the number starts again from 0 each minute. And the burst of 20 at a count of 90 now ends exactly at the limit: the store hands out 91, 92 and on up to 110, the first ten pass, ten are refused, and 90 + 10 = 100 calls have passed in the minute. It also takes one message a call where the first design took two.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-two-calls-one-step",
+          "kind": "sequence",
+          "title": "The same two calls, one step each",
+          "start": 1,
+          "caption_md": "The store adds, and answers with the new number. The copy checks that number against the limit, so two calls can never get the same one.",
+          "alt": "Each copy sends the store one message asking it to add one and report the new count. The store answers 100 to copy 1 and 101 to copy 2. Copy 1 lets its call through and copy 2 refuses its call.",
+          "spec": {
+            "participants": [
+              {
+                "id": "c1",
+                "label": "Gateway copy 1"
+              },
+              {
+                "id": "st",
+                "label": "Store",
+                "sub": "adds and answers"
+              },
+              {
+                "id": "c2",
+                "label": "Gateway copy 2"
+              }
+            ],
+            "messages": [
+              {
+                "kind": "note",
+                "from": "c1",
+                "label": "Call A arrives (0 ms)"
+              },
+              {
+                "from": "c1",
+                "to": "st",
+                "label": "add one, tell me"
+              },
+              {
+                "kind": "note",
+                "from": "c2",
+                "label": "Call B arrives (1 ms)"
+              },
+              {
+                "from": "st",
+                "to": "c1",
+                "kind": "reply",
+                "label": "100"
+              },
+              {
+                "from": "c2",
+                "to": "st",
+                "label": "add one, tell me"
+              },
+              {
+                "from": "st",
+                "to": "c2",
+                "kind": "reply",
+                "label": "101"
+              },
+              {
+                "kind": "note",
+                "from": "c1",
+                "label": "100 is not over 100: A passes"
+              },
+              {
+                "kind": "note",
+                "from": "c2",
+                "label": "101 is over 100: B is refused"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-a-colleagues-repair",
+      "title": "A colleague's repair",
+      "guess": true,
+      "md": "A colleague has a smaller change in mind, one that keeps the steps the gateway already has. The copy still asks the store for the count first. The only difference is the write: instead of sending a new number, it sends \"add one\", the same single step as before.\n\n1. The copy asks the store for the key's count.\n2. If that number is under 100, the copy lets the call through.\n3. The copy then sends the store \"add one\".\n\n\"The adding is atomic now,\" your colleague says, \"so the race is gone.\" Try the same two calls again: the key at 99, call A at copy 1, call B at copy 2 1 ms later, 1 ms each way.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-guess-colleague",
+        "form": "pick",
+        "prompt_md": "Guess first: there are no marks. How many of the two calls does the gateway let through, and what does the store hold at the end?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "One: the add cannot be split, so only one call can take the last slot, and the store holds 100",
+              "why_md": "The adding cannot be split. But look at which number each copy used when it decided to let its call through."
+            },
+            {
+              "id": "b",
+              "md": "Both, and the store holds 101 at the end",
+              "why_md": "Each copy decided from its own read of 99. The store then added twice: 99, 100, 101.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "Both, and the store holds 100",
+              "why_md": "Two adds to 99 make 101. The store counts every add it is sent."
+            },
+            {
+              "id": "d",
+              "md": "Neither: the store sees two adds for one slot and answers both with an error, and it still holds 99",
+              "why_md": "The store only adds. It does not know the limit: the copies keep that."
+            }
+          ]
+        },
+        "explain_md": "The add is one step, but ask which number each copy used when it decided."
+      },
+      "after_md": "**Both, and the store holds 101.** The natural answer is one, because the adding really is a single step, and a single step cannot be split. That much is true. But the call was already let through before the adding. Copy 1 read 99 and decided, and copy 2 read 99 and decided, both before either \"add one\" reached the store. The store then did what it was told, twice: 99, 100, 101.\n\nThis time the number does show it: 101 is past the limit, and every call after these two will be refused for the rest of the minute. The atomic step protected the number from being spoiled, and that is all it protected. The decision still came from an earlier look at the number. So the rule is not \"use an atomic step\". It is: **decide from the number the store hands back in the same step that changes it.** The first repair did that, and this one does not."
+    },
+    {
+      "id": "s-a-bucket-in-the-store",
+      "title": "A bucket in the store",
+      "md": "Many limits are not a plain count. A **token bucket** (the subject of *The token bucket algorithm*) is a stock of tokens that a tap refills at a steady rate, and each call takes one whole token if there is one. In the store that is two numbers for each key: the tokens, and when they were last topped up. A call works out the tokens added since then, adds them, checks for a whole one, and takes it. Three jobs, each depending on the last.\n\nDone the first way, read, work out, write back, it has the same hole. With one token left, two calls both read “1”, both see enough, and both write “0”: two calls paid for with one token. Keeping the tokens and the time as two records, written one after the other, is worse: a program that tried every order of the steps (four steps a call, 70 orders in all) found two calls passing in 60 of them, when the time that had passed had earned only one token.\n\n“Add one” cannot repair this, because the new number depends on the clock and the check depends on the result. So the store is handed the whole recipe, refill, check, take, as a small script that it runs from its first line to its last before it looks at the next message. It is the same idea, an atomic step, made big enough to hold the whole decision. Stores of this kind commonly offer such scripts, and your own store's documentation says what it promises.\n\nSo there is one question to ask of any design for a shared count: **between the moment a call looks at a number and the moment the number is changed, can another call get in?**",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Four ways to keep a shared count",
+          "columns": [
+            "",
+            "Can another call get in between looking and changing?",
+            "Two calls, one slot left"
+          ],
+          "rows": [
+            [
+              "Read, then write a new number",
+              "yes: the whole round trip",
+              "both can pass"
+            ],
+            [
+              "Read, check, then send “add one”",
+              "yes: the check used the read",
+              "both can pass"
+            ],
+            [
+              "Send “add one”, check the number that comes back",
+              "no",
+              "one passes"
+            ],
+            [
+              "One script in the store: refill, check, take",
+              "no",
+              "one passes"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-what-every-call-pays",
+      "title": "What every call pays",
+      "sitting": {
+        "title": "What it costs, and a silent store",
+        "recap_md": "The shared count is only right if the check and the change are one step in the store. Two calls that read before either writes both pass; “add one and check what comes back” does not let them, and “read, then add one” still does. Now the price, and what to do when the store does not answer."
+      },
+      "md": "A shared count that is correct is still not free. It charges in three ways, and each is worth a number before you pay it.\n\n**Time.** Every call now waits for one more trip, 2 ms inside the region. The home screen in *API gateways* took 204 ms through a gateway, and takes 206 ms with the shared count, which is 2 ms on 204: 1.0%.\n\n**Work for the store.** Suppose the gateway counts every call it passes on, readers' as well as partners', and that this is about 3,700 calls a second at the evening peak (supposed; *Assembling the request path for millions of users* works the real count out). Suppose also that the store can handle 50,000 operations a second. The table sets the first design, two messages a call, beside the single step, one. The single step is not only right, it is half the work. At its 70% line the store would reach 35,000 a second, which is about 9.5 times the peak, so the store's capacity is not the worry.\n\n**One thing every call leans on.** Until now each copy could carry on alone. Now no call can be counted unless the store answers, so the store is part of every call's path. The end of this lesson is about that.\n\nThe first price also grows with distance. If the store sits an ocean away, a call that must cross to reach it pays 150 ms on top: 204 ms becomes 354 ms, 74% more. A shared count is a good deal for copies that sit close to their store, and a poor one for calls that must cross an ocean.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "One message or two",
+          "columns": [
+            "",
+            "Read, then write",
+            "Add one, then check"
+          ],
+          "rows": [
+            [
+              "Messages for each call",
+              "2",
+              "1"
+            ],
+            [
+              "Store operations a second at the peak",
+              "7,400",
+              "3,700"
+            ],
+            [
+              "Share of the store's 50,000",
+              "0.148",
+              "0.074"
+            ],
+            [
+              "Right when two calls collide",
+              "no",
+              "yes"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-a-count-that-is-a-little-behind",
+      "title": "A count that is a little behind",
+      "md": "What if the copies did not ask the store on every call? Each copy keeps its own count and checks against a number it believes is the total. Every few seconds the copies compare: each tells the store what it has let through since the last time, and the store adds it and tells both the total. Call that a **sync**, and the time between two syncs the gap. Between syncs a copy works from the last total plus its own calls since. No call waits for the store.\n\nIt is not exact. Between syncs neither copy sees the other's calls. Suppose the limit is 100 and a sync tells both copies 95. Each copy thinks 5 slots are left for its own calls. A key sending 5 calls a second, shared evenly, sends 10 calls in the next 2 seconds: 5 to each copy, and all 10 pass. The true total reaches 100 halfway through and ends at 105, 5 over, while neither copy thought it was over.\n\nHow far over can a key get? With two copies, at most the key's speed × the gap, however the calls are shared between them. Between two reports, a copy can be missing every call that the other one let through in a gap. Shared evenly, as in the picture, the true total ends about half that far over: 5 here, where the ceiling is 10. With more than two copies the ceiling grows.\n\nTwo good things come with it: nobody waits for the store, and if the store goes quiet the copies carry on counting alone. And it is never more over than counting alone: each copy stops at the limit by itself, so a loop sending 2,000 calls a second gets at most 200 through with two copies.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-drift-counts",
+          "kind": "chart",
+          "title": "Two copies' counts, and the true total",
+          "caption_md": "Each copy checks its own count and stops at 100. The true total is the sum of both copies' calls, so it passes 100 while neither copy thinks it has.",
+          "alt": "A line chart over two seconds with three lines. Copy 1's count and copy 2's count climb in steps from 95 to 100, and the true total climbs from 95 to 105, reaching 100 at 0.9 seconds and ending 5 over the limit. At 2 seconds the sync tells both copies 105.",
+          "spec": {
+            "type": "line",
+            "x": {
+              "label": "Seconds after the sync",
+              "unit": "s",
+              "min": 0,
+              "max": 2
+            },
+            "y": {
+              "label": "Calls this minute",
+              "unit": "calls",
+              "min": 90,
+              "max": 108
+            },
+            "series": [
+              {
+                "label": "Copy 1's count",
+                "points": [
+                  [
+                    0,
+                    95
+                  ],
+                  [
+                    0.1,
+                    96
+                  ],
+                  [
+                    0.5,
+                    97
+                  ],
+                  [
+                    0.9,
+                    98
+                  ],
+                  [
+                    1.3,
+                    99
+                  ],
+                  [
+                    1.7,
+                    100
+                  ],
+                  [
+                    2,
+                    105
+                  ]
+                ]
+              },
+              {
+                "label": "Copy 2's count",
+                "points": [
+                  [
+                    0,
+                    95
+                  ],
+                  [
+                    0.3,
+                    96
+                  ],
+                  [
+                    0.7,
+                    97
+                  ],
+                  [
+                    1.1,
+                    98
+                  ],
+                  [
+                    1.5,
+                    99
+                  ],
+                  [
+                    1.9,
+                    100
+                  ],
+                  [
+                    2,
+                    105
+                  ]
+                ]
+              },
+              {
+                "label": "True total",
+                "points": [
+                  [
+                    0,
+                    95
+                  ],
+                  [
+                    0.1,
+                    96
+                  ],
+                  [
+                    0.3,
+                    97
+                  ],
+                  [
+                    0.5,
+                    98
+                  ],
+                  [
+                    0.7,
+                    99
+                  ],
+                  [
+                    0.9,
+                    100
+                  ],
+                  [
+                    1.1,
+                    101
+                  ],
+                  [
+                    1.3,
+                    102
+                  ],
+                  [
+                    1.5,
+                    103
+                  ],
+                  [
+                    1.7,
+                    104
+                  ],
+                  [
+                    1.9,
+                    105
+                  ],
+                  [
+                    2,
+                    105
+                  ]
+                ]
+              }
+            ],
+            "annotations": [
+              {
+                "x": 0.9,
+                "y": 100,
+                "label": "limit 100"
+              },
+              {
+                "x": 1.9,
+                "y": 105,
+                "label": "105: 5 over"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-choose-how-often-to-compare",
+      "title": "Choose how often to compare",
+      "layout": "wide",
+      "md": "Bookbay would accept going over by at most 10 calls on a limit of 100 a minute. How often must its two copies compare?\n\nThe first picture follows one key from the moment it reaches the limit. Its line shows the most calls the key can be over. It rises as fast as the key sends, and it goes flat at the next sync, because then both copies know. Move the gap and watch the height where the line goes flat: it is the key's speed × the gap.\n\nThe second picture collects all those heights. Now the gap runs along the bottom, so every gap the team could choose is on one line, and you change the key instead.",
+      "blocks": [
+        {
+          "type": "visual",
+          "id": "v-gap-speed-4",
+          "widget": "plot",
+          "title": "A key sending 4 calls a second",
+          "goal_md": "Move the gap and watch where the line goes flat.",
+          "alt": "One line over 10 seconds. It rises with the key's speed until the gap and then stays flat. A dashed line marks 10 calls over the limit.",
+          "caption_md": "The line rises as fast as the key sends and goes flat at the next sync. Where it goes flat is the most the key can be over.",
+          "params": {
+            "x": {
+              "label": "Seconds after the key reaches the limit",
+              "min": 0,
+              "max": 10
+            },
+            "y": {
+              "label": "Calls over the limit, at most",
+              "min": 0,
+              "max": 50
+            },
+            "sliders": [
+              {
+                "name": "gap",
+                "label": "Seconds between syncs",
+                "min": 0.5,
+                "max": 10,
+                "step": 0.5,
+                "value": 8
+              }
+            ],
+            "curves": [
+              {
+                "label": "Over the limit, at most",
+                "expr": "4 * min(x, gap)"
+              }
+            ],
+            "markers": [
+              {
+                "y": 10,
+                "label": "10 over: all Bookbay accepts"
+              }
+            ],
+            "points": [
+              {
+                "curve": "Over the limit, at most",
+                "x": "end",
+                "label": "at 10 s"
+              }
+            ]
+          },
+          "tasks": [
+            {
+              "id": "t1",
+              "prompt": "Move the gap until the line stays at or under the dashed 10. How long may it be for this key?",
+              "when": {
+                "all": [
+                  {
+                    "var": "gap",
+                    "op": "<=",
+                    "value": 2.5
+                  }
+                ]
+              },
+              "aha_md": "At 2.5 seconds the line goes flat at 4 × 2.5 = 10. A longer gap lets a key that sends 4 a second get further over before the copies find out."
+            }
+          ]
+        },
+        {
+          "type": "visual",
+          "id": "v-gap-for-any-speed",
+          "widget": "plot",
+          "title": "The gap along the bottom, for any key",
+          "goal_md": "Change how fast the key sends, and watch where its line crosses the dashed 10.",
+          "alt": "A straight line from 0. Along the bottom are the seconds between syncs, 0 to 5; the height is the most calls a key can be over. It rises more steeply for a faster key. A dashed line marks 10 calls over the limit.",
+          "caption_md": "Pick a gap along the bottom and go up to the line: that is the most the key can be over. Any gap left of the crossing is one Bookbay can accept.",
+          "params": {
+            "x": {
+              "label": "Seconds between syncs",
+              "min": 0,
+              "max": 5
+            },
+            "y": {
+              "label": "Calls over the limit, at most",
+              "min": 0,
+              "max": 60
+            },
+            "sliders": [
+              {
+                "name": "speed",
+                "label": "Calls the key sends each second",
+                "min": 1,
+                "max": 12,
+                "step": 1,
+                "value": 4
+              }
+            ],
+            "curves": [
+              {
+                "label": "Over the limit, at most",
+                "expr": "speed * x"
+              }
+            ],
+            "markers": [
+              {
+                "y": 10,
+                "label": "10 over: all Bookbay accepts"
+              }
+            ]
+          },
+          "tasks": [
+            {
+              "id": "t2",
+              "prompt": "Turn the key into a hard-working script that sends 12 calls a second. How long may the gap be now?",
+              "when": {
+                "all": [
+                  {
+                    "var": "speed",
+                    "op": "==",
+                    "value": 12
+                  }
+                ]
+              },
+              "aha_md": "A little under one second: 10 ÷ 12 is about 0.83. It sends three times as fast as the first key, so the copies must compare three times as often."
+            },
+            {
+              "id": "t3",
+              "prompt": "Suppose the team compares every 5 seconds. What is the fastest key that stays inside the 10?",
+              "when": {
+                "all": [
+                  {
+                    "var": "speed",
+                    "op": "==",
+                    "value": 2
+                  }
+                ]
+              },
+              "aha_md": "2 calls a second: 2 × 5 = 10. The team chooses the gap, but it does not choose how fast a key sends. So it starts from the fastest key it must reckon with, and works out the gap from that."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-when-it-pays-to-be-a-little-behind",
+      "title": "When it pays to be a little behind",
+      "md": "Is a count that is a little behind the better design? Three questions decide.\n\n**What does the limit protect?** A fairness limit, or a quota that is only added up at the end of the day, can take a few calls over. A limit that guards a capacity, or something a key can run up in seconds, may not.\n\n**How much over can the team accept?** The gap must be short enough that the key's speed × the gap, with two copies, stays inside the accepted overshoot. A short gap means the copies compare often: each sync costs one trip to the store for each copy, two trips every gap, while the exact shared count costs one trip on every call. When the accepted overshoot is small, counting every call exactly can cost fewer trips as well as fewer mistakes.\n\n**How far is the store?** A call whose trip to the shared store crosses an ocean pays the 150 ms round trip. A sync happens beside the copies and no call waits for it. So a limit that spans regions is commonly counted a little behind, or split between the regions."
+    },
+    {
+      "id": "s-when-the-store-does-not-answer",
+      "title": "When the store does not answer",
+      "introduces": [
+        "timeout"
+      ],
+      "guess": true,
+      "md": "The store is a program on a machine, and one evening it does not answer: it is restarting, or the network to it has failed. For about a minute, at the peak, calls keep arriving at the gateway, 3,700 a second, and every one of them needs a count that cannot be fetched.\n\nThe first question is how long a copy should wait. A call that waits for a reply that never comes is a call standing in the gateway. If each waits 5 seconds for the store, 3,700 a second leaves 18,500 calls standing at once, and the gateway is in trouble itself. If each waits 10 ms (supposed), 37 are. So a copy waits briefly and then stops waiting. That limit on the wait is a **timeout**. The question is what the copy does with the call then.\n\nBookbay has a reason for the limit on its catalog calls. A partner's script looped twice last quarter (supposed), and each time the catalog turned away one call in seven for every reader, as on the loop night of *Rate limiting: why and where*. For this minute the gateway can do only one thing with all these calls, whoever sends them.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-silent-store",
+        "form": "pick",
+        "prompt_md": "Guess first: there are no marks. For Bookbay's catalog calls, the store has not answered within 10 ms. What should a gateway copy do with this call?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Refuse every call, so that no key can go over its limit",
+              "why_md": "The catalog is perfectly safe, and everybody is shut out: 3,700 a second for the minute is 222,000 refused calls, nearly all honest."
+            },
+            {
+              "id": "b",
+              "md": "Hold each call until the store answers, so nothing is decided wrongly",
+              "why_md": "The calls pile up: 18,500 are standing after 5 seconds, and the gateway fails with them."
+            },
+            {
+              "id": "c",
+              "md": "Let every call through without counting, because a minute is short",
+              "why_md": "The catalog is then unprotected. A script looping at 2,000 a second sends 120,000 calls, and one call in seven fails for every reader."
+            },
+            {
+              "id": "d",
+              "md": "Let each copy count a key alone, refusing beyond half its limit",
+              "why_md": "No key can pass 100: each copy stops at 50. It costs a client whose calls land unevenly some refusals too soon.",
+              "correct": true
+            }
+          ]
+        },
+        "explain_md": "There is no single right answer until you say what the limit protects."
+      },
+      "after_md": "**Let each copy count a key alone, refusing beyond half the limit.** That is the middle road, and it fits this case. Refusing everything keeps the catalog perfectly safe by shutting out everybody. Letting everything through leaves the catalog open to a loop, and one came twice last quarter. Waiting is not a third answer: it is a decision to be wrong later, with the gateway standing in the queue. Counting alone keeps both promises. A key cannot pass 100, because each copy stops at 50. The price is small and paid only for the minute: a partner whose calls land 80 on one copy and 20 on the other gets 50 + 20 = 70 through, not 100.\n\nChange what the limit protects and the answer can change. A limit of 5 sign-in tries a minute for each account exists so that nobody can guess passwords. Letting calls through uncounted gives a guesser the whole minute: a script trying 200 times a second (supposed) makes 12,000 tries on one account. Refusing every sign-in costs the honest ones. If 40 a second try (supposed), 2,400 are turned away, and they can try again in a minute. Many teams would refuse here. So the answer belongs to the *kind of call*, and the team writes it down beforehand, because the minute the store goes quiet is the worst time to argue it."
+    },
+    {
+      "id": "s-say-it-why-share-a-count-at-all",
+      "title": "Say it: why share a count at all?",
+      "md": "Your turn. In a design review a teammate asks you to defend the shared count. Say it as you would aloud, with a number or two. Then meet the follow-up.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-say-shared-count",
+        "form": "open",
+        "prompt_md": "A teammate says: “A shared count means a store, a trip on every call and one more thing that can break. Let each gateway copy count on its own, and be done.” What do you answer?",
+        "spec": {
+          "lines": 7,
+          "rubric": [
+            {
+              "id": "copies",
+              "md": "Says that counting alone lets a key through up to the number of copies × the limit, with two copies 200 on a limit of 100."
+            },
+            {
+              "id": "step",
+              "md": "Says the shared count must change the number and decide from what comes back in one step, because reading and writing as two steps lets two calls both pass."
+            },
+            {
+              "id": "price",
+              "md": "Prices the shared count with a number: about 2 ms a call (1% of 204 ms), and a load on the store far under its capacity."
+            },
+            {
+              "id": "silent",
+              "md": "Says what happens when the store does not answer: a short wait, then a policy the team chose beforehand."
+            },
+            {
+              "id": "follow",
+              "md": "Follow-up: says a 150 ms trip on every call is too much, names a count a little behind or a split limit, and gives its price: with two copies, at most speed × gap over."
+            }
+          ],
+          "model_md": "If each copy counts alone, a partner can send the whole limit through each copy: with two copies, 200 calls on a limit of 100. That breaks the promise and the budget we worked out for 100. A shared count fixes it, but only if the store adds one and hands back the number, and the copy decides from that number. If the copy reads and then writes, two calls 1 ms apart both read the old count and both pass, and that is rare for any one call and close to certain over a day for a busy key. The price is small: about 2 ms on a 204 ms call, 1%, and one operation a call at the store, far under what it can handle. The real cost is that every call leans on the store, so before launch we decide what a copy does when it does not answer. For catalog calls I would count alone at half the limit for the minute, so nobody gets more than 100 and nobody is shut out.",
+          "pushback": {
+            "md": "Next quarter Bookbay opens a second region an ocean away. Do you still want the shared count?",
+            "model_md": "Not across the ocean. A trip of 150 ms on a call that must cross would turn 204 ms into 354. Inside each region, yes, the shared count is cheap. Across regions I would count a little behind: each region keeps its own count and they compare every second or two, or I would split the limit between regions. The price is that a key can be over its limit, by at most its speed times the gap with two copies, however the calls are shared, so a partner sending 5 a second with a 2-second gap could get at most 10 over. For a fairness limit like the partners' 100 a minute I would take that, and say so in the partner terms. For a limit where each extra call costs us something real, I would split it between the regions and accept some early refusals, because that never goes over."
+          }
+        }
+      }
+    },
+    {
+      "id": "s-what-you-hold",
+      "title": "What you hold",
+      "md": "You can now say what two gateway copies do to a limit, and what it takes to repair it. Counting alone lets a key through up to n × the limit. One shared count in a store repairs that, but only if the check and the change are one step in the store: read-then-write lets two calls close together both pass, and so does a read followed by an atomic add. So the copy asks the store to add one, and decides from the number that comes back. A bucket needs the same, with a whole script as the step.\n\nThat step costs about 2 ms on every call and far less than the store's capacity, and it makes the store part of every call. So a team decides beforehand what a copy does when the store does not answer, kind of call by kind of call: refuse, let through, or count alone at a share of the limit. And where the limit is large next to what a key sends between syncs, or the store is an ocean away, a count that is a little behind is the better design: with two copies it can go over by at most the key's speed × the gap.\n\n*Assembling the request path for millions of users* shows where the limit sits in Bookbay's whole path and sizes what is behind it. If an interviewer asks you to design a rate limiter, you now have its hard middle: one number, many boxes, and what each choice costs."
+    }
+  ],
+  "recap": {
+    "ask": "Two gateway copies must enforce one limit. What do you build, what does it cost, and what happens when the store goes quiet?",
+    "points": [
+      "Share one count, but change it and decide from the answer in one step in the store.",
+      "It costs one trip on every call. A count that is a little behind costs less and can go over.",
+      "Decide beforehand, for each kind of call, what a copy does when the store does not answer."
+    ],
+    "pitfall": "Believing a shared store makes the count right, or that a single add makes a design safe."
+  },
+  "deeper": [
+    {
+      "title": "What a store promises, and counters that expire",
+      "md": "Some services keep this count in a store made for the job, and the words \"atomic\" and \"one step\" are promises that the store's own documentation makes, which differ between stores. Redis, a store commonly used for this, calls its INCR command an atomic increment and shows a rate-limiter pattern on the INCR page; it also documents that a script it runs executes without other commands running in between. The same page warns about a gap that is easy to leave: setting a counter's expiry as a second command after INCR means a client that stops between the two can leave a counter without an expiry, one the page says is leaked until the same address returns. Read your own store's page for what it says and what it leaves out. A count that starts again every minute needs the store to forget it. Setting the expiry with the first add, in the same step, avoids the gap above. What \"the minute\" means (a clock minute, or a sliding one) is what *Fixed window, sliding window and leaky bucket* takes up."
+    },
+    {
+      "title": "Asking in batches",
+      "md": "A copy can take a few tokens from the store at a time and spend them without asking again. That cuts the trips by the size of the batch and never goes over the limit. Its price is the opposite of a sync: tokens one copy holds are tokens the other cannot use, so a key can be refused a little too soon."
+    },
+    {
+      "title": "Beyond a limit: shedding load",
+      "md": "Stripe's engineers have written that they keep a rate limiter in a shared store and, beside it, separate load shedders that drop low-priority traffic when the service is under strain. A per-key limit and a global shed answer different questions: one protects a key's share, the other protects the service as a whole when it slows."
+    },
+    {
+      "title": "The same race in one copy",
+      "md": "A single gateway copy with several threads that each read a number, check it and write it back has the same hole, in memory, with a gap of nanoseconds. A shared store only makes the gap long enough to see. The fixes have the same shape: one atomic step, or a lock around the whole decision."
+    },
+    {
+      "title": "When does a sync save trips?",
+      "md": "Count the store's trips for one key. A sync costs one trip for each copy, so two copies make 2 trips every gap: 2 ÷ gap trips a second. The exact shared count costs one trip for every call, which is the key's speed. If the team accepts at most b calls over, the longest gap that keeps speed × gap at or under b is b ÷ speed. At that gap the sync makes 2 ÷ (b ÷ speed) = 2 × speed ÷ b trips a second, against speed for the exact count: a fraction **2 ÷ b** of its trips, with two copies. Bookbay accepting 10 over pays a fifth of the trips. A limit that can be over by 100 pays a fiftieth. But a limit that can be over by only 1 pays twice the exact count's trips, which also never goes over. That is the arithmetic for two copies; with more copies the ceiling is larger and the comparison changes. Distance and what the limit protects can still decide against a sync even when the trips are fewer."
+    }
+  ],
+  "exit_ticket": [
+    "sd-distributed-rate-limiting/exit-1",
+    "sd-distributed-rate-limiting/exit-2",
+    "sd-distributed-rate-limiting/exit-3",
+    "sd-distributed-rate-limiting/exit-4",
+    "sd-distributed-rate-limiting/exit-5"
+  ],
+  "depth_threads": [],
+  "anticipated_doubts": [
+    {
+      "id": "d-faster-store",
+      "beat": "b-lesson",
+      "question": "Why not make the store faster, so the gap is shorter?",
+      "match": [
+        "faster store",
+        "make the store faster",
+        "shorter gap",
+        "faster store gap",
+        "speed up the store"
+      ],
+      "answer_md": "A faster store shortens the gap, and fewer calls fall inside it, but it never closes the gap. A call that lands inside someone else's gap is still deciding from a number that is about to be old. The fix is to remove the gap, not to narrow it.",
+      "deeper_md": "Halve the round trip and two calls must arrive closer together to collide; a burst puts many calls inside any gap, however short.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Shorter is not closed",
+        "md": "A faster store shortens the gap between reading and changing the number, but a gap of any length can hold two calls. One step removes the gap.",
+        "verify": {
+          "id": "q-br-faster-store",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-atomic-counter-update"
+          ],
+          "prompt_md": "A store's round trip drops from 2 ms to 0.2 ms. A design still reads the count, checks it and writes the new count back. What changed?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Calls must arrive closer together, but two still can",
+              "correct": true,
+              "why_md": "Right: a smaller gap is still a gap."
+            },
+            {
+              "id": "b",
+              "md": "Nothing about the design: the same spacing collides as before",
+              "correct": false,
+              "why_md": "The spacing narrows with the round trip: 0.2 ms apart is now close enough."
+            },
+            {
+              "id": "c",
+              "md": "Nothing can go wrong, because no two calls arrive inside 0.2 ms",
+              "correct": false,
+              "why_md": "Calls can arrive closer together than 0.2 ms, and a burst puts many inside."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-one-copy",
+      "beat": "b-lesson",
+      "question": "Is this only a problem with several copies?",
+      "match": [
+        "only several copies",
+        "one copy",
+        "one gateway copy",
+        "single copy",
+        "threads"
+      ],
+      "answer_md": "No. One gateway copy with several threads that each read a number, check it and write it back has the same hole, in memory, with a gap of nanoseconds. Several copies and a store only make the gap long enough to meet often.",
+      "deeper_md": "In one process the gap is a handful of instructions; with a store on another machine it is a 2 ms round trip.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "One copy, many threads",
+        "md": "A single copy can have the same hole: threads sharing one number in memory read, check and write with only nanoseconds between.",
+        "verify": {
+          "id": "q-br-one-copy",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-atomic-counter-update"
+          ],
+          "prompt_md": "One gateway copy has several threads that each read a count, check it and write it back. Two threads run at once. Is the design safe?",
+          "options": [
+            {
+              "id": "a",
+              "md": "No: both threads can read the same number before either writes",
+              "correct": true,
+              "why_md": "Right: shared memory has the same gap, only shorter."
+            },
+            {
+              "id": "b",
+              "md": "Yes: with one copy and no store, nothing can run between two steps",
+              "correct": false,
+              "why_md": "Threads on one copy run at the same time and share memory."
+            },
+            {
+              "id": "c",
+              "md": "Yes: a computer handles one instruction at a time",
+              "correct": false,
+              "why_md": "Threads take turns in slices, and a slice can end between the read and the write."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-count-past-limit",
+      "beat": "b-lesson",
+      "question": "Why does the store's count go past the limit?",
+      "match": [
+        "count go past the limit",
+        "store count past",
+        "count past the limit",
+        "101 in the store",
+        "stored count past"
+      ],
+      "answer_md": "With \"add one, then check\", the number counts every ask, not every call let through, so a call the copy refuses adds to it as well. It starts again from 0 each minute, so a few past 100 does no harm.",
+      "deeper_md": "The store hands out 100 to the one that takes the last slot and 101, 102 and on to calls that are then refused.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Every ask adds one",
+        "md": "With \"add one and tell me\", the store adds one for every call that asks, including a call the copy then refuses. The minute's reset clears it.",
+        "verify": {
+          "id": "q-br-count-past",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-atomic-counter-update"
+          ],
+          "prompt_md": "A key sends 12 calls in a burst from a count of 55, and each sends “add one” before the copy checks the number. The limit is 60. What does the store hold after the 12th add?",
+          "options": [
+            {
+              "id": "a",
+              "md": "67: every ask added one, even the refused ones",
+              "correct": true,
+              "why_md": "Right: the store adds for every ask, and the copy refuses over 60."
+            },
+            {
+              "id": "b",
+              "md": "60: the store stops adding once the limit is reached",
+              "correct": false,
+              "why_md": "The store keeps no limit; the copy is what refuses."
+            },
+            {
+              "id": "c",
+              "md": "55: refused calls are never added to the count",
+              "correct": false,
+              "why_md": "In this design every call sends its add before the copy checks."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-all-limits",
+      "beat": "b-lesson",
+      "question": "Do all limits need the shared count?",
+      "match": [
+        "all limits need",
+        "every limit need",
+        "always need a shared count",
+        "when not shared count",
+        "approximate limit ok"
+      ],
+      "answer_md": "No. The overshoot a team accepts, the distance to the store and what the limit protects decide. Where the limit is large next to what a key sends between syncs, or the store is an ocean away, a count that is a little behind is the better design. With two copies, accepting b over, such a sync makes 2 ÷ b of the exact count's trips.",
+      "deeper_md": "A quota added up at the end of the day can live with a few calls over; a limit guarding a paid service may not.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Not every limit",
+        "md": "A fairness limit or a monthly quota can take a few calls over, and a sync makes fewer trips. A limit guarding a paid service may need the exact count.",
+        "verify": {
+          "id": "q-br-all-limits",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-shared-counter"
+          ],
+          "prompt_md": "Which limit can most easily live with a count that is a little behind?",
+          "options": [
+            {
+              "id": "a",
+              "md": "A monthly quota added up at the end of the month",
+              "correct": true,
+              "why_md": "Right: a few calls over at a month's end barely matters."
+            },
+            {
+              "id": "b",
+              "md": "A limit that guards a service paid for on every single call",
+              "correct": false,
+              "why_md": "Every extra call costs real money, so a few over may not be acceptable."
+            },
+            {
+              "id": "c",
+              "md": "A limit of five password tries a minute for each account",
+              "correct": false,
+              "why_md": "Refusing late or early matters here; password guessing needs an exact count."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-store-two-copies",
+      "beat": "b-lesson",
+      "question": "What if the store is two copies?",
+      "match": [
+        "store is two copies",
+        "two copies of the store",
+        "store two copies",
+        "store copy fails",
+        "store replica"
+      ],
+      "answer_md": "Then the store can lose one copy and carry on, which is how *Rate limiting: why and where* got here. How its copies agree on each add is *Consensus in one idea: Raft and coordination services*. This lesson is about the call that cannot get an answer from either copy.",
+      "deeper_md": "Two copies of the store must agree on the order of the adds they keep; consensus is that topic.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Two copies of the store",
+        "md": "With two copies of the store, losing one no longer loses the counts. How those copies agree on each add is a separate question.",
+        "verify": {
+          "id": "q-br-store-copies",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-store-unreachable"
+          ],
+          "prompt_md": "Bookbay runs the count store as two copies so that one can fail. Which question does that raise, separate from the gateway's count?",
+          "options": [
+            {
+              "id": "a",
+              "md": "How the two store copies agree on the order of adds",
+              "correct": true,
+              "why_md": "Right: that is consensus, a topic of its own."
+            },
+            {
+              "id": "b",
+              "md": "Whether the gateway should also run as two copies, as well as the store",
+              "correct": false,
+              "why_md": "The gateway already runs as two; the store is the new pair."
+            },
+            {
+              "id": "c",
+              "md": "How a key should be chosen for a call",
+              "correct": false,
+              "why_md": "Keys were settled earlier: a partner's API key, costly to multiply."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-no-retry",
+      "beat": "b-lesson",
+      "question": "Why does the copy not retry the store?",
+      "match": [
+        "why not retry",
+        "retry the store",
+        "retry store",
+        "keep retrying",
+        "retry inside timeout"
+      ],
+      "answer_md": "It can retry a little, inside the timeout. What it must not do is wait without end: calls keep arriving while each one waits, and the gateway fills up with them. After the timeout the copy follows the policy the team chose for that kind of call.",
+      "deeper_md": "At 3,700 calls a second, a 10 ms wait holds 37 calls standing; a 5 second wait holds 18,500.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Wait briefly, then decide",
+        "md": "A copy may retry inside its timeout. Waiting without end is what fills the gateway with standing calls.",
+        "verify": {
+          "id": "q-br-no-retry",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-store-unreachable"
+          ],
+          "prompt_md": "A gateway takes 3,700 calls a second and each call waits for the store until it is answered or 5 seconds pass. About how many calls stand waiting at once?",
+          "options": [
+            {
+              "id": "a",
+              "md": "About 18,500 calls stand waiting",
+              "correct": true,
+              "why_md": "Right: 3,700 calls arrive each second of the 5 second wait."
+            },
+            {
+              "id": "b",
+              "md": "About 3,700 calls, one second's worth of calls",
+              "correct": false,
+              "why_md": "That is one second's calls; each call waits for five."
+            },
+            {
+              "id": "c",
+              "md": "About 37 calls, the amount for a 10 ms wait",
+              "correct": false,
+              "why_md": "That is a 10 ms wait, not 5 seconds."
+            }
+          ]
+        }
+      }
+    }
   ],
   "problem_ideas": [
     "10 gateway nodes each allow 100/min locally: what is the worst-case global rate for one user?",
@@ -57,5 +1424,1105 @@
       "entry": "rate-limiting-in-distributed-systems/race-conditions"
     }
   ],
-  "status": "stub"
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "sd-u7-build-sd-distributed-rate-limiting",
+    "note": "Rebuilt as a screen lesson from design.md with lead-notes-design.md (2026-12-17), the lead's decisions on the three MUSTs (the two-copy ceiling speed x gap, however the calls are shared; the typed count; screen 11's two plots), and the sd-u7 build rulings, 2026-12-17. The old topic was a v1 stub with two KCs, no screens and no items."
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Rate limiting across many servers",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Rate limiting across many servers",
+          "kcs": [
+            "kc-shared-counter",
+            "kc-atomic-counter-update",
+            "kc-store-unreachable"
+          ],
+          "est_minutes": 39,
+          "blocks": [
+            {
+              "id": "blk-sd-distributed-rate-limiting-recall-01",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-copies",
+                "form": "pick",
+                "prompt_md": "A gateway runs as four copies, and each copy counts a key's calls on its own. The limit is 60 a minute. At most how many calls a minute can one key get through in all?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "240, because each copy keeps its own count and allows 60",
+                      "why_md": "Each copy sees only its own calls, so each lets 60 through: 4 × 60 = 240.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "60, because the limit is 60 whichever copy a call lands on",
+                      "why_md": "That would need the copies to share a count. Here each one keeps its own."
+                    },
+                    {
+                      "id": "c",
+                      "md": "15, because the four copies split the limit between them",
+                      "why_md": "Nothing divides the limit. Each copy applies the whole 60."
+                    }
+                  ]
+                },
+                "explain_md": "Each copy keeps its own count, so a key gets the whole limit from each of them."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-store-share",
+                "form": "pick",
+                "prompt_md": "A service makes one lookup in a shared store for each request. It gets 2,000 requests a second, and the store can handle 8,000 lookups a second. What share of the store's capacity do the lookups use?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Three quarters of the store's capacity",
+                      "why_md": "That is what is left over. The lookups use 2,000 of 8,000."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Four times the store's capacity",
+                      "why_md": "That turns the ratio upside down: 8,000 ÷ 2,000 is 4, but the question is 2,000 ÷ 8,000."
+                    },
+                    {
+                      "id": "c",
+                      "md": "A quarter of the store's capacity",
+                      "why_md": "2,000 ÷ 8,000 = 0.25, a quarter.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "A share of the capacity is the use divided by what the store can handle."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-one-number-for-both-copies-01",
+              "block": {
+                "type": "prose",
+                "title": "One number for both copies",
+                "md": "*Rate limiting: why and where* ended with Bookbay's two gateway copies. If each copy counts alone, a partner can send 60 calls through each of them in a minute, and 120 get through, though neither copy saw more than 60. So the copies stop keeping their own counts and share one. Enforcing one limit across copies this way is called **distributed rate limiting**.\n\nThe shared count lives in a store: a program on its own machine that keeps numbers and hands them back when asked. For each partner key it holds one number, the calls that key has made this minute, and the number starts again from 0 every minute. The store does not decide anything. It keeps the number and answers messages one at a time, in the order they reach it. The deciding is done by whichever gateway copy has the call in its hands.\n\nEvery message takes time. Suppose it takes 1 ms to reach the store and 1 ms to come back, 2 ms in all, the supposed figure for a trip inside a region that earlier lessons used. A call at a gateway copy goes in three steps. The copy **reads**: it asks the store for the key's count. It **checks**: it compares that number with the limit, 100. And if the number is under 100, it lets the call through and **writes**: it tells the store the new count, one more than it read. Follow one call, for a key that has made 90 calls so far this minute."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-one-number-for-both-copies-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-one-call",
+                "kind": "sequence",
+                "title": "One call, a count of 90",
+                "start": 1,
+                "caption_md": "One call: read the count, check it against the limit, write the new count. The copy decides; the store keeps the number.",
+                "alt": "A gateway copy asks the store for a key's count and hears 90. It sees that 90 is under the limit of 100 and lets the call through. Then it tells the store that the count is now 91, and the store confirms.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "gw",
+                      "label": "Gateway copy",
+                      "sub": "decides"
+                    },
+                    {
+                      "id": "st",
+                      "label": "Store",
+                      "sub": "keeps the number"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "kind": "note",
+                      "from": "gw",
+                      "label": "A call arrives with a partner's key"
+                    },
+                    {
+                      "from": "gw",
+                      "to": "st",
+                      "label": "what is the count?"
+                    },
+                    {
+                      "from": "st",
+                      "to": "gw",
+                      "kind": "reply",
+                      "label": "90"
+                    },
+                    {
+                      "kind": "note",
+                      "from": "gw",
+                      "label": "90 is under 100: let the call through"
+                    },
+                    {
+                      "from": "gw",
+                      "to": "st",
+                      "label": "count is now 91"
+                    },
+                    {
+                      "from": "st",
+                      "to": "gw",
+                      "kind": "reply",
+                      "label": "stored"
+                    }
+                  ],
+                  "frames": [
+                    {
+                      "kind": "group",
+                      "label": "read",
+                      "from": 2,
+                      "to": 3
+                    },
+                    {
+                      "kind": "group",
+                      "label": "check",
+                      "from": 4,
+                      "to": 4
+                    },
+                    {
+                      "kind": "group",
+                      "label": "write",
+                      "from": 5,
+                      "to": 6
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-two-calls-one-slot-left-01",
+              "block": {
+                "type": "prose",
+                "title": "Two calls, one slot left",
+                "md": "Now the partner's key has made 99 calls this minute, so the count in the store reads 99 and exactly one slot is left. Two calls from that key arrive. Call A reaches gateway copy 1. Call B reaches gateway copy 2, 1 ms later. Each copy runs the three steps exactly as in the picture: read, check, write. The store handles messages one at a time in the order they reach it, and each trip takes 1 ms in each direction."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-two-calls-one-slot-left-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-two-calls",
+                "form": "pick",
+                "prompt_md": "Guess first: there are no marks. How many of the two calls does Bookbay's gateway let through?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "One: call A takes the last slot and call B finds 100",
+                      "why_md": "That would be right if B's read reached the store after A's write. Work out when each of them gets there."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Neither: the two copies notice they are competing for one slot",
+                      "why_md": "The copies never speak to each other. All a copy hears is the number in the store's reply."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Both of them, and the store ends holding a count of 100",
+                      "why_md": "B's read reaches the store at 2 ms. A's write reaches it only at 3 ms.",
+                      "correct": true
+                    },
+                    {
+                      "id": "d",
+                      "md": "One or both: it depends which message the store handles first",
+                      "why_md": "Here nothing is left to chance: the store gets A's read at 1 ms, B's at 2 ms and A's write at 3 ms."
+                    }
+                  ]
+                },
+                "explain_md": "Nothing decides it here but the times: work out when each read and each write reaches the store."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-two-calls-one-slot-left-04",
+              "block": {
+                "type": "prose",
+                "md": "**Both of them, and the store is left holding 100.** The natural guess is one, because one slot is left, and that is also what you would see if you tested the design by sending one call at a time. But look at the times. Call A arrives at 0 ms. Its read reaches the store at 1 ms and the answer, 99, is back at copy 1 at 2 ms. Only then does copy 1 send its write, and that lands at 3 ms. Call B arrives at 1 ms, so its read reaches the store at 2 ms, a whole millisecond before A's write, and it is answered 99 too. Both copies have been told 99, both see a number under 100, and both let their call through.\n\nSo 101 calls have passed in a minute with a limit of 100, and the store says 100. Nobody looking at the number would find the extra one."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-the-same-two-calls-step-by-step-01",
+              "block": {
+                "type": "prose",
+                "title": "The same two calls, one message at a time",
+                "md": "Here are the same two calls, one message at a time. Play them, and look for the step where something is done wrongly, and stop where the picture stops: both reads have been answered, and neither write has been sent.\n\nThere is no wrong step. Each copy does what the design says, in order, and the store answers every message correctly. What goes wrong is the order the messages fell in: both reads got to the store before either write.\n\nThis kind of fault has a name: a **race condition**, or **race**: two things happen close together, and the result depends on which one gets there first. A faster copy or a faster store would meet it less often; the gap is what needs to go."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-the-same-two-calls-step-by-step-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-two-calls",
+                "kind": "sequence",
+                "title": "Two calls, one slot left",
+                "start": 1,
+                "caption_md": "Each copy asks, is told 99, and writes 100. Nothing is broken; the order of the messages is the fault. The store ends at 100 after 101 calls.",
+                "alt": "Copy 1 and copy 2 each ask the store for the count and are both told 99. Each then decides to let its call through and tells the store the count is now 100. The store ends at 100 although 101 calls have passed.",
+                "pauses": [
+                  {
+                    "before": 7,
+                    "note_md": "Stop here. The store has answered both reads with 99, and neither write has been sent."
+                  }
+                ],
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "c1",
+                      "label": "Gateway copy 1"
+                    },
+                    {
+                      "id": "st",
+                      "label": "Store",
+                      "sub": "keeps the number"
+                    },
+                    {
+                      "id": "c2",
+                      "label": "Gateway copy 2"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "kind": "note",
+                      "from": "c1",
+                      "label": "Call A arrives (0 ms)"
+                    },
+                    {
+                      "from": "c1",
+                      "to": "st",
+                      "label": "what is the count?"
+                    },
+                    {
+                      "kind": "note",
+                      "from": "c2",
+                      "label": "Call B arrives (1 ms)"
+                    },
+                    {
+                      "from": "c2",
+                      "to": "st",
+                      "label": "what is the count?"
+                    },
+                    {
+                      "from": "st",
+                      "to": "c1",
+                      "kind": "reply",
+                      "label": "99"
+                    },
+                    {
+                      "from": "st",
+                      "to": "c2",
+                      "kind": "reply",
+                      "label": "99"
+                    },
+                    {
+                      "kind": "note",
+                      "from": "c1",
+                      "label": "99 is under 100: let A through"
+                    },
+                    {
+                      "from": "c1",
+                      "to": "st",
+                      "label": "count is now 100"
+                    },
+                    {
+                      "kind": "note",
+                      "from": "c2",
+                      "label": "99 is under 100: let B through"
+                    },
+                    {
+                      "from": "c2",
+                      "to": "st",
+                      "label": "count is now 100"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-three-calls-far-from-the-limit-01",
+              "block": {
+                "type": "prose",
+                "title": "Three calls, far from the limit",
+                "md": "The race is not only about the last slot. Try it on a calm moment, with the same key at 90 calls, ten below its limit. Three calls arrive: A at 0 ms, B at 1 ms and C at 4 ms. The rest is as before. A message takes 1 ms to reach the store and 1 ms to come back, and a copy sends its write as soon as it has its answer. Nobody is near 100, so all three pass.\n\nTake a piece of paper and write the time at which each message reaches the store."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-three-calls-far-from-the-limit-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-three-calls",
+                "form": "number",
+                "prompt_md": "A arrives at 0 ms, B at 1 ms and C at 4 ms, and all three pass. What count does the store hold when the last write has landed?",
+                "spec": {
+                  "typed": true,
+                  "answer": 92,
+                  "unit": "calls",
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 93,
+                      "why_md": "That is what it should hold: 90 and three more. But B asked before A's new number had landed."
+                    },
+                    {
+                      "value": 91,
+                      "why_md": "That would be right if all three had been told 90. C's read reaches the store at 5 ms. What does the store hold by then?"
+                    }
+                  ]
+                },
+                "explain_md": "Write down when each read and each write reaches the store, and what the store holds at that moment."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-three-calls-far-from-the-limit-04",
+              "block": {
+                "type": "prose",
+                "md": "92, though three calls passed. A's read reaches the store at 1 ms and B's at 2 ms, and both are told 90. A writes 91 at 3 ms, and at 4 ms B writes 91 on top of it. C's read arrives at 5 ms, after both, is told 91, and C writes 92. One call has vanished from the count. So the race eats calls all minute long, and the key reaches its limit later than it should.\n\nHow close is too close? A call's read and its write are 2 ms apart, one round trip. Another call that reads inside that gap works from a number that is about to be old. C came later than that, so C was counted properly.\n\nYou can also count the orders. A reads and then writes, and so does B. Those four steps can fall in six different orders, and in four of them both calls are told the same number. Only the two orders where one call finishes before the other starts are safe, and those are the only two you meet when you test one call at a time."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-rare-per-call-certain-over-a-day-01",
+              "block": {
+                "type": "prose",
+                "title": "Rare for each call, certain over a day",
+                "md": "Two calls 1 ms apart are unusual. So how often does it happen, and how bad can it get? A program replayed this design with a stored count that starts from 0 each minute and a round trip of 2 ms.\n\nTake a key with calls arriving at random, about 150 in a minute on average, split at random over the two copies, with a limit of 100. For any one call the chance that another call from the same key lands inside its 2 ms gap is small: in the replay about one call in 202 wrote a number that was already old. But there were 20,000 minutes in the replay, and in 39.2% of them at least one call too many got through. A race that is rare for each call is close to certain over a day for a busy key.\n\nIt is far worse in a burst, because every call in the burst is inside everyone else's gap. Take the burst of 20 calls within 1 ms for a key at 90 calls. All 20 read 90 before the first write lands. All 20 pass, and the 20 writes all say 91, so the store now says 91. One at a time, 9 more calls can pass before it reads 100. In that minute 90 + 20 + 9 = 119 calls passed, against a limit of 100.\n\nAnd a test that sends one call at a time would never see it. Send 150 calls 10 ms apart and exactly 100 get through, every time."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-rare-per-call-certain-over-a-day-11",
+              "block": {
+                "type": "compare",
+                "title": "The same design, three kinds of traffic",
+                "columns": [
+                  "Calls in the minute",
+                  "What happened"
+                ],
+                "rows": [
+                  [
+                    "150 calls, 10 ms apart (a test)",
+                    "exactly 100 pass, every run"
+                  ],
+                  [
+                    "150 calls at random, 20,000 minutes",
+                    "too many in 39.2% of minutes"
+                  ],
+                  [
+                    "20 calls at once, count at 90",
+                    "119 pass: 19 too many"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-one-step-instead-of-two-01",
+              "block": {
+                "type": "prose",
+                "title": "One step instead of two",
+                "md": "The trouble is the gap between reading the number and changing it. So close the gap: let the store do the changing, in the same message that fetches the number. Instead of \"what is the count?\" and then \"the count is now 100\", each copy sends one message: \"add one to this key's count, and tell me what it is now\".\n\nThe store handles messages one at a time, so it does A's add first (99 becomes 100 and 100 is the answer) and B's add after it (100 becomes 101 and 101 is the answer). Each call is handed a different number, whatever the timing. The copy still does the checking, but now it checks the number that came back: 100 is not over the limit, so A passes; 101 is, so B is refused. A step like that, that nothing can come between, is called **atomic**.\n\nTwo things to notice. The store's number counts every ask, not every call let through, so it reads 101 here and a refused call still adds to it. That is harmless while the number starts again from 0 each minute. And the burst of 20 at a count of 90 now ends exactly at the limit: the store hands out 91, 92 and on up to 110, the first ten pass, ten are refused, and 90 + 10 = 100 calls have passed in the minute. It also takes one message a call where the first design took two."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-one-step-instead-of-two-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-two-calls-one-step",
+                "kind": "sequence",
+                "title": "The same two calls, one step each",
+                "start": 1,
+                "caption_md": "The store adds, and answers with the new number. The copy checks that number against the limit, so two calls can never get the same one.",
+                "alt": "Each copy sends the store one message asking it to add one and report the new count. The store answers 100 to copy 1 and 101 to copy 2. Copy 1 lets its call through and copy 2 refuses its call.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "c1",
+                      "label": "Gateway copy 1"
+                    },
+                    {
+                      "id": "st",
+                      "label": "Store",
+                      "sub": "adds and answers"
+                    },
+                    {
+                      "id": "c2",
+                      "label": "Gateway copy 2"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "kind": "note",
+                      "from": "c1",
+                      "label": "Call A arrives (0 ms)"
+                    },
+                    {
+                      "from": "c1",
+                      "to": "st",
+                      "label": "add one, tell me"
+                    },
+                    {
+                      "kind": "note",
+                      "from": "c2",
+                      "label": "Call B arrives (1 ms)"
+                    },
+                    {
+                      "from": "st",
+                      "to": "c1",
+                      "kind": "reply",
+                      "label": "100"
+                    },
+                    {
+                      "from": "c2",
+                      "to": "st",
+                      "label": "add one, tell me"
+                    },
+                    {
+                      "from": "st",
+                      "to": "c2",
+                      "kind": "reply",
+                      "label": "101"
+                    },
+                    {
+                      "kind": "note",
+                      "from": "c1",
+                      "label": "100 is not over 100: A passes"
+                    },
+                    {
+                      "kind": "note",
+                      "from": "c2",
+                      "label": "101 is over 100: B is refused"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-a-colleagues-repair-01",
+              "block": {
+                "type": "prose",
+                "title": "A colleague's repair",
+                "md": "A colleague has a smaller change in mind, one that keeps the steps the gateway already has. The copy still asks the store for the count first. The only difference is the write: instead of sending a new number, it sends \"add one\", the same single step as before.\n\n1. The copy asks the store for the key's count.\n2. If that number is under 100, the copy lets the call through.\n3. The copy then sends the store \"add one\".\n\n\"The adding is atomic now,\" your colleague says, \"so the race is gone.\" Try the same two calls again: the key at 99, call A at copy 1, call B at copy 2 1 ms later, 1 ms each way."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-a-colleagues-repair-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-colleague",
+                "form": "pick",
+                "prompt_md": "Guess first: there are no marks. How many of the two calls does the gateway let through, and what does the store hold at the end?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "One: the add cannot be split, so only one call can take the last slot, and the store holds 100",
+                      "why_md": "The adding cannot be split. But look at which number each copy used when it decided to let its call through."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Both, and the store holds 101 at the end",
+                      "why_md": "Each copy decided from its own read of 99. The store then added twice: 99, 100, 101.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Both, and the store holds 100",
+                      "why_md": "Two adds to 99 make 101. The store counts every add it is sent."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Neither: the store sees two adds for one slot and answers both with an error, and it still holds 99",
+                      "why_md": "The store only adds. It does not know the limit: the copies keep that."
+                    }
+                  ]
+                },
+                "explain_md": "The add is one step, but ask which number each copy used when it decided."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-a-colleagues-repair-04",
+              "block": {
+                "type": "prose",
+                "md": "**Both, and the store holds 101.** The natural answer is one, because the adding really is a single step, and a single step cannot be split. That much is true. But the call was already let through before the adding. Copy 1 read 99 and decided, and copy 2 read 99 and decided, both before either \"add one\" reached the store. The store then did what it was told, twice: 99, 100, 101.\n\nThis time the number does show it: 101 is past the limit, and every call after these two will be refused for the rest of the minute. The atomic step protected the number from being spoiled, and that is all it protected. The decision still came from an earlier look at the number. So the rule is not \"use an atomic step\". It is: **decide from the number the store hands back in the same step that changes it.** The first repair did that, and this one does not."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-a-bucket-in-the-store-01",
+              "block": {
+                "type": "prose",
+                "title": "A bucket in the store",
+                "md": "Many limits are not a plain count. A **token bucket** (the subject of *The token bucket algorithm*) is a stock of tokens that a tap refills at a steady rate, and each call takes one whole token if there is one. In the store that is two numbers for each key: the tokens, and when they were last topped up. A call works out the tokens added since then, adds them, checks for a whole one, and takes it. Three jobs, each depending on the last.\n\nDone the first way, read, work out, write back, it has the same hole. With one token left, two calls both read “1”, both see enough, and both write “0”: two calls paid for with one token. Keeping the tokens and the time as two records, written one after the other, is worse: a program that tried every order of the steps (four steps a call, 70 orders in all) found two calls passing in 60 of them, when the time that had passed had earned only one token.\n\n“Add one” cannot repair this, because the new number depends on the clock and the check depends on the result. So the store is handed the whole recipe, refill, check, take, as a small script that it runs from its first line to its last before it looks at the next message. It is the same idea, an atomic step, made big enough to hold the whole decision. Stores of this kind commonly offer such scripts, and your own store's documentation says what it promises.\n\nSo there is one question to ask of any design for a shared count: **between the moment a call looks at a number and the moment the number is changed, can another call get in?**"
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-a-bucket-in-the-store-11",
+              "block": {
+                "type": "compare",
+                "title": "Four ways to keep a shared count",
+                "columns": [
+                  "",
+                  "Can another call get in between looking and changing?",
+                  "Two calls, one slot left"
+                ],
+                "rows": [
+                  [
+                    "Read, then write a new number",
+                    "yes: the whole round trip",
+                    "both can pass"
+                  ],
+                  [
+                    "Read, check, then send “add one”",
+                    "yes: the check used the read",
+                    "both can pass"
+                  ],
+                  [
+                    "Send “add one”, check the number that comes back",
+                    "no",
+                    "one passes"
+                  ],
+                  [
+                    "One script in the store: refill, check, take",
+                    "no",
+                    "one passes"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-what-every-call-pays-01",
+              "block": {
+                "type": "prose",
+                "title": "What every call pays",
+                "md": "A shared count that is correct is still not free. It charges in three ways, and each is worth a number before you pay it.\n\n**Time.** Every call now waits for one more trip, 2 ms inside the region. The home screen in *API gateways* took 204 ms through a gateway, and takes 206 ms with the shared count, which is 2 ms on 204: 1.0%.\n\n**Work for the store.** Suppose the gateway counts every call it passes on, readers' as well as partners', and that this is about 3,700 calls a second at the evening peak (supposed; *Assembling the request path for millions of users* works the real count out). Suppose also that the store can handle 50,000 operations a second. The table sets the first design, two messages a call, beside the single step, one. The single step is not only right, it is half the work. At its 70% line the store would reach 35,000 a second, which is about 9.5 times the peak, so the store's capacity is not the worry.\n\n**One thing every call leans on.** Until now each copy could carry on alone. Now no call can be counted unless the store answers, so the store is part of every call's path. The end of this lesson is about that.\n\nThe first price also grows with distance. If the store sits an ocean away, a call that must cross to reach it pays 150 ms on top: 204 ms becomes 354 ms, 74% more. A shared count is a good deal for copies that sit close to their store, and a poor one for calls that must cross an ocean."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-what-every-call-pays-11",
+              "block": {
+                "type": "compare",
+                "title": "One message or two",
+                "columns": [
+                  "",
+                  "Read, then write",
+                  "Add one, then check"
+                ],
+                "rows": [
+                  [
+                    "Messages for each call",
+                    "2",
+                    "1"
+                  ],
+                  [
+                    "Store operations a second at the peak",
+                    "7,400",
+                    "3,700"
+                  ],
+                  [
+                    "Share of the store's 50,000",
+                    "0.148",
+                    "0.074"
+                  ],
+                  [
+                    "Right when two calls collide",
+                    "no",
+                    "yes"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-a-count-that-is-a-little-behind-01",
+              "block": {
+                "type": "prose",
+                "title": "A count that is a little behind",
+                "md": "What if the copies did not ask the store on every call? Each copy keeps its own count and checks against a number it believes is the total. Every few seconds the copies compare: each tells the store what it has let through since the last time, and the store adds it and tells both the total. Call that a **sync**, and the time between two syncs the gap. Between syncs a copy works from the last total plus its own calls since. No call waits for the store.\n\nIt is not exact. Between syncs neither copy sees the other's calls. Suppose the limit is 100 and a sync tells both copies 95. Each copy thinks 5 slots are left for its own calls. A key sending 5 calls a second, shared evenly, sends 10 calls in the next 2 seconds: 5 to each copy, and all 10 pass. The true total reaches 100 halfway through and ends at 105, 5 over, while neither copy thought it was over.\n\nHow far over can a key get? With two copies, at most the key's speed × the gap, however the calls are shared between them. Between two reports, a copy can be missing every call that the other one let through in a gap. Shared evenly, as in the picture, the true total ends about half that far over: 5 here, where the ceiling is 10. With more than two copies the ceiling grows.\n\nTwo good things come with it: nobody waits for the store, and if the store goes quiet the copies carry on counting alone. And it is never more over than counting alone: each copy stops at the limit by itself, so a loop sending 2,000 calls a second gets at most 200 through with two copies."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-a-count-that-is-a-little-behind-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-drift-counts",
+                "kind": "chart",
+                "title": "Two copies' counts, and the true total",
+                "caption_md": "Each copy checks its own count and stops at 100. The true total is the sum of both copies' calls, so it passes 100 while neither copy thinks it has.",
+                "alt": "A line chart over two seconds with three lines. Copy 1's count and copy 2's count climb in steps from 95 to 100, and the true total climbs from 95 to 105, reaching 100 at 0.9 seconds and ending 5 over the limit. At 2 seconds the sync tells both copies 105.",
+                "spec": {
+                  "type": "line",
+                  "x": {
+                    "label": "Seconds after the sync",
+                    "unit": "s",
+                    "min": 0,
+                    "max": 2
+                  },
+                  "y": {
+                    "label": "Calls this minute",
+                    "unit": "calls",
+                    "min": 90,
+                    "max": 108
+                  },
+                  "series": [
+                    {
+                      "label": "Copy 1's count",
+                      "points": [
+                        [
+                          0,
+                          95
+                        ],
+                        [
+                          0.1,
+                          96
+                        ],
+                        [
+                          0.5,
+                          97
+                        ],
+                        [
+                          0.9,
+                          98
+                        ],
+                        [
+                          1.3,
+                          99
+                        ],
+                        [
+                          1.7,
+                          100
+                        ],
+                        [
+                          2,
+                          105
+                        ]
+                      ]
+                    },
+                    {
+                      "label": "Copy 2's count",
+                      "points": [
+                        [
+                          0,
+                          95
+                        ],
+                        [
+                          0.3,
+                          96
+                        ],
+                        [
+                          0.7,
+                          97
+                        ],
+                        [
+                          1.1,
+                          98
+                        ],
+                        [
+                          1.5,
+                          99
+                        ],
+                        [
+                          1.9,
+                          100
+                        ],
+                        [
+                          2,
+                          105
+                        ]
+                      ]
+                    },
+                    {
+                      "label": "True total",
+                      "points": [
+                        [
+                          0,
+                          95
+                        ],
+                        [
+                          0.1,
+                          96
+                        ],
+                        [
+                          0.3,
+                          97
+                        ],
+                        [
+                          0.5,
+                          98
+                        ],
+                        [
+                          0.7,
+                          99
+                        ],
+                        [
+                          0.9,
+                          100
+                        ],
+                        [
+                          1.1,
+                          101
+                        ],
+                        [
+                          1.3,
+                          102
+                        ],
+                        [
+                          1.5,
+                          103
+                        ],
+                        [
+                          1.7,
+                          104
+                        ],
+                        [
+                          1.9,
+                          105
+                        ],
+                        [
+                          2,
+                          105
+                        ]
+                      ]
+                    }
+                  ],
+                  "annotations": [
+                    {
+                      "x": 0.9,
+                      "y": 100,
+                      "label": "limit 100"
+                    },
+                    {
+                      "x": 1.9,
+                      "y": 105,
+                      "label": "105: 5 over"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-choose-how-often-to-compare-01",
+              "block": {
+                "type": "prose",
+                "title": "Choose how often to compare",
+                "md": "Bookbay would accept going over by at most 10 calls on a limit of 100 a minute. How often must its two copies compare?\n\nThe first picture follows one key from the moment it reaches the limit. Its line shows the most calls the key can be over. It rises as fast as the key sends, and it goes flat at the next sync, because then both copies know. Move the gap and watch the height where the line goes flat: it is the key's speed × the gap.\n\nThe second picture collects all those heights. Now the gap runs along the bottom, so every gap the team could choose is on one line, and you change the key instead."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-choose-how-often-to-compare-11",
+              "block": {
+                "type": "visual",
+                "id": "v-gap-speed-4",
+                "widget": "plot",
+                "title": "A key sending 4 calls a second",
+                "goal_md": "Move the gap and watch where the line goes flat.",
+                "alt": "One line over 10 seconds. It rises with the key's speed until the gap and then stays flat. A dashed line marks 10 calls over the limit.",
+                "caption_md": "The line rises as fast as the key sends and goes flat at the next sync. Where it goes flat is the most the key can be over.",
+                "params": {
+                  "x": {
+                    "label": "Seconds after the key reaches the limit",
+                    "min": 0,
+                    "max": 10
+                  },
+                  "y": {
+                    "label": "Calls over the limit, at most",
+                    "min": 0,
+                    "max": 50
+                  },
+                  "sliders": [
+                    {
+                      "name": "gap",
+                      "label": "Seconds between syncs",
+                      "min": 0.5,
+                      "max": 10,
+                      "step": 0.5,
+                      "value": 8
+                    }
+                  ],
+                  "curves": [
+                    {
+                      "label": "Over the limit, at most",
+                      "expr": "4 * min(x, gap)"
+                    }
+                  ],
+                  "markers": [
+                    {
+                      "y": 10,
+                      "label": "10 over: all Bookbay accepts"
+                    }
+                  ],
+                  "points": [
+                    {
+                      "curve": "Over the limit, at most",
+                      "x": "end",
+                      "label": "at 10 s"
+                    }
+                  ]
+                },
+                "tasks": [
+                  {
+                    "id": "t1",
+                    "prompt": "Move the gap until the line stays at or under the dashed 10. How long may it be for this key?",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "gap",
+                          "op": "<=",
+                          "value": 2.5
+                        }
+                      ]
+                    },
+                    "aha_md": "At 2.5 seconds the line goes flat at 4 × 2.5 = 10. A longer gap lets a key that sends 4 a second get further over before the copies find out."
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-choose-how-often-to-compare-12",
+              "block": {
+                "type": "visual",
+                "id": "v-gap-for-any-speed",
+                "widget": "plot",
+                "title": "The gap along the bottom, for any key",
+                "goal_md": "Change how fast the key sends, and watch where its line crosses the dashed 10.",
+                "alt": "A straight line from 0. Along the bottom are the seconds between syncs, 0 to 5; the height is the most calls a key can be over. It rises more steeply for a faster key. A dashed line marks 10 calls over the limit.",
+                "caption_md": "Pick a gap along the bottom and go up to the line: that is the most the key can be over. Any gap left of the crossing is one Bookbay can accept.",
+                "params": {
+                  "x": {
+                    "label": "Seconds between syncs",
+                    "min": 0,
+                    "max": 5
+                  },
+                  "y": {
+                    "label": "Calls over the limit, at most",
+                    "min": 0,
+                    "max": 60
+                  },
+                  "sliders": [
+                    {
+                      "name": "speed",
+                      "label": "Calls the key sends each second",
+                      "min": 1,
+                      "max": 12,
+                      "step": 1,
+                      "value": 4
+                    }
+                  ],
+                  "curves": [
+                    {
+                      "label": "Over the limit, at most",
+                      "expr": "speed * x"
+                    }
+                  ],
+                  "markers": [
+                    {
+                      "y": 10,
+                      "label": "10 over: all Bookbay accepts"
+                    }
+                  ]
+                },
+                "tasks": [
+                  {
+                    "id": "t2",
+                    "prompt": "Turn the key into a hard-working script that sends 12 calls a second. How long may the gap be now?",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "speed",
+                          "op": "==",
+                          "value": 12
+                        }
+                      ]
+                    },
+                    "aha_md": "A little under one second: 10 ÷ 12 is about 0.83. It sends three times as fast as the first key, so the copies must compare three times as often."
+                  },
+                  {
+                    "id": "t3",
+                    "prompt": "Suppose the team compares every 5 seconds. What is the fastest key that stays inside the 10?",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "speed",
+                          "op": "==",
+                          "value": 2
+                        }
+                      ]
+                    },
+                    "aha_md": "2 calls a second: 2 × 5 = 10. The team chooses the gap, but it does not choose how fast a key sends. So it starts from the fastest key it must reckon with, and works out the gap from that."
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-when-it-pays-to-be-a-little-behind-01",
+              "block": {
+                "type": "prose",
+                "title": "When it pays to be a little behind",
+                "md": "Is a count that is a little behind the better design? Three questions decide.\n\n**What does the limit protect?** A fairness limit, or a quota that is only added up at the end of the day, can take a few calls over. A limit that guards a capacity, or something a key can run up in seconds, may not.\n\n**How much over can the team accept?** The gap must be short enough that the key's speed × the gap, with two copies, stays inside the accepted overshoot. A short gap means the copies compare often: each sync costs one trip to the store for each copy, two trips every gap, while the exact shared count costs one trip on every call. When the accepted overshoot is small, counting every call exactly can cost fewer trips as well as fewer mistakes.\n\n**How far is the store?** A call whose trip to the shared store crosses an ocean pays the 150 ms round trip. A sync happens beside the copies and no call waits for it. So a limit that spans regions is commonly counted a little behind, or split between the regions."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-when-the-store-does-not-answer-01",
+              "block": {
+                "type": "prose",
+                "title": "When the store does not answer",
+                "md": "The store is a program on a machine, and one evening it does not answer: it is restarting, or the network to it has failed. For about a minute, at the peak, calls keep arriving at the gateway, 3,700 a second, and every one of them needs a count that cannot be fetched.\n\nThe first question is how long a copy should wait. A call that waits for a reply that never comes is a call standing in the gateway. If each waits 5 seconds for the store, 3,700 a second leaves 18,500 calls standing at once, and the gateway is in trouble itself. If each waits 10 ms (supposed), 37 are. So a copy waits briefly and then stops waiting. That limit on the wait is a **timeout**. The question is what the copy does with the call then.\n\nBookbay has a reason for the limit on its catalog calls. A partner's script looped twice last quarter (supposed), and each time the catalog turned away one call in seven for every reader, as on the loop night of *Rate limiting: why and where*. For this minute the gateway can do only one thing with all these calls, whoever sends them."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-when-the-store-does-not-answer-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-silent-store",
+                "form": "pick",
+                "prompt_md": "Guess first: there are no marks. For Bookbay's catalog calls, the store has not answered within 10 ms. What should a gateway copy do with this call?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Refuse every call, so that no key can go over its limit",
+                      "why_md": "The catalog is perfectly safe, and everybody is shut out: 3,700 a second for the minute is 222,000 refused calls, nearly all honest."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Hold each call until the store answers, so nothing is decided wrongly",
+                      "why_md": "The calls pile up: 18,500 are standing after 5 seconds, and the gateway fails with them."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Let every call through without counting, because a minute is short",
+                      "why_md": "The catalog is then unprotected. A script looping at 2,000 a second sends 120,000 calls, and one call in seven fails for every reader."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Let each copy count a key alone, refusing beyond half its limit",
+                      "why_md": "No key can pass 100: each copy stops at 50. It costs a client whose calls land unevenly some refusals too soon.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "There is no single right answer until you say what the limit protects."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-when-the-store-does-not-answer-04",
+              "block": {
+                "type": "prose",
+                "md": "**Let each copy count a key alone, refusing beyond half the limit.** That is the middle road, and it fits this case. Refusing everything keeps the catalog perfectly safe by shutting out everybody. Letting everything through leaves the catalog open to a loop, and one came twice last quarter. Waiting is not a third answer: it is a decision to be wrong later, with the gateway standing in the queue. Counting alone keeps both promises. A key cannot pass 100, because each copy stops at 50. The price is small and paid only for the minute: a partner whose calls land 80 on one copy and 20 on the other gets 50 + 20 = 70 through, not 100.\n\nChange what the limit protects and the answer can change. A limit of 5 sign-in tries a minute for each account exists so that nobody can guess passwords. Letting calls through uncounted gives a guesser the whole minute: a script trying 200 times a second (supposed) makes 12,000 tries on one account. Refusing every sign-in costs the honest ones. If 40 a second try (supposed), 2,400 are turned away, and they can try again in a minute. Many teams would refuse here. So the answer belongs to the *kind of call*, and the team writes it down beforehand, because the minute the store goes quiet is the worst time to argue it."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-say-it-why-share-a-count-at-all-01",
+              "block": {
+                "type": "prose",
+                "title": "Say it: why share a count at all?",
+                "md": "Your turn. In a design review a teammate asks you to defend the shared count. Say it as you would aloud, with a number or two. Then meet the follow-up."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-say-it-why-share-a-count-at-all-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-say-shared-count",
+                "form": "open",
+                "prompt_md": "A teammate says: “A shared count means a store, a trip on every call and one more thing that can break. Let each gateway copy count on its own, and be done.” What do you answer?",
+                "spec": {
+                  "lines": 7,
+                  "rubric": [
+                    {
+                      "id": "copies",
+                      "md": "Says that counting alone lets a key through up to the number of copies × the limit, with two copies 200 on a limit of 100."
+                    },
+                    {
+                      "id": "step",
+                      "md": "Says the shared count must change the number and decide from what comes back in one step, because reading and writing as two steps lets two calls both pass."
+                    },
+                    {
+                      "id": "price",
+                      "md": "Prices the shared count with a number: about 2 ms a call (1% of 204 ms), and a load on the store far under its capacity."
+                    },
+                    {
+                      "id": "silent",
+                      "md": "Says what happens when the store does not answer: a short wait, then a policy the team chose beforehand."
+                    },
+                    {
+                      "id": "follow",
+                      "md": "Follow-up: says a 150 ms trip on every call is too much, names a count a little behind or a split limit, and gives its price: with two copies, at most speed × gap over."
+                    }
+                  ],
+                  "model_md": "If each copy counts alone, a partner can send the whole limit through each copy: with two copies, 200 calls on a limit of 100. That breaks the promise and the budget we worked out for 100. A shared count fixes it, but only if the store adds one and hands back the number, and the copy decides from that number. If the copy reads and then writes, two calls 1 ms apart both read the old count and both pass, and that is rare for any one call and close to certain over a day for a busy key. The price is small: about 2 ms on a 204 ms call, 1%, and one operation a call at the store, far under what it can handle. The real cost is that every call leans on the store, so before launch we decide what a copy does when it does not answer. For catalog calls I would count alone at half the limit for the minute, so nobody gets more than 100 and nobody is shut out.",
+                  "pushback": {
+                    "md": "Next quarter Bookbay opens a second region an ocean away. Do you still want the shared count?",
+                    "model_md": "Not across the ocean. A trip of 150 ms on a call that must cross would turn 204 ms into 354. Inside each region, yes, the shared count is cheap. Across regions I would count a little behind: each region keeps its own count and they compare every second or two, or I would split the limit between regions. The price is that a key can be over its limit, by at most its speed times the gap with two copies, however the calls are shared, so a partner sending 5 a second with a 2-second gap could get at most 10 over. For a fairness limit like the partners' 100 a minute I would take that, and say so in the partner terms. For a limit where each extra call costs us something real, I would split it between the regions and accept some early refusals, because that never goes over."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-what-you-hold-01",
+              "block": {
+                "type": "prose",
+                "title": "What you hold",
+                "md": "You can now say what two gateway copies do to a limit, and what it takes to repair it. Counting alone lets a key through up to n × the limit. One shared count in a store repairs that, but only if the check and the change are one step in the store: read-then-write lets two calls close together both pass, and so does a read followed by an atomic add. So the copy asks the store to add one, and decides from the number that comes back. A bucket needs the same, with a whole script as the step.\n\nThat step costs about 2 ms on every call and far less than the store's capacity, and it makes the store part of every call. So a team decides beforehand what a copy does when the store does not answer, kind of call by kind of call: refuse, let through, or count alone at a share of the limit. And where the limit is large next to what a key sends between syncs, or the store is an ocean away, a count that is a little behind is the better design: with two copies it can go over by at most the key's speed × the gap.\n\n*Assembling the request path for millions of users* shows where the limit sits in Bookbay's whole path and sizes what is behind it. If an interviewer asks you to design a rate limiter, you now have its hard middle: one number, many boxes, and what each choice costs."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Two gateway copies must enforce one limit. What do you build, what does it cost, and what happens when the store goes quiet?",
+                "points": [
+                  "Share one count, but change it and decide from the answer in one step in the store.",
+                  "It costs one trip on every call. A count that is a little behind costs less and can go over.",
+                  "Decide beforehand, for each kind of call, what a copy does when the store does not answer."
+                ],
+                "pitfall": "Believing a shared store makes the count right, or that a single add makes a design safe."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "What a store promises, and counters that expire",
+                "md": "Some services keep this count in a store made for the job, and the words \"atomic\" and \"one step\" are promises that the store's own documentation makes, which differ between stores. Redis, a store commonly used for this, calls its INCR command an atomic increment and shows a rate-limiter pattern on the INCR page; it also documents that a script it runs executes without other commands running in between. The same page warns about a gap that is easy to leave: setting a counter's expiry as a second command after INCR means a client that stops between the two can leave a counter without an expiry, one the page says is leaked until the same address returns. Read your own store's page for what it says and what it leaves out. A count that starts again every minute needs the store to forget it. Setting the expiry with the first add, in the same step, avoids the gap above. What \"the minute\" means (a clock minute, or a sliding one) is what *Fixed window, sliding window and leaky bucket* takes up."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Asking in batches",
+                "md": "A copy can take a few tokens from the store at a time and spend them without asking again. That cuts the trips by the size of the batch and never goes over the limit. Its price is the opposite of a sync: tokens one copy holds are tokens the other cannot use, so a key can be refused a little too soon."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Beyond a limit: shedding load",
+                "md": "Stripe's engineers have written that they keep a rate limiter in a shared store and, beside it, separate load shedders that drop low-priority traffic when the service is under strain. A per-key limit and a global shed answer different questions: one protects a key's share, the other protects the service as a whole when it slows."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-deeper4-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The same race in one copy",
+                "md": "A single gateway copy with several threads that each read a number, check it and write it back has the same hole, in memory, with a gap of nanoseconds. A shared store only makes the gap long enough to see. The fixes have the same shape: one atomic step, or a lock around the whole decision."
+              }
+            },
+            {
+              "id": "blk-sd-distributed-rate-limiting-deeper5-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "When does a sync save trips?",
+                "md": "Count the store's trips for one key. A sync costs one trip for each copy, so two copies make 2 trips every gap: 2 ÷ gap trips a second. The exact shared count costs one trip for every call, which is the key's speed. If the team accepts at most b calls over, the longest gap that keeps speed × gap at or under b is b ÷ speed. At that gap the sync makes 2 ÷ (b ÷ speed) = 2 × speed ÷ b trips a second, against speed for the exact count: a fraction **2 ÷ b** of its trips, with two copies. Bookbay accepting 10 over pays a fifth of the trips. A limit that can be over by 100 pays a fiftieth. But a limit that can be over by only 1 pays twice the exact count's trips, which also never goes over. That is the arithmetic for two copies; with more copies the ceiling is larger and the comparison changes. Distance and what the limit protects can still decide against a sync even when the trips are fewer."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
