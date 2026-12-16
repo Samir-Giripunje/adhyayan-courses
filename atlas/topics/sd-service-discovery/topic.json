@@ -1,34 +1,46 @@
 {
   "schema": "adhy.topic/2",
   "id": "sd-service-discovery",
-  "version": 1,
+  "version": 2,
   "title": "Service discovery and registries",
   "size": "standard",
-  "est_min": 20,
+  "est_min": 25,
   "kcs": [
     {
       "id": "kc-service-registry",
+      "version": 2,
+      "statement": "Describe how a service registry keeps its list of instances true (register, renew, deregister, and what makes it drop an entry), how a caller uses it, and what callers can do when the registry is unreachable."
+    },
+    {
+      "id": "kc-discovery-staleness",
       "version": 1,
-      "statement": "Service discovery keeps a registry of the live network locations of service instances, updated when instances register on start and removed when they stop or fail health probes."
+      "statement": "Work out how long a crashed instance can still be called from the renewal, drop and refresh times, and what that does to the other instances' load, say where each bound comes from, price a DNS answer's cache the same way, and order a planned removal so that no call fails."
     },
     {
       "id": "kc-client-vs-server-discovery",
-      "version": 1,
-      "statement": "In client-side discovery the caller queries the registry and picks an instance itself; in server-side discovery the caller sends to a load balancer or gateway that queries the registry for it."
+      "version": 2,
+      "statement": "Tell client-side from server-side discovery for a named caller by who reads the registry, and weigh each way's price."
     }
   ],
   "mode_hint": "quiz",
+  "mode": "quiz",
   "requires": [],
   "suggests": [
     "sd-api-gateway",
-    "sd-load-balancers"
+    "sd-load-balancers",
+    "sd-lb-algorithms",
+    "sd-dns",
+    "sd-dns-routing"
   ],
   "confusable_with": [
     "sd-dns"
   ],
   "introduces": [
+    "service registry",
+    "renew",
     "service discovery",
-    "service registry"
+    "client-side discovery",
+    "server-side discovery"
   ],
   "uses": [
     "load balancer",
@@ -36,6 +48,901 @@
     "ip address",
     "port",
     "dns"
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-registry-knows-at-once",
+      "statement": "The registry knows the instant an instance dies.",
+      "tags": [
+        "kc-discovery-staleness",
+        "kc-service-registry"
+      ]
+    },
+    {
+      "id": "mc-removal-always-fails",
+      "statement": "Taking an instance out on purpose always fails some calls.",
+      "tags": [
+        "kc-discovery-staleness"
+      ]
+    },
+    {
+      "id": "mc-middle-is-server-side",
+      "statement": "A gateway that does discovery is server-side, because it sits in the middle.",
+      "tags": [
+        "kc-client-vs-server-discovery"
+      ]
+    },
+    {
+      "id": "mc-dns-free-registry",
+      "statement": "DNS is a free registry: it needs no library and is as fresh as a refreshed list.",
+      "tags": [
+        "kc-discovery-staleness"
+      ]
+    },
+    {
+      "id": "mc-registry-down-nothing-works",
+      "statement": "If the registry is down, nothing works.",
+      "tags": [
+        "kc-service-registry"
+      ]
+    },
+    {
+      "id": "mc-entry-gone-everywhere",
+      "statement": "Removing an entry removes the instance from every caller at once.",
+      "tags": [
+        "kc-discovery-staleness",
+        "kc-service-registry"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "service registry",
+      "md": "A live list of where each service's instances can be reached, kept true by the instances themselves."
+    },
+    {
+      "term": "renew",
+      "md": "To send the registry a small message that says an instance is still here. Entries that stop being renewed are dropped."
+    },
+    {
+      "term": "service discovery",
+      "md": "How a caller finds the instances of a service that come and go, by reading a registry rather than a hand-edited list."
+    },
+    {
+      "term": "client-side discovery",
+      "md": "The caller reads the registry, chooses the instance itself and runs the balancing rule. No extra box, but registry code in every caller."
+    },
+    {
+      "term": "server-side discovery",
+      "md": "The caller sends every call to one fixed address, and a box there reads the registry and chooses. Callers stay simple; the box must not fail."
+    }
+  ],
+  "format": "protocol-stepper",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-window",
+      "form": "pick",
+      "prompt_md": "A balancer probes a server every 4 seconds and removes it after 3 missed probes in a row. The server crashes. For how long can the balancer still send it requests?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Exactly 12 seconds, whenever the crash comes",
+            "why_md": "A crash can fall just before a probe or just after one, so the time is not the same every time."
+          },
+          {
+            "id": "b",
+            "md": "Between 8 and 12 seconds",
+            "why_md": "The third miss removes it: 8 seconds after a crash just before a probe, 12 after one just after.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "Between 4 and 8 seconds",
+            "why_md": "That stops at two misses. Removal waits for the third."
+          }
+        ]
+      },
+      "explain_md": "A crash can fall anywhere between two probes, so work out the shortest wait and the longest."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-time-left",
+      "form": "pick",
+      "prompt_md": "A resolver cached an answer with a TTL of 180 seconds, and that was 50 seconds ago. The address then changes at its source. For how long, at most, can the resolver still hand out the old address?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "50 seconds",
+            "why_md": "That is the time already used up. The copy is served until its whole TTL is spent."
+          },
+          {
+            "id": "b",
+            "md": "180 seconds",
+            "why_md": "That would restart the clock. A resolver hands on the time left, not a fresh TTL."
+          },
+          {
+            "id": "c",
+            "md": "130 seconds",
+            "why_md": "The copy has 180 − 50 seconds left, and it is served until they run out.",
+            "correct": true
+          }
+        ]
+      },
+      "explain_md": "A cached answer keeps running down its own clock, so ask how much of the TTL is already used."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-where-catalogs-instances-are",
+      "title": "Where catalog's instances are today",
+      "sitting": {
+        "title": "A list that keeps itself true",
+        "recap": {
+          "ask": "Why can a caller still reach for an instance that is gone?",
+          "points": [
+            "A crash sends no message, so the registry drops the entry only 30 seconds after its last renewal.",
+            "A caller's copy refreshes on its own clock, so it can hold the entry up to one refresh longer.",
+            "A planned removal deregisters first, then keeps answering until every copy has caught up."
+          ],
+          "pitfall": "Thinking the registry knows the moment an instance dies."
+        }
+      },
+      "md": "Catalog runs six instances, and their addresses change several times a day. Whichever box chooses among them, catalog's balancer or a gateway that does both jobs, needs a list of which instances exist right now, and where. In this lesson Bookbay takes the simpler arrangement, where the gateway chooses the instance itself. The obvious first answer is a list in its configuration, edited whenever something changes.\n\nFor the changes people make, that nearly works. Someone adds an instance at the evening peak and someone removes one after it, and each can edit the list, though a list that needs a person and a reload is wrong within hours. A crash is different. An instance that dies at 03:10 is not an edit. Nobody chose it and nobody is told.\n\nA list that people edit follows the changes people make. A crash is not one of them, so until somebody notices, the list keeps sending calls to a dead address."
+    },
+    {
+      "id": "s-a-list-the-instances-keep-true",
+      "title": "A list the instances keep true",
+      "layout": "wide",
+      "introduces": [
+        "service registry",
+        "renew"
+      ],
+      "md": "The way out is a **service registry**: a list, kept by the instances themselves, of where each service can be reached. An instance registers when it starts, giving its address. While it lives it **renews** its entry every 10 seconds, a small message that says \"still here\". To take one out on purpose, it deregisters, which removes its entry. And if renewals simply stop, the registry drops the entry 30 seconds after the last renewal.\n\nThese numbers are supposed, and real registries differ: some probe each instance instead, as a balancer does (*Health checks and heartbeats* compares the two). Callers ask the registry on every call, or keep a copy of the list and refresh it. Bookbay's gateway keeps a copy and refreshes it every 30 seconds, also supposed. A copy can lag behind the registry, so a new instance is noticed only at the next refresh.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-instance-life",
+          "kind": "sequence",
+          "title": "One instance's life with the registry",
+          "start": 1,
+          "caption_md": "One instance's life with the registry. The gateway refreshes its copy on its own clock, apart from the renewals.",
+          "alt": "A catalog instance registers with a registry and renews twice. The gateway asks the registry for its list and calls the instance. Later the instance deregisters.",
+          "spec": {
+            "participants": [
+              {
+                "id": "i4",
+                "label": "Instance 4",
+                "type": "service"
+              },
+              {
+                "id": "reg",
+                "label": "Registry",
+                "type": "store"
+              },
+              {
+                "id": "gw",
+                "label": "Gateway",
+                "type": "service"
+              }
+            ],
+            "messages": [
+              {
+                "from": "i4",
+                "to": "reg",
+                "label": "register its address"
+              },
+              {
+                "from": "i4",
+                "to": "reg",
+                "label": "renew, every 10 s"
+              },
+              {
+                "from": "i4",
+                "to": "reg",
+                "label": "renew again"
+              },
+              {
+                "from": "gw",
+                "to": "reg",
+                "label": "ask for the list"
+              },
+              {
+                "from": "reg",
+                "to": "gw",
+                "kind": "reply",
+                "label": "addresses on the list"
+              },
+              {
+                "from": "gw",
+                "to": "i4",
+                "label": "catalog call"
+              },
+              {
+                "from": "i4",
+                "to": "reg",
+                "label": "deregister"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-put-the-crash-somewhere",
+      "title": "Put the crash somewhere",
+      "layout": "wide",
+      "md": "Now watch the crash that nobody edits away. Instance 4 renews on its own clock, the registry drops an entry on another, and the gateway's copy of the list was taken at 55 seconds and is refreshed again 30 seconds later. At 75 seconds the gateway needs a catalog instance.\n\nPut a crash where you like. After it, the instance sends no more renewals and nothing else changes. To say whose list is wrong at 75 seconds, ask two things. When does the registry drop the entry? And did the gateway's copy, taken at 55 seconds, still hold it? Then move the crash and try the others.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-put-the-crash",
+          "kind": "sequence",
+          "title": "Instance 4, its renewals and one call",
+          "caption_md": "Renewals every 10 s. The registry drops an entry 30 s after its last renewal. The gateway refreshes its copy every 30 s.",
+          "alt": "A timeline with instance 4, the registry and the gateway. The instance renews every 10 seconds from 20 to 70, the gateway refreshes its copy at 55, and at 75 the gateway needs a catalog instance.",
+          "spec": {
+            "participants": [
+              {
+                "id": "i4",
+                "label": "Instance 4",
+                "type": "service"
+              },
+              {
+                "id": "reg",
+                "label": "Registry",
+                "type": "store"
+              },
+              {
+                "id": "gw",
+                "label": "Gateway",
+                "type": "service"
+              }
+            ],
+            "messages": [
+              {
+                "from": "i4",
+                "to": "reg",
+                "label": "renew at 20 s"
+              },
+              {
+                "from": "i4",
+                "to": "reg",
+                "label": "renew at 30 s"
+              },
+              {
+                "from": "i4",
+                "to": "reg",
+                "label": "renew at 40 s"
+              },
+              {
+                "from": "i4",
+                "to": "reg",
+                "label": "renew at 50 s"
+              },
+              {
+                "from": "gw",
+                "to": "reg",
+                "label": "refresh at 55 s"
+              },
+              {
+                "from": "i4",
+                "to": "reg",
+                "label": "renew at 60 s"
+              },
+              {
+                "from": "i4",
+                "to": "reg",
+                "label": "renew at 70 s"
+              },
+              {
+                "from": "gw",
+                "kind": "note",
+                "label": "needs a catalog instance at 75 s"
+              }
+            ],
+            "faults": {
+              "prompt_md": "Only the instance crashes. Which list is wrong when the gateway needs an instance at 75 seconds?",
+              "outcomes": [
+                "neither is wrong",
+                "only the copy",
+                "both are wrong"
+              ],
+              "predict": true,
+              "points": [
+                {
+                  "id": "a-after-20",
+                  "kind": "crash",
+                  "at": "i4",
+                  "after": 1,
+                  "label": "Just after the 20 s renewal",
+                  "outcome": "neither is wrong",
+                  "skip": [
+                    2,
+                    3,
+                    4,
+                    6,
+                    7
+                  ],
+                  "md": "The last renewal was at 20 seconds, so the registry drops the entry at 50. The gateway's copy was taken at 55, after that, and has no instance 4. At 75 the gateway chooses only among live instances. Both lists are right, and no call goes to instance 4."
+                },
+                {
+                  "id": "b-after-30",
+                  "kind": "crash",
+                  "at": "i4",
+                  "after": 2,
+                  "label": "Just after the 30 s renewal",
+                  "outcome": "only the copy",
+                  "skip": [
+                    3,
+                    4,
+                    6,
+                    7
+                  ],
+                  "md": "The last renewal was at 30, so the registry drops the entry at 60. But the gateway took its copy at 55, when instance 4 was still listed, and refreshes next at 85. At 75 the registry is right and the copy is wrong, so the next call can go to a dead instance."
+                },
+                {
+                  "id": "c-after-40",
+                  "kind": "crash",
+                  "at": "i4",
+                  "after": 3,
+                  "label": "Just after the 40 s renewal",
+                  "outcome": "only the copy",
+                  "skip": [
+                    4,
+                    6,
+                    7
+                  ],
+                  "md": "The registry drops the entry at 70, five seconds before the call. The copy from 55 still lists instance 4, and the next refresh is not until 85. The registry knows and the gateway does not, so a call can still go there."
+                },
+                {
+                  "id": "d-after-50",
+                  "kind": "crash",
+                  "at": "i4",
+                  "after": 4,
+                  "label": "Just after the 50 s renewal",
+                  "outcome": "both are wrong",
+                  "skip": [
+                    6,
+                    7
+                  ],
+                  "md": "The last renewal was at 50, so the entry stays until 80. At 75 the registry still lists a dead instance, and so does the gateway's copy, so a call can still go there."
+                },
+                {
+                  "id": "e-after-70",
+                  "kind": "crash",
+                  "at": "i4",
+                  "after": 7,
+                  "label": "Just after the 70 s renewal",
+                  "outcome": "both are wrong",
+                  "md": "The instance dies five seconds before the call, with its last renewal at 70, and the entry will not be dropped until 100. Both lists still say it is alive, so a call can still go there. Nothing could have known."
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-how-long-and-how-many-calls",
+      "title": "How long, and how many calls",
+      "md": "Follow one crash. The last renewal reached the registry at 100 seconds, and the instance crashed at 107. The registry drops the entry at 130, 23 seconds after the crash. The gateway refreshed its copy at 114, before the drop, so the copy lists the instance until the next refresh at 144, 14 seconds after the drop: 37 seconds in all.\n\nNow the range. A crash falls anywhere in the 10 seconds after a renewal, so the registry's list is wrong for 20 to 30 seconds, the shape of the blind window in *Load balancers: what they do and why you need two*. The gateway's refresh can come just after the drop or a whole 30 seconds later, so a dead instance can be called for 20 to 60 seconds.\n\nAt a supposed 1,500 calls a second, spread evenly with no retries, one call in six goes to it. The second table is the cost of one crash.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Where each bound comes from",
+          "columns": [
+            "Clock",
+            "The list is wrong for",
+            "Because"
+          ],
+          "rows": [
+            [
+              "The registry's",
+              "20 to 30 s",
+              "30 s from the last renewal, less 0 to 10 s"
+            ],
+            [
+              "The gateway's copy",
+              "0 to 30 s more",
+              "refreshed every 30 s, so it can be a whole refresh late"
+            ],
+            [
+              "Both together",
+              "20 to 60 s",
+              "the registry's wait, then the copy's"
+            ]
+          ]
+        },
+        {
+          "type": "compare",
+          "title": "What it costs, at a supposed 1,500 catalog calls a second",
+          "columns": [
+            "Worked out",
+            "Figure"
+          ],
+          "rows": [
+            [
+              "Calls a second to each of six instances",
+              "250"
+            ],
+            [
+              "Calls sent to the dead one, over 20 to 60 seconds",
+              "5,000 to 15,000"
+            ],
+            [
+              "Calls a second to each of the five left, once dropped",
+              "300"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-taking-an-instance-away",
+      "title": "Taking an instance away on purpose",
+      "md": "A planned removal looks like the easy case. At a quiet hour Bookbay takes one of its six catalog instances out of service, and the team chooses the moment, so nothing is a surprise. Four things have to happen, and in the right order no call fails at all. Every caller refreshes its copy at least once every 30 seconds, every refresh works, and a call arrives the moment it is sent.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-order-removal",
+        "form": "order",
+        "prompt_md": "Put the removal in the order that fails no call.",
+        "spec": {
+          "items": [
+            {
+              "id": "r1",
+              "md": "Deregister the instance from the registry"
+            },
+            {
+              "id": "r2",
+              "md": "Keep answering new calls for 30 seconds"
+            },
+            {
+              "id": "r3",
+              "md": "Refuse new calls and let those in progress finish"
+            },
+            {
+              "id": "r4",
+              "md": "Stop the instance"
+            }
+          ]
+        },
+        "explain_md": "Ask who still holds the old list at each step, and what that step would do to them."
+      },
+      "after_md": "Deregistering starts the clock: each caller's next refresh drops the instance. But a copy can be 30 seconds old, so new calls still arrive for that long, and the instance must answer them. (A real team waits a little longer than 30 seconds, because a call sent from the last old copy may still be on its way.) Only then does it refuse new calls and let the ones in progress finish. Stopping straight away would fail up to 250 calls a second for 30 seconds: 7,500 at most.\n\nIt is the same move as with a DNS answer: lower the TTL, wait out the old one, then change."
+    },
+    {
+      "id": "s-the-caller-reads-the-registry",
+      "title": "The caller reads the registry",
+      "sitting": {
+        "title": "Who reads the registry, and when it fails",
+        "recap_md": "A service registry is a live list that instances keep true: they register, renew and deregister, and it drops one 30 seconds after its last renewal. A crash is not announced, so a dead instance can be called for 20 to 60 seconds in this model. A planned removal deregisters, waits out the copies, lets calls finish, then stops."
+      },
+      "introduces": [
+        "service discovery",
+        "client-side discovery"
+      ],
+      "md": "Using a registry to find an instance is **service discovery**, and it comes in two kinds. So far one caller has used the registry: the gateway, which keeps a copy of the list and picks a catalog instance for each call itself. That is **client-side discovery**: the caller reads the registry and chooses the instance. Because it chooses, it also runs the balancing rule, round robin or least connections, as in *Load balancing algorithms*.\n\nIt has a clear price, and every caller pays it. Each one needs code that reads the registry and chooses, so a team writing services in five languages needs that code five times. A caller that keeps a copy can also be a refresh behind, and different callers catch up at different times. In return there is no extra box and no extra hop: the call goes straight to the instance."
+    },
+    {
+      "id": "s-a-box-between",
+      "title": "A box between",
+      "layout": "wide",
+      "introduces": [
+        "server-side discovery"
+      ],
+      "md": "The other arrangement keeps the registry out of the callers' hands. In **server-side discovery** the caller sends every call to one fixed address, and a box there reads the registry and chooses the instance. Callers stay simple, in any language, and the registry code lives in one box.\n\nBookbay can build catalog either way. In *API gateways*, catalog's balancer chose among the six instances. If the gateway sends every catalog call to that balancer's fixed address, and the balancer reads the registry, the gateway is doing server-side discovery. If the gateway reads the list and chooses itself, as here so far, it is doing client-side discovery. To tell them apart, name the caller, then ask who reads the registry. One box can play both parts, depending on whose call you mean.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The two ways, side by side",
+          "columns": [
+            "",
+            "Client-side discovery",
+            "Server-side discovery"
+          ],
+          "rows": [
+            [
+              "Who reads the registry",
+              "the caller itself",
+              "a box between"
+            ],
+            [
+              "Who chooses the instance",
+              "the caller",
+              "that box"
+            ],
+            [
+              "The price",
+              "code in every caller; any copy a caller keeps can lag",
+              "one more box and hop, which must not fail"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-which-discovery-is-each-caller",
+      "title": "Which discovery is each caller doing?",
+      "md": "Here are six callers Bookbay might run, none of them on a screen so far. In every case the list of instances comes from the registry. For each one, name the caller first, then ask who holds that list and chooses the instance.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-discovery",
+        "form": "sort",
+        "prompt_md": "Which discovery is each caller doing?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "client",
+              "label": "Client-side discovery"
+            },
+            {
+              "id": "server",
+              "label": "Server-side discovery"
+            }
+          ],
+          "items": [
+            {
+              "id": "i1",
+              "md": "The shipping service sends each catalog call to one name that always answers, however many instances there are, and never learns an instance's address",
+              "bucket": "server",
+              "why_md": "Whatever stands behind that name holds the list and chooses. Shipping never sees an address, so it reads nothing."
+            },
+            {
+              "id": "i2",
+              "md": "A nightly report job starts with the six catalog addresses on the registry's list and works through them in turn",
+              "bucket": "client",
+              "why_md": "The job holds the list and chooses each address itself, so the job does client-side discovery."
+            },
+            {
+              "id": "i3",
+              "md": "A search service keeps an open connection to every catalog instance and sends each call down the least busy one",
+              "bucket": "client",
+              "why_md": "Search holds the connections and picks the one to use. One connection per instance does not change who chooses."
+            },
+            {
+              "id": "i4",
+              "md": "A chat service only ever talks to a small proxy on its own machine, and its own code holds no list of instances",
+              "bucket": "server",
+              "why_md": "The list and the choice sit in the proxy, so the chat service never reads the registry, although the proxy runs beside it."
+            },
+            {
+              "id": "i5",
+              "md": "Calls from a billing job go through a front proxy that keeps its own copy of the registry's list and chooses the instance",
+              "bucket": "server",
+              "why_md": "The copy and the choice sit in the front proxy, so the billing job never reads the registry."
+            },
+            {
+              "id": "i6",
+              "md": "A library inside the reviews service reads the registry every 30 seconds and picks one catalog address for each request",
+              "bucket": "client",
+              "why_md": "The library is part of the caller, so the caller reads the list and chooses, however much balancing the library does."
+            }
+          ]
+        }
+      },
+      "after_md": "In every case the first question was who the caller is, and the second was who holds the list and chooses. A name that always answers, a proxy on the same machine or a box in front does not make a call server-side by being there; it does so only when it, and not the caller, reads the list. And a library inside the caller is still the caller."
+    },
+    {
+      "id": "s-dns-as-a-registrys-voice",
+      "title": "DNS as a registry's voice",
+      "md": "Some registries can also answer DNS. Ask for `catalog.internal` and the answer holds the addresses on the registry's list. Every language can look up a name, so callers need no library.\n\nThe price is the cache, as in *DNS: how a name becomes an address, and why a change is never instant*. After a crash the registry can list the dead address for up to 30 seconds, and a cache that fetched it just before the drop can hand it out for a full TTL more. With a 300-second TTL that is 330 seconds, the same sum as in *DNS routing: one name, many answers, and what a failure costs*.\n\nTwo things outlive that. An application can keep an address longer than its TTL, and an open connection stays on the address it was opened to. A plain address record holds the address alone: no port, and no word on the instance's health.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "How long a dead address can still be handed out",
+          "columns": [
+            "Way to find instances",
+            "Up to"
+          ],
+          "rows": [
+            [
+              "A copy refreshed every 30 s",
+              "60 s"
+            ],
+            [
+              "DNS with a 30 s TTL",
+              "60 s"
+            ],
+            [
+              "DNS with a 300 s TTL",
+              "330 s"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-if-the-registry-itself-fails",
+      "title": "If the registry itself fails",
+      "md": "A registry is one more thing that can fail, and every lookup depends on it. So what do callers do? Those that keep the last list they received carry on with it. The known instances still answer, so calls to them keep working. But the copy can no longer change. A new instance cannot be found, and an instance that crashes is never dropped, so calls can keep going to it until the registry is back. A caller that asks on every call always had the newest list, at the price of a lookup each time. Now it has nothing to fall back on: its call fails as soon as its lookup does.\n\nSo a registry is not run as one box. It runs as several copies that agree on the list, so that it can lose one and carry on. How they agree is the subject of *Consensus in one idea: Raft and coordination services*."
+    },
+    {
+      "id": "s-say-it-how-the-gateway-finds-catalog",
+      "title": "Say it: how the gateway finds catalog",
+      "md": "Your turn. An interviewer asks about Bookbay's catalog. Say your answer as you would aloud, then meet the follow-up.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-say-discovery",
+        "form": "open",
+        "prompt_md": "Bookbay's catalog instances come and go, and some of them crash. How does the gateway find them, and what can go wrong? Cover a crash, a planned stop, and the registry itself being down. Answer in a few sentences.",
+        "spec": {
+          "lines": 5,
+          "rubric": [
+            {
+              "id": "registry",
+              "md": "Says instances register and renew, the registry drops one 30 seconds after its last renewal, and the gateway keeps a copy."
+            },
+            {
+              "id": "crash",
+              "md": "Says a crash is not announced, so a dead instance can be called for 20 to 60 seconds, about one call in six."
+            },
+            {
+              "id": "planned",
+              "md": "Says a planned stop deregisters first, keeps answering until the copies refresh, lets calls in progress finish, then stops."
+            },
+            {
+              "id": "down",
+              "md": "Says that with the registry down callers keep their last list, and the registry itself runs as several copies."
+            }
+          ],
+          "model_md": "Catalog's instances register and renew every 10 seconds, and the registry drops one 30 seconds after its last renewal. The gateway keeps a copy, refreshes it every 30 seconds and picks the instance itself, so that is client-side discovery. A crash is not announced, so a dead instance can be called for 20 to 60 seconds, and about one call in six goes to it unless a retry rescues a call that is safe to repeat. For a planned stop I deregister first, keep answering until every copy has refreshed, let calls in progress finish, then stop. If the registry is down, the gateway uses its last list: known instances work, but new ones are not found and dead ones are not dropped. The registry runs as several copies.",
+          "pushback": {
+            "md": "Why not just use DNS for this?",
+            "model_md": "DNS can work: some registries answer DNS, and every language can look up a name, so callers need no registry library. But a cache holds each answer for its TTL, and some applications keep an address longer, so a dead address can be handed out for up to 30 seconds plus the TTL: 330 seconds with a 300-second TTL, against 20 to 60 with a refreshed copy. And a plain address record carries no port and no health. A shorter TTL narrows the gap, at the cost of more lookups."
+          }
+        }
+      }
+    },
+    {
+      "id": "s-bookbays-whole-edge",
+      "title": "Bookbay's whole edge",
+      "layout": "wide",
+      "md": "Here is the whole edge, as boxes and jobs. Each box exists because of a problem the one before it exposed. Every cover left one region, so edge sites hold copies near readers and the origin answers only the misses.\n\nMost of the API belongs to one reader, so it cannot be kept at the edge and gets one front door, which must run as two copies because every call crosses it. Whichever box chooses among a service's instances needs a current list, so a registry keeps it true, and runs as several copies of itself. In this lesson that box is the gateway; the unit's capstone asks you again which it is.\n\nHow the boxes connect is yours to draw in the capstone. The table only says what each is for.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The boxes, and the problem each answers",
+          "columns": [
+            "Box",
+            "Its job",
+            "The problem it answers"
+          ],
+          "rows": [
+            [
+              "Edge sites",
+              "hold copies of covers near readers",
+              "28.8 Gbps of covers would leave one region"
+            ],
+            [
+              "Origin",
+              "holds every original; answers the misses",
+              "200,000 covers, 40 GB, one copy of each"
+            ],
+            [
+              "API gateway, two copies",
+              "one address for the API; checks who is calling",
+              "five services, and every call crosses it"
+            ],
+            [
+              "A balancer, or the gateway itself",
+              "chooses one instance of a service",
+              "catalog runs six identical instances"
+            ],
+            [
+              "Registry, several copies",
+              "keeps the list of live instances true",
+              "instances change address several times a day"
+            ],
+            [
+              "Services and their instances",
+              "hold the records; decide what a reader may do",
+              "carts and orders belong to one reader"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-what-you-hold-now",
+      "title": "What you hold now",
+      "md": "Bookbay's edge is built: copies near readers for the covers, one front door for the API, and a registry that keeps the list of each service's instances true. You can now say how a caller finds instances that come and go, how long a dead one can still be called and where each part of that comes from, why a planned removal can fail nothing, and which side reads the registry.\n\nOne line on Bookbay's card is still loose: each client may make 100 requests a minute, counted by one box. The gateway is that box, until there are two copies of it. *Rate limiting: why and where* starts there. Before it, draw Bookbay's whole edge once on your own in the capstone."
+    }
+  ],
+  "recap": {
+    "ask": "How does the gateway find catalog's instances, and how stale can its list be?",
+    "points": [
+      "A registry is a live list: instances register, renew and deregister, and it drops one that stops renewing.",
+      "A crash is not an edit: a dead instance can be called for 20 to 60 seconds in this model.",
+      "Name the caller, then ask who reads the registry: the caller (client-side) or a box between (server-side)."
+    ],
+    "pitfall": "Believing the registry knows the instant an instance dies, or that removing one on purpose must fail calls."
+  },
+  "deeper": [
+    {
+      "title": "How a registry notices a dead instance",
+      "md": "In this lesson it waits for renewals to stop. A renewal message is one kind of heartbeat. Some discovery systems also, or instead, probe each instance, with a request to a health address, as a balancer probes a server. A probe tells you only what its check asked. A check that merely asks \"are you running?\" can pass for an instance that is stuck and cannot do any real work. The wait before a drop is a choice either way, and *Health checks and heartbeats* compares the two in depth. Settings differ between registries, so check yours rather than trusting this lesson's supposed numbers."
+    },
+    {
+      "title": "Shorter settings, and what they cost",
+      "md": "The longest window is the drop time plus the refresh time, so shortening either shortens it. The price is on the other side. Renewals every second and a drop after three seconds mean more messages for the registry and a risk that an instance that is slow, not dead, misses its renewals and is dropped by mistake. With this lesson's settings, a copy refreshed every second asks the registry 30 times as often as one refreshed every 30 seconds, and every caller does it. Settings are a trade between how stale a list may be and how much traffic and how many false alarms you accept."
+    },
+    {
+      "title": "A call that reaches a dead instance",
+      "md": "A caller that sees the call fail can try another instance, which turns many failures into slow calls (*Retries with exponential backoff and jitter*). That is safe only when repeating the call does no harm: asking for a cover is, charging a card twice is not. A slow call to a dead address can also hold a caller's threads for a long time (*Timeouts and cascading failures*). A caller that always picks the instance with the fewest open calls can even send a dead one more than its share: its calls fail at once, so it keeps looking idle. Neither retries nor timeouts change how long the instance stays listed; they change what the caller sees while it is."
+    },
+    {
+      "title": "Saying it in an interview",
+      "md": "\"Instances register and renew, and the registry drops one 30 seconds after its last renewal. A crash is not announced, so for the drop time plus one refresh a dead instance can still be called: 20 to 60 seconds at these settings. A planned removal deregisters first and waits out the copies. The gateway reads the registry itself, so that is client-side discovery. The registry runs as several copies.\" Then the push: \"Why not DNS?\" \"It caches for its TTL, and a plain address record has no port or health.\" Say the settings were supposed, and never how much anything saves."
+    }
+  ],
+  "exit_ticket": [
+    "sd-service-discovery/exit-1",
+    "sd-service-discovery/exit-2",
+    "sd-service-discovery/exit-3",
+    "sd-service-discovery/exit-4",
+    "sd-service-discovery/exit-5"
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-discovery-renewal-vs-probe",
+      "kind": "adjacent",
+      "title": "Renewals against probes: how a registry notices a dead instance",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-discovery-shorter-settings",
+      "kind": "edge",
+      "title": "Shorter settings, and the false alarms they invite",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-registry-vs-balancer",
+      "beat": "b-lesson",
+      "question": "Is a registry the same thing as a load balancer?",
+      "match": [
+        "registry vs balancer",
+        "registry and load balancer",
+        "same as a balancer",
+        "registry a load balancer"
+      ],
+      "answer_md": "No. A registry keeps the list of where a service's instances are. A load balancer chooses which one gets a call. A balancer can read a registry to know its choices, but the list and the choice are two jobs, and sometimes two boxes.",
+      "deeper_md": "Name the job, not the box: one product can keep a list, choose from it, or both.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "The list, and the choice",
+        "md": "A registry answers \"which instances exist?\" A balancer answers \"which one gets this call?\" The second needs the first.",
+        "verify": {
+          "id": "q-br-registry-balancer",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-service-registry"
+          ],
+          "prompt_md": "Which job belongs to the registry rather than to a balancer?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Keeping the list of instances true",
+              "correct": true,
+              "why_md": "Right: the list is the registry's job, and choosing from it is not."
+            },
+            {
+              "id": "b",
+              "md": "Choosing which instance gets a given call",
+              "correct": false,
+              "why_md": "That is a balancer's job, or the caller's own, not the registry's."
+            },
+            {
+              "id": "c",
+              "md": "Passing each call along to the chosen instance",
+              "correct": false,
+              "why_md": "That is what a balancer or proxy does with a call, not what a registry does."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-renewal-vs-health-check",
+      "beat": "b-lesson",
+      "question": "Is a renewal the same as a health check?",
+      "match": [
+        "renewal vs health check",
+        "heartbeat vs probe",
+        "health check",
+        "renewal and health check"
+      ],
+      "answer_md": "Not quite. A renewal is a message the instance sends to say it is still here. A health check is a test someone else sends to the instance. A registry can rely on one, the other or both, and *Health checks and heartbeats* compares them.",
+      "deeper_md": "What matters here is the same either way: a registry learns of a crash only by silence, after a wait.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Who sends the message",
+        "md": "In a renewal the instance speaks first. In a health check the checker speaks first and waits for an answer.",
+        "verify": {
+          "id": "q-br-renewal-check",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-service-registry"
+          ],
+          "prompt_md": "Who starts the exchange in a renewal?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The instance, which tells the registry it is still here",
+              "correct": true,
+              "why_md": "Right: a renewal is the instance's own message."
+            },
+            {
+              "id": "b",
+              "md": "The registry, which asks each instance whether it is alive",
+              "correct": false,
+              "why_md": "That is a probe, a health check the registry or a balancer sends."
+            },
+            {
+              "id": "c",
+              "md": "The caller, which tests the instance before every call it makes",
+              "correct": false,
+              "why_md": "Callers read the list. They do not renew anything."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-small-system",
+      "beat": "b-lesson",
+      "question": "Does every system with several services need a registry?",
+      "match": [
+        "need a registry",
+        "small system",
+        "do i need a registry",
+        "every system registry"
+      ],
+      "answer_md": "No. If each service sits at one stable address, a fixed entry in configuration is enough. A registry earns its place when instances change often enough that a hand-edited list would keep being wrong.",
+      "deeper_md": "Judge by how often instances start, stop and crash, not by how many services there are.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "When a fixed list is enough",
+        "md": "A fixed address works while nothing moves. A registry is for fleets whose members come and go on their own.",
+        "verify": {
+          "id": "q-br-small-system",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-service-registry"
+          ],
+          "prompt_md": "Which team has the strongest reason to run a registry?",
+          "options": [
+            {
+              "id": "a",
+              "md": "One whose instances start, stop and crash several times a day",
+              "correct": true,
+              "why_md": "Right: a list people edit cannot keep up with changes like that."
+            },
+            {
+              "id": "b",
+              "md": "One with a single service that has run at one fixed address for years",
+              "correct": false,
+              "why_md": "Nothing moves there, so a fixed address is enough."
+            },
+            {
+              "id": "c",
+              "md": "One with five services whose instances are replaced once in a year",
+              "correct": false,
+              "why_md": "Changes that rare can be made by hand."
+            }
+          ]
+        }
+      }
+    }
   ],
   "problem_ideas": [
     "Autoscaling adds 20 instances in a minute: how do callers learn their addresses?",
@@ -67,5 +974,765 @@
       "entry": "service-registry/service-registry"
     }
   ],
-  "status": "stub"
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "sd-u6-build-sd-service-discovery",
+    "note": "Rebuilt as a screen lesson from design.md (Revision 2) with lead-rulings-design.md (SV-1 to SV-10 and the table on the Codex read), sd-u6-edge-gateway, teach-first, 2026-12-16. The old topic was a stub with no screens and no items."
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Service discovery and registries",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Service discovery and registries",
+          "kcs": [
+            "kc-service-registry",
+            "kc-discovery-staleness",
+            "kc-client-vs-server-discovery"
+          ],
+          "est_minutes": 22,
+          "blocks": [
+            {
+              "id": "blk-sd-service-discovery-recall-01",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-window",
+                "form": "pick",
+                "prompt_md": "A balancer probes a server every 4 seconds and removes it after 3 missed probes in a row. The server crashes. For how long can the balancer still send it requests?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Exactly 12 seconds, whenever the crash comes",
+                      "why_md": "A crash can fall just before a probe or just after one, so the time is not the same every time."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Between 8 and 12 seconds",
+                      "why_md": "The third miss removes it: 8 seconds after a crash just before a probe, 12 after one just after.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Between 4 and 8 seconds",
+                      "why_md": "That stops at two misses. Removal waits for the third."
+                    }
+                  ]
+                },
+                "explain_md": "A crash can fall anywhere between two probes, so work out the shortest wait and the longest."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-time-left",
+                "form": "pick",
+                "prompt_md": "A resolver cached an answer with a TTL of 180 seconds, and that was 50 seconds ago. The address then changes at its source. For how long, at most, can the resolver still hand out the old address?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "50 seconds",
+                      "why_md": "That is the time already used up. The copy is served until its whole TTL is spent."
+                    },
+                    {
+                      "id": "b",
+                      "md": "180 seconds",
+                      "why_md": "That would restart the clock. A resolver hands on the time left, not a fresh TTL."
+                    },
+                    {
+                      "id": "c",
+                      "md": "130 seconds",
+                      "why_md": "The copy has 180 − 50 seconds left, and it is served until they run out.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "A cached answer keeps running down its own clock, so ask how much of the TTL is already used."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-where-catalogs-instances-are-01",
+              "block": {
+                "type": "prose",
+                "title": "Where catalog's instances are today",
+                "md": "Catalog runs six instances, and their addresses change several times a day. Whichever box chooses among them, catalog's balancer or a gateway that does both jobs, needs a list of which instances exist right now, and where. In this lesson Bookbay takes the simpler arrangement, where the gateway chooses the instance itself. The obvious first answer is a list in its configuration, edited whenever something changes.\n\nFor the changes people make, that nearly works. Someone adds an instance at the evening peak and someone removes one after it, and each can edit the list, though a list that needs a person and a reload is wrong within hours. A crash is different. An instance that dies at 03:10 is not an edit. Nobody chose it and nobody is told.\n\nA list that people edit follows the changes people make. A crash is not one of them, so until somebody notices, the list keeps sending calls to a dead address."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-a-list-the-instances-keep-true-01",
+              "block": {
+                "type": "prose",
+                "title": "A list the instances keep true",
+                "md": "The way out is a **service registry**: a list, kept by the instances themselves, of where each service can be reached. An instance registers when it starts, giving its address. While it lives it **renews** its entry every 10 seconds, a small message that says \"still here\". To take one out on purpose, it deregisters, which removes its entry. And if renewals simply stop, the registry drops the entry 30 seconds after the last renewal.\n\nThese numbers are supposed, and real registries differ: some probe each instance instead, as a balancer does (*Health checks and heartbeats* compares the two). Callers ask the registry on every call, or keep a copy of the list and refresh it. Bookbay's gateway keeps a copy and refreshes it every 30 seconds, also supposed. A copy can lag behind the registry, so a new instance is noticed only at the next refresh."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-a-list-the-instances-keep-true-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-instance-life",
+                "kind": "sequence",
+                "title": "One instance's life with the registry",
+                "start": 1,
+                "caption_md": "One instance's life with the registry. The gateway refreshes its copy on its own clock, apart from the renewals.",
+                "alt": "A catalog instance registers with a registry and renews twice. The gateway asks the registry for its list and calls the instance. Later the instance deregisters.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "i4",
+                      "label": "Instance 4",
+                      "type": "service"
+                    },
+                    {
+                      "id": "reg",
+                      "label": "Registry",
+                      "type": "store"
+                    },
+                    {
+                      "id": "gw",
+                      "label": "Gateway",
+                      "type": "service"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "i4",
+                      "to": "reg",
+                      "label": "register its address"
+                    },
+                    {
+                      "from": "i4",
+                      "to": "reg",
+                      "label": "renew, every 10 s"
+                    },
+                    {
+                      "from": "i4",
+                      "to": "reg",
+                      "label": "renew again"
+                    },
+                    {
+                      "from": "gw",
+                      "to": "reg",
+                      "label": "ask for the list"
+                    },
+                    {
+                      "from": "reg",
+                      "to": "gw",
+                      "kind": "reply",
+                      "label": "addresses on the list"
+                    },
+                    {
+                      "from": "gw",
+                      "to": "i4",
+                      "label": "catalog call"
+                    },
+                    {
+                      "from": "i4",
+                      "to": "reg",
+                      "label": "deregister"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-put-the-crash-somewhere-01",
+              "block": {
+                "type": "prose",
+                "title": "Put the crash somewhere",
+                "md": "Now watch the crash that nobody edits away. Instance 4 renews on its own clock, the registry drops an entry on another, and the gateway's copy of the list was taken at 55 seconds and is refreshed again 30 seconds later. At 75 seconds the gateway needs a catalog instance.\n\nPut a crash where you like. After it, the instance sends no more renewals and nothing else changes. To say whose list is wrong at 75 seconds, ask two things. When does the registry drop the entry? And did the gateway's copy, taken at 55 seconds, still hold it? Then move the crash and try the others."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-put-the-crash-somewhere-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-put-the-crash",
+                "kind": "sequence",
+                "title": "Instance 4, its renewals and one call",
+                "caption_md": "Renewals every 10 s. The registry drops an entry 30 s after its last renewal. The gateway refreshes its copy every 30 s.",
+                "alt": "A timeline with instance 4, the registry and the gateway. The instance renews every 10 seconds from 20 to 70, the gateway refreshes its copy at 55, and at 75 the gateway needs a catalog instance.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "i4",
+                      "label": "Instance 4",
+                      "type": "service"
+                    },
+                    {
+                      "id": "reg",
+                      "label": "Registry",
+                      "type": "store"
+                    },
+                    {
+                      "id": "gw",
+                      "label": "Gateway",
+                      "type": "service"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "i4",
+                      "to": "reg",
+                      "label": "renew at 20 s"
+                    },
+                    {
+                      "from": "i4",
+                      "to": "reg",
+                      "label": "renew at 30 s"
+                    },
+                    {
+                      "from": "i4",
+                      "to": "reg",
+                      "label": "renew at 40 s"
+                    },
+                    {
+                      "from": "i4",
+                      "to": "reg",
+                      "label": "renew at 50 s"
+                    },
+                    {
+                      "from": "gw",
+                      "to": "reg",
+                      "label": "refresh at 55 s"
+                    },
+                    {
+                      "from": "i4",
+                      "to": "reg",
+                      "label": "renew at 60 s"
+                    },
+                    {
+                      "from": "i4",
+                      "to": "reg",
+                      "label": "renew at 70 s"
+                    },
+                    {
+                      "from": "gw",
+                      "kind": "note",
+                      "label": "needs a catalog instance at 75 s"
+                    }
+                  ],
+                  "faults": {
+                    "prompt_md": "Only the instance crashes. Which list is wrong when the gateway needs an instance at 75 seconds?",
+                    "outcomes": [
+                      "neither is wrong",
+                      "only the copy",
+                      "both are wrong"
+                    ],
+                    "predict": true,
+                    "points": [
+                      {
+                        "id": "a-after-20",
+                        "kind": "crash",
+                        "at": "i4",
+                        "after": 1,
+                        "label": "Just after the 20 s renewal",
+                        "outcome": "neither is wrong",
+                        "skip": [
+                          2,
+                          3,
+                          4,
+                          6,
+                          7
+                        ],
+                        "md": "The last renewal was at 20 seconds, so the registry drops the entry at 50. The gateway's copy was taken at 55, after that, and has no instance 4. At 75 the gateway chooses only among live instances. Both lists are right, and no call goes to instance 4."
+                      },
+                      {
+                        "id": "b-after-30",
+                        "kind": "crash",
+                        "at": "i4",
+                        "after": 2,
+                        "label": "Just after the 30 s renewal",
+                        "outcome": "only the copy",
+                        "skip": [
+                          3,
+                          4,
+                          6,
+                          7
+                        ],
+                        "md": "The last renewal was at 30, so the registry drops the entry at 60. But the gateway took its copy at 55, when instance 4 was still listed, and refreshes next at 85. At 75 the registry is right and the copy is wrong, so the next call can go to a dead instance."
+                      },
+                      {
+                        "id": "c-after-40",
+                        "kind": "crash",
+                        "at": "i4",
+                        "after": 3,
+                        "label": "Just after the 40 s renewal",
+                        "outcome": "only the copy",
+                        "skip": [
+                          4,
+                          6,
+                          7
+                        ],
+                        "md": "The registry drops the entry at 70, five seconds before the call. The copy from 55 still lists instance 4, and the next refresh is not until 85. The registry knows and the gateway does not, so a call can still go there."
+                      },
+                      {
+                        "id": "d-after-50",
+                        "kind": "crash",
+                        "at": "i4",
+                        "after": 4,
+                        "label": "Just after the 50 s renewal",
+                        "outcome": "both are wrong",
+                        "skip": [
+                          6,
+                          7
+                        ],
+                        "md": "The last renewal was at 50, so the entry stays until 80. At 75 the registry still lists a dead instance, and so does the gateway's copy, so a call can still go there."
+                      },
+                      {
+                        "id": "e-after-70",
+                        "kind": "crash",
+                        "at": "i4",
+                        "after": 7,
+                        "label": "Just after the 70 s renewal",
+                        "outcome": "both are wrong",
+                        "md": "The instance dies five seconds before the call, with its last renewal at 70, and the entry will not be dropped until 100. Both lists still say it is alive, so a call can still go there. Nothing could have known."
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-how-long-and-how-many-calls-01",
+              "block": {
+                "type": "prose",
+                "title": "How long, and how many calls",
+                "md": "Follow one crash. The last renewal reached the registry at 100 seconds, and the instance crashed at 107. The registry drops the entry at 130, 23 seconds after the crash. The gateway refreshed its copy at 114, before the drop, so the copy lists the instance until the next refresh at 144, 14 seconds after the drop: 37 seconds in all.\n\nNow the range. A crash falls anywhere in the 10 seconds after a renewal, so the registry's list is wrong for 20 to 30 seconds, the shape of the blind window in *Load balancers: what they do and why you need two*. The gateway's refresh can come just after the drop or a whole 30 seconds later, so a dead instance can be called for 20 to 60 seconds.\n\nAt a supposed 1,500 calls a second, spread evenly with no retries, one call in six goes to it. The second table is the cost of one crash."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-how-long-and-how-many-calls-11",
+              "block": {
+                "type": "compare",
+                "title": "Where each bound comes from",
+                "columns": [
+                  "Clock",
+                  "The list is wrong for",
+                  "Because"
+                ],
+                "rows": [
+                  [
+                    "The registry's",
+                    "20 to 30 s",
+                    "30 s from the last renewal, less 0 to 10 s"
+                  ],
+                  [
+                    "The gateway's copy",
+                    "0 to 30 s more",
+                    "refreshed every 30 s, so it can be a whole refresh late"
+                  ],
+                  [
+                    "Both together",
+                    "20 to 60 s",
+                    "the registry's wait, then the copy's"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-how-long-and-how-many-calls-12",
+              "block": {
+                "type": "compare",
+                "title": "What it costs, at a supposed 1,500 catalog calls a second",
+                "columns": [
+                  "Worked out",
+                  "Figure"
+                ],
+                "rows": [
+                  [
+                    "Calls a second to each of six instances",
+                    "250"
+                  ],
+                  [
+                    "Calls sent to the dead one, over 20 to 60 seconds",
+                    "5,000 to 15,000"
+                  ],
+                  [
+                    "Calls a second to each of the five left, once dropped",
+                    "300"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-taking-an-instance-away-01",
+              "block": {
+                "type": "prose",
+                "title": "Taking an instance away on purpose",
+                "md": "A planned removal looks like the easy case. At a quiet hour Bookbay takes one of its six catalog instances out of service, and the team chooses the moment, so nothing is a surprise. Four things have to happen, and in the right order no call fails at all. Every caller refreshes its copy at least once every 30 seconds, every refresh works, and a call arrives the moment it is sent."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-taking-an-instance-away-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-order-removal",
+                "form": "order",
+                "prompt_md": "Put the removal in the order that fails no call.",
+                "spec": {
+                  "items": [
+                    {
+                      "id": "r1",
+                      "md": "Deregister the instance from the registry"
+                    },
+                    {
+                      "id": "r2",
+                      "md": "Keep answering new calls for 30 seconds"
+                    },
+                    {
+                      "id": "r3",
+                      "md": "Refuse new calls and let those in progress finish"
+                    },
+                    {
+                      "id": "r4",
+                      "md": "Stop the instance"
+                    }
+                  ]
+                },
+                "explain_md": "Ask who still holds the old list at each step, and what that step would do to them."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-taking-an-instance-away-04",
+              "block": {
+                "type": "prose",
+                "md": "Deregistering starts the clock: each caller's next refresh drops the instance. But a copy can be 30 seconds old, so new calls still arrive for that long, and the instance must answer them. (A real team waits a little longer than 30 seconds, because a call sent from the last old copy may still be on its way.) Only then does it refuse new calls and let the ones in progress finish. Stopping straight away would fail up to 250 calls a second for 30 seconds: 7,500 at most.\n\nIt is the same move as with a DNS answer: lower the TTL, wait out the old one, then change."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-where-catalogs-instances-are-08",
+              "block": {
+                "type": "remember",
+                "ask": "Why can a caller still reach for an instance that is gone?",
+                "points": [
+                  "A crash sends no message, so the registry drops the entry only 30 seconds after its last renewal.",
+                  "A caller's copy refreshes on its own clock, so it can hold the entry up to one refresh longer.",
+                  "A planned removal deregisters first, then keeps answering until every copy has caught up."
+                ],
+                "pitfall": "Thinking the registry knows the moment an instance dies."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-the-caller-reads-the-registry-01",
+              "block": {
+                "type": "prose",
+                "title": "The caller reads the registry",
+                "md": "Using a registry to find an instance is **service discovery**, and it comes in two kinds. So far one caller has used the registry: the gateway, which keeps a copy of the list and picks a catalog instance for each call itself. That is **client-side discovery**: the caller reads the registry and chooses the instance. Because it chooses, it also runs the balancing rule, round robin or least connections, as in *Load balancing algorithms*.\n\nIt has a clear price, and every caller pays it. Each one needs code that reads the registry and chooses, so a team writing services in five languages needs that code five times. A caller that keeps a copy can also be a refresh behind, and different callers catch up at different times. In return there is no extra box and no extra hop: the call goes straight to the instance."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-a-box-between-01",
+              "block": {
+                "type": "prose",
+                "title": "A box between",
+                "md": "The other arrangement keeps the registry out of the callers' hands. In **server-side discovery** the caller sends every call to one fixed address, and a box there reads the registry and chooses the instance. Callers stay simple, in any language, and the registry code lives in one box.\n\nBookbay can build catalog either way. In *API gateways*, catalog's balancer chose among the six instances. If the gateway sends every catalog call to that balancer's fixed address, and the balancer reads the registry, the gateway is doing server-side discovery. If the gateway reads the list and chooses itself, as here so far, it is doing client-side discovery. To tell them apart, name the caller, then ask who reads the registry. One box can play both parts, depending on whose call you mean."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-a-box-between-11",
+              "block": {
+                "type": "compare",
+                "title": "The two ways, side by side",
+                "columns": [
+                  "",
+                  "Client-side discovery",
+                  "Server-side discovery"
+                ],
+                "rows": [
+                  [
+                    "Who reads the registry",
+                    "the caller itself",
+                    "a box between"
+                  ],
+                  [
+                    "Who chooses the instance",
+                    "the caller",
+                    "that box"
+                  ],
+                  [
+                    "The price",
+                    "code in every caller; any copy a caller keeps can lag",
+                    "one more box and hop, which must not fail"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-which-discovery-is-each-caller-01",
+              "block": {
+                "type": "prose",
+                "title": "Which discovery is each caller doing?",
+                "md": "Here are six callers Bookbay might run, none of them on a screen so far. In every case the list of instances comes from the registry. For each one, name the caller first, then ask who holds that list and chooses the instance."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-which-discovery-is-each-caller-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-discovery",
+                "form": "sort",
+                "prompt_md": "Which discovery is each caller doing?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "client",
+                      "label": "Client-side discovery"
+                    },
+                    {
+                      "id": "server",
+                      "label": "Server-side discovery"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "i1",
+                      "md": "The shipping service sends each catalog call to one name that always answers, however many instances there are, and never learns an instance's address",
+                      "bucket": "server",
+                      "why_md": "Whatever stands behind that name holds the list and chooses. Shipping never sees an address, so it reads nothing."
+                    },
+                    {
+                      "id": "i2",
+                      "md": "A nightly report job starts with the six catalog addresses on the registry's list and works through them in turn",
+                      "bucket": "client",
+                      "why_md": "The job holds the list and chooses each address itself, so the job does client-side discovery."
+                    },
+                    {
+                      "id": "i3",
+                      "md": "A search service keeps an open connection to every catalog instance and sends each call down the least busy one",
+                      "bucket": "client",
+                      "why_md": "Search holds the connections and picks the one to use. One connection per instance does not change who chooses."
+                    },
+                    {
+                      "id": "i4",
+                      "md": "A chat service only ever talks to a small proxy on its own machine, and its own code holds no list of instances",
+                      "bucket": "server",
+                      "why_md": "The list and the choice sit in the proxy, so the chat service never reads the registry, although the proxy runs beside it."
+                    },
+                    {
+                      "id": "i5",
+                      "md": "Calls from a billing job go through a front proxy that keeps its own copy of the registry's list and chooses the instance",
+                      "bucket": "server",
+                      "why_md": "The copy and the choice sit in the front proxy, so the billing job never reads the registry."
+                    },
+                    {
+                      "id": "i6",
+                      "md": "A library inside the reviews service reads the registry every 30 seconds and picks one catalog address for each request",
+                      "bucket": "client",
+                      "why_md": "The library is part of the caller, so the caller reads the list and chooses, however much balancing the library does."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-which-discovery-is-each-caller-04",
+              "block": {
+                "type": "prose",
+                "md": "In every case the first question was who the caller is, and the second was who holds the list and chooses. A name that always answers, a proxy on the same machine or a box in front does not make a call server-side by being there; it does so only when it, and not the caller, reads the list. And a library inside the caller is still the caller."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-dns-as-a-registrys-voice-01",
+              "block": {
+                "type": "prose",
+                "title": "DNS as a registry's voice",
+                "md": "Some registries can also answer DNS. Ask for `catalog.internal` and the answer holds the addresses on the registry's list. Every language can look up a name, so callers need no library.\n\nThe price is the cache, as in *DNS: how a name becomes an address, and why a change is never instant*. After a crash the registry can list the dead address for up to 30 seconds, and a cache that fetched it just before the drop can hand it out for a full TTL more. With a 300-second TTL that is 330 seconds, the same sum as in *DNS routing: one name, many answers, and what a failure costs*.\n\nTwo things outlive that. An application can keep an address longer than its TTL, and an open connection stays on the address it was opened to. A plain address record holds the address alone: no port, and no word on the instance's health."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-dns-as-a-registrys-voice-11",
+              "block": {
+                "type": "compare",
+                "title": "How long a dead address can still be handed out",
+                "columns": [
+                  "Way to find instances",
+                  "Up to"
+                ],
+                "rows": [
+                  [
+                    "A copy refreshed every 30 s",
+                    "60 s"
+                  ],
+                  [
+                    "DNS with a 30 s TTL",
+                    "60 s"
+                  ],
+                  [
+                    "DNS with a 300 s TTL",
+                    "330 s"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-if-the-registry-itself-fails-01",
+              "block": {
+                "type": "prose",
+                "title": "If the registry itself fails",
+                "md": "A registry is one more thing that can fail, and every lookup depends on it. So what do callers do? Those that keep the last list they received carry on with it. The known instances still answer, so calls to them keep working. But the copy can no longer change. A new instance cannot be found, and an instance that crashes is never dropped, so calls can keep going to it until the registry is back. A caller that asks on every call always had the newest list, at the price of a lookup each time. Now it has nothing to fall back on: its call fails as soon as its lookup does.\n\nSo a registry is not run as one box. It runs as several copies that agree on the list, so that it can lose one and carry on. How they agree is the subject of *Consensus in one idea: Raft and coordination services*."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-say-it-how-the-gateway-finds-catalog-01",
+              "block": {
+                "type": "prose",
+                "title": "Say it: how the gateway finds catalog",
+                "md": "Your turn. An interviewer asks about Bookbay's catalog. Say your answer as you would aloud, then meet the follow-up."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-say-it-how-the-gateway-finds-catalog-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-say-discovery",
+                "form": "open",
+                "prompt_md": "Bookbay's catalog instances come and go, and some of them crash. How does the gateway find them, and what can go wrong? Cover a crash, a planned stop, and the registry itself being down. Answer in a few sentences.",
+                "spec": {
+                  "lines": 5,
+                  "rubric": [
+                    {
+                      "id": "registry",
+                      "md": "Says instances register and renew, the registry drops one 30 seconds after its last renewal, and the gateway keeps a copy."
+                    },
+                    {
+                      "id": "crash",
+                      "md": "Says a crash is not announced, so a dead instance can be called for 20 to 60 seconds, about one call in six."
+                    },
+                    {
+                      "id": "planned",
+                      "md": "Says a planned stop deregisters first, keeps answering until the copies refresh, lets calls in progress finish, then stops."
+                    },
+                    {
+                      "id": "down",
+                      "md": "Says that with the registry down callers keep their last list, and the registry itself runs as several copies."
+                    }
+                  ],
+                  "model_md": "Catalog's instances register and renew every 10 seconds, and the registry drops one 30 seconds after its last renewal. The gateway keeps a copy, refreshes it every 30 seconds and picks the instance itself, so that is client-side discovery. A crash is not announced, so a dead instance can be called for 20 to 60 seconds, and about one call in six goes to it unless a retry rescues a call that is safe to repeat. For a planned stop I deregister first, keep answering until every copy has refreshed, let calls in progress finish, then stop. If the registry is down, the gateway uses its last list: known instances work, but new ones are not found and dead ones are not dropped. The registry runs as several copies.",
+                  "pushback": {
+                    "md": "Why not just use DNS for this?",
+                    "model_md": "DNS can work: some registries answer DNS, and every language can look up a name, so callers need no registry library. But a cache holds each answer for its TTL, and some applications keep an address longer, so a dead address can be handed out for up to 30 seconds plus the TTL: 330 seconds with a 300-second TTL, against 20 to 60 with a refreshed copy. And a plain address record carries no port and no health. A shorter TTL narrows the gap, at the cost of more lookups."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-bookbays-whole-edge-01",
+              "block": {
+                "type": "prose",
+                "title": "Bookbay's whole edge",
+                "md": "Here is the whole edge, as boxes and jobs. Each box exists because of a problem the one before it exposed. Every cover left one region, so edge sites hold copies near readers and the origin answers only the misses.\n\nMost of the API belongs to one reader, so it cannot be kept at the edge and gets one front door, which must run as two copies because every call crosses it. Whichever box chooses among a service's instances needs a current list, so a registry keeps it true, and runs as several copies of itself. In this lesson that box is the gateway; the unit's capstone asks you again which it is.\n\nHow the boxes connect is yours to draw in the capstone. The table only says what each is for."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-bookbays-whole-edge-11",
+              "block": {
+                "type": "compare",
+                "title": "The boxes, and the problem each answers",
+                "columns": [
+                  "Box",
+                  "Its job",
+                  "The problem it answers"
+                ],
+                "rows": [
+                  [
+                    "Edge sites",
+                    "hold copies of covers near readers",
+                    "28.8 Gbps of covers would leave one region"
+                  ],
+                  [
+                    "Origin",
+                    "holds every original; answers the misses",
+                    "200,000 covers, 40 GB, one copy of each"
+                  ],
+                  [
+                    "API gateway, two copies",
+                    "one address for the API; checks who is calling",
+                    "five services, and every call crosses it"
+                  ],
+                  [
+                    "A balancer, or the gateway itself",
+                    "chooses one instance of a service",
+                    "catalog runs six identical instances"
+                  ],
+                  [
+                    "Registry, several copies",
+                    "keeps the list of live instances true",
+                    "instances change address several times a day"
+                  ],
+                  [
+                    "Services and their instances",
+                    "hold the records; decide what a reader may do",
+                    "carts and orders belong to one reader"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-what-you-hold-now-01",
+              "block": {
+                "type": "prose",
+                "title": "What you hold now",
+                "md": "Bookbay's edge is built: copies near readers for the covers, one front door for the API, and a registry that keeps the list of each service's instances true. You can now say how a caller finds instances that come and go, how long a dead one can still be called and where each part of that comes from, why a planned removal can fail nothing, and which side reads the registry.\n\nOne line on Bookbay's card is still loose: each client may make 100 requests a minute, counted by one box. The gateway is that box, until there are two copies of it. *Rate limiting: why and where* starts there. Before it, draw Bookbay's whole edge once on your own in the capstone."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "How does the gateway find catalog's instances, and how stale can its list be?",
+                "points": [
+                  "A registry is a live list: instances register, renew and deregister, and it drops one that stops renewing.",
+                  "A crash is not an edit: a dead instance can be called for 20 to 60 seconds in this model.",
+                  "Name the caller, then ask who reads the registry: the caller (client-side) or a box between (server-side)."
+                ],
+                "pitfall": "Believing the registry knows the instant an instance dies, or that removing one on purpose must fail calls."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "How a registry notices a dead instance",
+                "md": "In this lesson it waits for renewals to stop. A renewal message is one kind of heartbeat. Some discovery systems also, or instead, probe each instance, with a request to a health address, as a balancer probes a server. A probe tells you only what its check asked. A check that merely asks \"are you running?\" can pass for an instance that is stuck and cannot do any real work. The wait before a drop is a choice either way, and *Health checks and heartbeats* compares the two in depth. Settings differ between registries, so check yours rather than trusting this lesson's supposed numbers."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Shorter settings, and what they cost",
+                "md": "The longest window is the drop time plus the refresh time, so shortening either shortens it. The price is on the other side. Renewals every second and a drop after three seconds mean more messages for the registry and a risk that an instance that is slow, not dead, misses its renewals and is dropped by mistake. With this lesson's settings, a copy refreshed every second asks the registry 30 times as often as one refreshed every 30 seconds, and every caller does it. Settings are a trade between how stale a list may be and how much traffic and how many false alarms you accept."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "A call that reaches a dead instance",
+                "md": "A caller that sees the call fail can try another instance, which turns many failures into slow calls (*Retries with exponential backoff and jitter*). That is safe only when repeating the call does no harm: asking for a cover is, charging a card twice is not. A slow call to a dead address can also hold a caller's threads for a long time (*Timeouts and cascading failures*). A caller that always picks the instance with the fewest open calls can even send a dead one more than its share: its calls fail at once, so it keeps looking idle. Neither retries nor timeouts change how long the instance stays listed; they change what the caller sees while it is."
+              }
+            },
+            {
+              "id": "blk-sd-service-discovery-deeper4-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Saying it in an interview",
+                "md": "\"Instances register and renew, and the registry drops one 30 seconds after its last renewal. A crash is not announced, so for the drop time plus one refresh a dead instance can still be called: 20 to 60 seconds at these settings. A planned removal deregisters first and waits out the copies. The gateway reads the registry itself, so that is client-side discovery. The registry runs as several copies.\" Then the push: \"Why not DNS?\" \"It caches for its TTL, and a plain address record has no port or health.\" Say the settings were supposed, and never how much anything saves."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
