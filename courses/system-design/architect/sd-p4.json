@@ -409,21 +409,21 @@
       "id": "sd-read-write-through",
       "title": "Read-through and write-through caching",
       "size": "standard",
-      "est_min": 28,
+      "est_min": 42,
       "section": "write-strategies",
       "mode_hint": "quiz",
       "kcs": [
         {
           "id": "kc-read-through",
-          "statement": "With read-through, the application reads only from the cache, and on a miss the cache itself loads the value from the database."
+          "statement": "With read-through, the caller asks one place, and the library inside the service (or a cache that loads) gets a missing value from the database; the hit ratio, the copy and the TTL are the same as cache-aside."
         },
         {
           "id": "kc-write-through",
-          "statement": "With write-through, each write goes through the cache, which synchronously persists it to the database before acknowledging; the cache matches the database only if every writer uses this path, writes to a key are applied in the same order to both, and a failed database write is not left in the cache."
+          "statement": "With write-through, the library saves in the database, keeps the new value in the cache and then tells the caller; a change you were told about is never lost, but another writer, two crossing changes, a slow reader or a missing keep can still leave an old copy."
         },
         {
           "id": "kc-write-through-cost",
-          "statement": "Write-through adds write latency because each write touches both stores, and it fills the cache with data that may never be read, so it is often paired with a TTL."
+          "statement": "Write-through waits for the cache too and copies every written item, even one that is never read; use it for writes that are read soon after they are written, and give every copy a TTL."
         }
       ],
       "serves": [
@@ -433,6 +433,10 @@
         }
       ],
       "requires": [
+        {
+          "topic": "sd-cache-layers",
+          "reason": "The lesson starts from what this one ends with"
+        },
         {
           "topic": "sd-cache-aside",
           "reason": "Read-through and write-through are defined by contrast with who loads the data in cache-aside"
@@ -446,13 +450,14 @@
         "sd-write-behind-around"
       ],
       "introduces": [
+        "library",
         "read-through",
         "write-through"
       ],
       "uses": [
         "cache-aside",
-        "cache miss",
-        "ttl"
+        "record read",
+        "time to live"
       ],
       "sources": [
         {
@@ -495,21 +500,21 @@
       "id": "sd-write-behind-around",
       "title": "Write-behind and write-around",
       "size": "standard",
-      "est_min": 28,
+      "est_min": 37,
       "section": "write-strategies",
       "mode_hint": "quiz",
       "kcs": [
         {
           "id": "kc-write-behind",
-          "statement": "With write-behind (write-back), a write is acknowledged once it is in the cache and is flushed to the database asynchronously later, giving low write latency but losing unflushed writes if the cache fails."
+          "statement": "Explain what write-behind tells the writer and what it does not, how much a stop of the cache machine loses and what sets it, and choose a flush interval from a promise."
         },
         {
           "id": "kc-write-around",
-          "statement": "With write-around, writes go directly to the database and bypass the cache, so the cache fills only on reads and recently written data misses on its first read."
+          "statement": "Explain why write-around fits data that is written once and seldom read, what the first reader pays, and that a copy that already exists stays until its TTL ends."
         },
         {
           "id": "kc-write-pattern-fit",
-          "statement": "Write-behind suits write-heavy data that tolerates some loss, such as view counters; write-around suits data written once and rarely re-read, such as logs."
+          "statement": "For a stream of changes you have not seen, decide how to write it by asking what is lost if a machine stops, and who would mind, and defend the decision."
         }
       ],
       "serves": [],
@@ -519,17 +524,20 @@
           "reason": "Both are taught as variations on the write-through write path"
         }
       ],
-      "suggests": [],
+      "suggests": [
+        "sd-cache-invalidation-ttl"
+      ],
       "confusable_with": [
         "sd-read-write-through"
       ],
       "introduces": [
+        "flusher",
         "write-behind",
         "write-around"
       ],
       "uses": [
         "write-through",
-        "cache miss"
+        "cache-aside"
       ],
       "sources": [
         {
@@ -568,13 +576,13 @@
       "id": "sd-refresh-ahead",
       "title": "Refresh-ahead caching",
       "size": "micro",
-      "est_min": 10,
+      "est_min": 30,
       "section": "write-strategies",
       "mode_hint": "quiz",
       "kcs": [
         {
           "id": "kc-refresh-ahead",
-          "statement": "Refresh-ahead reloads a frequently read entry before its TTL expires, so readers do not pay miss latency, but it wastes database work when it refreshes entries nobody reads again."
+          "statement": "Refresh-ahead serves a copy that is near the end of its TTL (after 80% of the TTL has passed) at once and reloads a new copy in the background: a key read nearly all the time stops making readers wait, at the cost of more database reads (a quarter more at 80% for such a key) and wasted reloads on keys rarely read; it writes nothing and does not make values newer."
         }
       ],
       "serves": [],
@@ -584,7 +592,9 @@
           "reason": "Refresh-ahead is defined relative to TTL expiry"
         }
       ],
-      "suggests": [],
+      "suggests": [
+        "sd-cache-aside"
+      ],
       "confusable_with": [
         "sd-read-write-through"
       ],
@@ -592,9 +602,9 @@
         "refresh-ahead"
       ],
       "uses": [
-        "ttl",
-        "cache miss",
-        "latency"
+        "time to live",
+        "library",
+        "cache-aside"
       ],
       "sources": [
         {
@@ -627,19 +637,19 @@
     },
     {
       "id": "sd-choose-cache-strategy",
-      "title": "Choosing a cache strategy from the read/write ratio",
+      "title": "Choosing a cache strategy",
       "size": "standard",
-      "est_min": 20,
+      "est_min": 47,
       "section": "write-strategies",
       "mode_hint": "quiz",
       "kcs": [
         {
           "id": "kc-strategy-by-ratio",
-          "statement": "For a read-heavy workload (for example 100 reads per write) cache-aside or read-through with a TTL is the default; when a user must see their own write immediately, the design must add an explicit read-your-writes mechanism, such as routing every write through write-through or invalidating the key before acknowledging the write."
+          "statement": "Before choosing, ask three questions of the data: how old may an answer be (and, with the clocks of every place a copy passes added, what the shared cache may keep); what may be lost if a machine stops (zero, or rate × flush interval; zero rules write-behind out); must the writer see their own change at once (then own reads go to the database that took the write, past every nearer copy, for the window, or reads and stores carry versions; both need a database that has taken the write by the time the person is told). The read-to-write ratio says only whether copies pay."
         },
         {
           "id": "kc-strategy-statement",
-          "statement": "A complete cache choice names the pattern, the TTL and the staleness cost, and ties each to the stated read-to-write ratio and freshness requirement."
+          "statement": "A whole choice names the read pattern, the write pattern (with the flush interval if there is one), the TTL and how old a reader may see an answer, what may be lost, and how a writer sees their own change, each tied to a fact; and where two answers can be defended it says what would settle it."
         }
       ],
       "serves": [
@@ -658,25 +668,33 @@
           "reason": "The choice compares cache-aside, read-through and write-through"
         },
         {
+          "topic": "sd-write-behind-around",
+          "reason": "The lesson starts from what this one ends with"
+        },
+        {
           "topic": "sd-cache-invalidation-ttl",
           "reason": "Each choice states a TTL and staleness bound"
         }
       ],
       "suggests": [
-        "sd-requirements",
-        "sd-write-behind-around"
+        "sd-refresh-ahead",
+        "sd-cache-layers"
       ],
       "confusable_with": [],
       "introduces": [
-        "read-your-writes"
+        "read-your-writes",
+        "nearer copy",
+        "the window",
+        "a version",
+        "a whole choice"
       ],
       "uses": [
-        "read-to-write ratio",
         "cache-aside",
         "read-through",
         "write-through",
-        "ttl",
-        "stale data"
+        "write-behind",
+        "write-around",
+        "read-to-write ratio"
       ],
       "sources": [
         {
