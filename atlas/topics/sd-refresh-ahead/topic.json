@@ -1,22 +1,25 @@
 {
   "schema": "adhy.topic/2",
   "id": "sd-refresh-ahead",
-  "version": 1,
+  "version": 2,
   "title": "Refresh-ahead caching",
   "size": "micro",
-  "est_min": 10,
+  "est_min": 30,
   "kcs": [
     {
       "id": "kc-refresh-ahead",
-      "version": 1,
-      "statement": "Refresh-ahead reloads a frequently read entry before its TTL expires, so readers do not pay miss latency, but it wastes database work when it refreshes entries nobody reads again."
+      "version": 2,
+      "statement": "Refresh-ahead serves a copy that is near the end of its TTL (after 80% of the TTL has passed) at once and reloads a new copy in the background: a key read nearly all the time stops making readers wait, at the cost of more database reads (a quarter more at 80% for such a key) and wasted reloads on keys rarely read; it writes nothing and does not make values newer."
     }
   ],
-  "mode_hint": "quiz",
+  "mode_hint": "prediction",
+  "mode": "prediction",
   "requires": [
     "sd-cache-invalidation-ttl"
   ],
-  "suggests": [],
+  "suggests": [
+    "sd-cache-aside"
+  ],
   "confusable_with": [
     "sd-read-write-through"
   ],
@@ -24,17 +27,1001 @@
     "refresh-ahead"
   ],
   "uses": [
-    "ttl",
-    "cache miss",
-    "latency"
+    "time to live",
+    "library",
+    "cache-aside"
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-refresh-saves-reads",
+      "statement": "Refresh-ahead saves the database reads, because there are no misses.",
+      "tags": [
+        "kc-refresh-ahead"
+      ]
+    },
+    {
+      "id": "mc-refresh-fresher",
+      "statement": "Refresh-ahead makes values newer than a plain TTL would.",
+      "tags": [
+        "kc-refresh-ahead"
+      ]
+    },
+    {
+      "id": "mc-refresh-helps-all",
+      "statement": "Refresh-ahead helps every key as much as it helps a key read all the time.",
+      "tags": [
+        "kc-refresh-ahead"
+      ]
+    },
+    {
+      "id": "mc-refresh-cycle-restarts",
+      "statement": "After a renewal, the next renewal falls ten minutes after the first copy was stored.",
+      "tags": [
+        "kc-refresh-ahead"
+      ]
+    },
+    {
+      "id": "mc-refresh-many-start",
+      "statement": "Every reader who asks near the end of a copy starts their own renewal.",
+      "tags": [
+        "kc-refresh-ahead"
+      ]
+    },
+    {
+      "id": "mc-refresh-cache-machine",
+      "statement": "The cache machine renews its own copies; the service's library does not fetch them.",
+      "tags": [
+        "kc-refresh-ahead"
+      ]
+    },
+    {
+      "id": "mc-refresh-failed-error",
+      "statement": "A failed or stopped renewal gives readers an error or loses data.",
+      "tags": [
+        "kc-refresh-ahead"
+      ]
+    },
+    {
+      "id": "mc-refresh-no-ttl",
+      "statement": "Refresh-ahead removes the need for a TTL or a delete.",
+      "tags": [
+        "kc-refresh-ahead"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "refresh-ahead",
+      "md": "Serving a copy that is near the end of its TTL at once, in 2 ms, and reloading a new copy in the background so the next reader finds a new one."
+    }
+  ],
+  "format": "clear-explanation",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-six-an-hour",
+      "form": "pick",
+      "prompt_md": "Book 812 is opened 100 times a second, and its copy is kept 10 minutes. About how many times an hour does the library read the database for it?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Once, because one library now loads the book for every service",
+            "why_md": "The library changed who loads. A copy still ends every ten minutes."
+          },
+          {
+            "id": "b",
+            "md": "About 6 times, once each time a copy has run out",
+            "why_md": "Yes: 3,600 seconds ÷ 600 seconds. One reader's miss loads it again each time.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "About 360,000 times, once for every reader",
+            "why_md": "Only a miss reads the database. A hit is answered from the copy."
+          }
+        ]
+      },
+      "explain_md": "The library changed who loads a missing copy, not how often a copy runs out."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-ttl-clock",
+      "form": "pick",
+      "prompt_md": "A copy of a price is kept for ten minutes. When does its ten minutes start?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "When the price was last changed in the database",
+            "why_md": "The cache can't see the database. The clock belongs to the copy."
+          },
+          {
+            "id": "b",
+            "md": "When the copy was stored in the cache",
+            "why_md": "Yes: a TTL counts from the store, which is why a new copy gets a new ten minutes.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "When the copy was last read",
+            "why_md": "Reading a copy doesn't restart it. A busy copy ends on time like a quiet one."
+          }
+        ]
+      },
+      "explain_md": "A TTL counts from when the copy was stored, not from the change or the last read."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-the-reader-who-comes-next",
+      "title": "The reader who comes next",
+      "layout": "wide",
+      "md": "*Write-behind and write-around* ended with a copy that ends on time and still makes one reader wait for the database. Here is how that looks for one copy.\n\nBook 812's copy is stored, and for ten minutes it does its job: 100 readers a second ask for the book, and each gets the copy in 2 ms. Then the ten minutes end, and the cache lets the copy go, exactly as a TTL promises. The next reader to ask finds nothing, so the library reads the database, stores a new copy for another ten minutes and hands over the book: 2 ms + 10 ms = 12 ms. Everybody after that gets the new copy in 2 ms.\n\nLook at who paid. The book is opened 360,000 times an hour, and 6 of those readers, one in 60,000, wait the extra 10 ms. Nothing sets them apart: they asked at the moment a copy ended, and that is all. Nobody did anything wrong, and nothing is broken.\n\nFor one book the price is small: 6 waits of 10 ms an hour come to 60 ms. But not every copy is quick to rebuild. Suppose the home page's list of top sellers takes two seconds to build from the database (suppose: five queries and a sort), and Bookbay keeps a copy of it for ten minutes like the rest. Then the reader at the end of each ten minutes waits two seconds, where everybody else waits two milliseconds. Could the cache renew a copy before it ends, so that nobody is standing at the drop?",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-age-plain",
+          "kind": "chart",
+          "title": "Book 812's copy, as a reader meets it",
+          "caption_md": "Every ten minutes the copy ends and the next reader loads a new one.",
+          "alt": "A line chart of the age of book 812's copy as a reader gets it, over 24 minutes. It climbs straight from 0 to 10 minutes, drops straight to 0 at minute 10, climbs again to 10 at minute 20, drops to 0, and is at 4 minutes at minute 24. At each drop a reader waits 12 ms.",
+          "spec": {
+            "type": "line",
+            "x": {
+              "label": "Time since stored",
+              "unit": "minutes",
+              "min": 0,
+              "max": 24
+            },
+            "y": {
+              "label": "Age of the copy",
+              "unit": "minutes",
+              "min": 0,
+              "max": 12
+            },
+            "series": [
+              {
+                "label": "Copy's age",
+                "points": [
+                  [
+                    0,
+                    0
+                  ],
+                  [
+                    10,
+                    10
+                  ],
+                  [
+                    10,
+                    0
+                  ],
+                  [
+                    20,
+                    10
+                  ],
+                  [
+                    20,
+                    0
+                  ],
+                  [
+                    24,
+                    4
+                  ]
+                ]
+              }
+            ],
+            "annotations": [
+              {
+                "x": 10,
+                "y": 0,
+                "label": "a reader waits 12 ms"
+              },
+              {
+                "x": 20,
+                "y": 0,
+                "label": "a reader waits 12 ms"
+              }
+            ]
+          }
+        },
+        {
+          "type": "callout",
+          "kind": "tip",
+          "title": "One tooth, one copy's life",
+          "md": "Each tooth is one copy's life, seen from a reader's side. The line climbs as the copy gets older. At the top the ten minutes are up, and it drops to zero: one reader found no copy, waited, and loaded a new one."
+        }
+      ]
+    },
+    {
+      "id": "s-who-would-renew-it",
+      "title": "Who would renew it?",
+      "guess": true,
+      "layout": "wide",
+      "md": "Look at the last two minutes of that copy. At minute eight the copy is still perfectly good: it has two of its ten minutes left, and a reader who is given it gets the right book. The trouble starts only at minute ten. So what if the cache did not wait for the end? Imagine that a reader who asks when the copy has lived eight minutes is given the old copy at once, as usual, and that somebody goes to the database for a new copy while that reader is already on their way. The new copy is stored with its own ten minutes, and when the old one would have ended, there is nothing left to end.\n\nTwo things have to be true for that to work. The reader must not wait for the database, so the fetching happens after the reader has the answer. And somebody has to do it. You know every machine that could: the plain cache machine, which holds copies and does nothing else; the library, which runs inside each service and reads the database when a copy is missing; and the database, which answers when it is asked.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-guess-who-renews",
+        "form": "pick",
+        "prompt_md": "Guess first: there are no marks. A reader's request reaches the library when the copy has lived eight minutes, and the reader is given the old copy. Who goes to the database for the new one?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "The database, which sends a new copy when it sees the old one is 8 minutes old",
+              "why_md": "A database answers when it is asked. It doesn't know which copies a cache holds, or how old they are."
+            },
+            {
+              "id": "b",
+              "md": "The cache machine, which holds the copy and so renews it",
+              "why_md": "The cache machine is the plain one: it holds what it is given and never reads the database.",
+              "misconception": "mc-refresh-cache-machine"
+            },
+            {
+              "id": "c",
+              "md": "The library, in the service handling the request, after it has answered",
+              "why_md": "Yes: it is the one that already reads the database for a missing copy.",
+              "correct": true
+            },
+            {
+              "id": "d",
+              "md": "The reader's page, which asks the database again once it has the book",
+              "why_md": "A page has no way to the database or to the cache's copy, and every reader would do it."
+            }
+          ]
+        },
+        "explain_md": "Only the program that already reads the database on a miss can fetch the new copy."
+      },
+      "after_md": "The library, in the service that took the reader's request. It is the one program that already reads the database for a missing copy, and the reader's request has just reached it. So after it has answered the reader, the same program does the one thing it knows how to do: it reads the database and stores a new copy. The cache machine stays plain. The database is asked for a book, as always, and has no idea why.\n\nThat settles who. Now for what each reader sees, and how a hundred readers a second don't all start doing it at once."
+    },
+    {
+      "id": "s-one-read-at-minute-eight",
+      "title": "One read at minute eight",
+      "introduces": [
+        "refresh-ahead"
+      ],
+      "layout": "wide",
+      "md": "Here is one reader of book 812 asking 8 minutes 3 seconds after the copy was stored, and then the next one, a minute later. Play it one message at a time, and notice three things: when the first reader is answered, who talks to the database, and what the second reader is given.\n\nThree things are supposed. The cache machine hands over each copy together with the time it was stored. The first library to ask once a copy has lived eight of its ten minutes is told, in the same trip, “you renew it”; the libraries that ask after it are not. And the cache machine can do that in one step: it marks the copy as being renewed (the note), and the note lasts 5 seconds, so a renewal that never finishes does not block another try for ever. That is what stops a hundred readers a second from each starting a renewal. That crowd, and what else can be done about it, is the story of *Hot keys and the thundering herd*. The eight minutes is a setting, and we suppose this one.\n\nThis is called **refresh-ahead**: a copy that is near its end is renewed before it ends. Readers who ask while the renewal runs are given the old copy, which is still valid, and none of them starts another renewal. The new copy's ten minutes start when it is stored, so the next renewal falls eight minutes after that, not ten after the first. A cache product that loads copies by itself runs the same steps inside the product; the program that gets the reader's request is then the product.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-one-refresh",
+          "kind": "sequence",
+          "title": "A reader near the end, and the next",
+          "start": 1,
+          "caption_md": "The first reader is answered in 2 ms; the library reads the database after that, and the next reader is given the new copy.",
+          "alt": "A catalog service calls the library, which asks the cache machine for book 812. The copy is past eight minutes, so the cache returns it, tells the library to renew it, and the library answers the reader in 2 ms. The library then reads the database and stores a new copy for ten minutes. A minute later the next reader gets that new copy, one minute old, in 2 ms; nothing is renewed.",
+          "pauses": [
+            {
+              "before": 8,
+              "note_md": "A minute later. Book 812 is read a hundred times a second, so another reader is already on the way. Watch which copy it is given."
+            }
+          ],
+          "spec": {
+            "participants": [
+              {
+                "id": "ct",
+                "label": "Catalog",
+                "sub": "calls the library"
+              },
+              {
+                "id": "lb",
+                "label": "Library",
+                "sub": "inside the catalog"
+              },
+              {
+                "id": "ca",
+                "label": "Cache machine",
+                "sub": "plain"
+              },
+              {
+                "id": "db",
+                "label": "Database"
+              }
+            ],
+            "messages": [
+              {
+                "from": "ct",
+                "to": "lb",
+                "label": "get book 812",
+                "detail": "Copy stored 8 minutes 3 seconds ago."
+              },
+              {
+                "from": "lb",
+                "to": "ca",
+                "label": "got book 812?"
+              },
+              {
+                "from": "ca",
+                "to": "lb",
+                "kind": "reply",
+                "label": "the copy; renew it",
+                "detail": "2 ms. Past eight minutes; notes it for renewal."
+              },
+              {
+                "from": "lb",
+                "to": "ct",
+                "kind": "reply",
+                "label": "the copy: price 20",
+                "detail": "Reader answered: hit, 2 ms; old copy valid 1:57."
+              },
+              {
+                "from": "lb",
+                "to": "db",
+                "label": "read book 812",
+                "detail": "New thread in the catalog's library; reader not waiting."
+              },
+              {
+                "from": "db",
+                "to": "lb",
+                "kind": "reply",
+                "label": "the record: price 20",
+                "detail": "10 ms in all."
+              },
+              {
+                "from": "lb",
+                "to": "ca",
+                "label": "store it, ten minutes",
+                "detail": "New copy, new ten minutes; replaces old, clears note."
+              },
+              {
+                "from": "ct",
+                "to": "lb",
+                "label": "get book 812",
+                "detail": "9 minutes 3 seconds after the first store."
+              },
+              {
+                "from": "lb",
+                "to": "ca",
+                "label": "got book 812?"
+              },
+              {
+                "from": "ca",
+                "to": "lb",
+                "kind": "reply",
+                "label": "copy, one minute old",
+                "detail": "2 ms. One minute old; nothing renewed."
+              }
+            ],
+            "frames": [
+              {
+                "kind": "group",
+                "label": "THE FIRST READER",
+                "from": 1,
+                "to": 7
+              },
+              {
+                "kind": "group",
+                "label": "A MINUTE LATER",
+                "from": 8,
+                "to": 10
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-the-same-ten-minutes-twice",
+      "title": "The same ten minutes, twice",
+      "layout": "wide",
+      "md": "Here is the age of the copy a reader is given for book 812, over 24 minutes. Time runs along the bottom, and the height is how many minutes old the copy is. The **blue** line is the plain case from the first picture: the copy ages for ten minutes and is replaced, and at every drop a reader waited. The **orange** line is refresh-ahead, and the slider says after how many minutes the copy is renewed. At 10 minutes it is off, and the orange line lies exactly on the blue one (the two curves coincide).\n\nThis picture is for a key that always has a reader in its last stretch, like book 812. The other keys come after it.",
+      "blocks": [
+        {
+          "type": "visual",
+          "id": "v-same-ten-minutes",
+          "widget": "plot",
+          "title": "One copy, with and without refresh-ahead",
+          "goal_md": "Slide Refresh after and watch the orange line.",
+          "alt": "A line chart of the age of one hot copy over 24 minutes. The blue line is the plain case: it climbs to 10 minutes and drops to 0 every 10 minutes. The orange line is refresh-ahead: it climbs to the slider's setting and drops there, repeating. A slider sets the setting from 4 to 10 minutes; at 10 it is off and the two lines lie on each other.",
+          "params": {
+            "x": {
+              "label": "Minutes",
+              "min": 0,
+              "max": 24
+            },
+            "y": {
+              "label": "Age of the copy (minutes)",
+              "min": 0,
+              "max": 12
+            },
+            "sliders": [
+              {
+                "name": "after",
+                "label": "Refresh after (minutes)",
+                "min": 4,
+                "max": 10,
+                "step": 1,
+                "value": 10
+              }
+            ],
+            "curves": [
+              {
+                "label": "Without refresh-ahead (minutes old)",
+                "expr": "x - 10*floor(x/10)"
+              },
+              {
+                "label": "With refresh-ahead (minutes old)",
+                "expr": "x - after*floor(x/after)"
+              }
+            ]
+          },
+          "tasks": [
+            {
+              "id": "t1",
+              "prompt": "Say first: not counting the copy at minute 0, how many times is the copy loaded again in these 24 minutes without refresh-ahead, and with it set to 8? Then set Refresh after to 8.",
+              "when": {
+                "all": [
+                  {
+                    "var": "after",
+                    "op": "==",
+                    "value": 8
+                  }
+                ]
+              },
+              "aha_md": "Three reloads with refresh-ahead (at 8, 16 and 24 minutes) and two without (at 10 and 20): the orange curve drops once more at the right edge. The orange copy is never older than 8 minutes, and no reader stands at a drop. The price is the third reload."
+            },
+            {
+              "id": "t2",
+              "prompt": "Now find the setting at which the database reads book 812 twelve times an hour. Without refresh-ahead it reads it 6 times an hour.",
+              "when": {
+                "all": [
+                  {
+                    "var": "after",
+                    "op": "==",
+                    "value": 5
+                  }
+                ]
+              },
+              "aha_md": "After 5 minutes the copy is reloaded every 5 minutes instead of every 10: 60 minutes ÷ 5 minutes = 12 reads an hour against 60 ÷ 10 = 6. At 6 minutes it reloads 10 times an hour, not 12; the fourth drop in this picture comes at minute 24, where the picture ends. The setting is a price: choose the latest one whose last two minutes still have a reader nearly always."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-what-it-costs-and-buys",
+      "title": "What it costs, and what it buys",
+      "layout": "wide",
+      "md": "What did eight minutes cost? A copy of book 812 is now reloaded every 8 minutes, not every 10, so in an hour the database is asked for it 3,600 ÷ 480 = 7.5 times, against 3,600 ÷ 600 = 6. That is 1.5 more, a quarter more. Every one of those reads is a reload that a plain cache would not have made yet. Refresh-ahead does not save the database anything; it spends some of the database's work early, so that no reader stands at the end.\n\nAnd what did it buy? Nobody stands at the end any more. For book 812 the wait was 10 ms, 6 times an hour: 60 ms in all. That is nothing, and it is fair to say so. For this book you would hardly bother. We will come back to the copy that takes two seconds.\n\nOne side effect of the setting: at 8 minutes, a copy read all the time is never older than eight minutes, because it is replaced sooner. That is not the point, and it holds for a key that somebody reads in its last two minutes; a copy nobody reads in time still lives its ten."
+    },
+    {
+      "id": "s-a-quieter-book",
+      "title": "A quieter book",
+      "guess": true,
+      "layout": "wide",
+      "md": "Now a quieter book. Suppose a book is read about once an hour, at random moments, the way many books in the catalogue are. Refresh-ahead is on for it just as for book 812: a reader who arrives in the last two minutes of a copy's ten gets the old copy and starts a renewal, and the readers who come after it while the renewal runs do not. Think of many hours of this book, and what is different compared with refresh-ahead off.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-guess-quiet-book",
+        "form": "pick",
+        "prompt_md": "Guess first: there are no marks. What does refresh-ahead do for this book?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "It spares its readers the wait at the end of a copy, as for book 812, for a few more reads",
+              "why_md": "For book 812 a reader was always there to start the renewal. Here somebody has to arrive in one particular two minutes.",
+              "misconception": "mc-refresh-helps-all"
+            },
+            {
+              "id": "b",
+              "md": "It changes almost nothing: the database reads and the waits stay about the same",
+              "why_md": "Yes: almost always nobody is in the last two minutes.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "It makes the database read the book far more often, because every reader starts a renewal",
+              "why_md": "Only a reader in the last two minutes starts one, and only one for each copy.",
+              "misconception": "mc-refresh-many-start"
+            },
+            {
+              "id": "d",
+              "md": "It spares the database reads, because copies are renewed instead of dropped and loaded again",
+              "why_md": "A renewal is itself a database read. Nothing is spared.",
+              "misconception": "mc-refresh-saves-reads"
+            }
+          ]
+        },
+        "explain_md": "A renewal needs a reader in the last two minutes, and for this book a reader rarely comes then."
+      },
+      "after_md": "It changes almost nothing. Over a hundred hours, the database reads this book about 86 times without refresh-ahead and about 88 times with it; about 86 readers wait at the end of a copy, and about 85 with it. Almost nobody arrives in the last two minutes: the chance is about 3 in 100 copies, 3%. Nearly always the copy ends with nobody in the window, and the next reader, who comes much later, waits 12 ms as before."
+    },
+    {
+      "id": "s-who-is-there-in-the-last-two-minutes",
+      "title": "Who is there in the last two minutes?",
+      "layout": "wide",
+      "md": "What decides is whether a reader is in the window, the last two minutes of a copy's ten. Here are three books, each read at random moments, with ten-minute copies and a renewal after eight. Each line is half an hour from a model. The dots are readers, and the last two minutes of each copy are shaded. A copy begins when a reader finds none, or when a renewal stores one. Look at every shaded part and ask one thing: is there a dot in it?",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-who-is-there",
+          "kind": "image",
+          "title": "Who is there in the last two minutes?",
+          "caption_md": "Each bar is one copy's ten minutes. Where two bars overlap, a renewal stored the next copy before the old one had ended. Book 812 has far more readers than anybody could draw; its dots only say that somebody is always there.",
+          "alt": "Three time lines of 30 minutes. Book 812's line is full of dots, with each copy's last two minutes shaded. The middle book has three copies: a dot in the first copy's shaded window renews it, while the second and third windows stay empty. The quiet book has one copy ending with nobody there, then one lone dot far from any shaded window that starts the next copy.",
+          "spec": {
+            "src": "atlas/assets/sd-refresh-ahead-last-two-minutes.svg",
+            "credit": "Drawn for Adhyayan",
+            "licence": "CC0",
+            "width": 920,
+            "height": 420
+          }
+        },
+        {
+          "type": "compare",
+          "title": "Three books",
+          "columns": [
+            "Book",
+            "Chance a copy has a reader in its window"
+          ],
+          "rows": [
+            [
+              "Book 812, 100 reads a second",
+              "always"
+            ],
+            [
+              "A book read about every 5 minutes",
+              "about 1 in 3 (33%)"
+            ],
+            [
+              "A book read about once an hour",
+              "about 3 in 100 (3%)"
+            ]
+          ]
+        },
+        {
+          "type": "callout",
+          "kind": "tip",
+          "title": "What the chances say",
+          "md": "A window is two minutes out of a copy's ten. For a book read about every five minutes, about 1 copy in 3 has a reader in its window; the middle book gains a little: about one of its four waits an hour is removed. For a book read about once an hour, about 3 copies in 100 have a reader in the window. Readers come at random moments, so two can fall in one window (the first starts the renewal) and many windows get none.\n\nMoving the setting does not rescue a quiet book. A book read every 20 minutes has a 39% chance of a reader even if the renewal were allowed from the very start of the copy's ten minutes. So the first half of the rule is: a key that is read nearly all the time."
+        }
+      ]
+    },
+    {
+      "id": "s-how-long-is-the-wait",
+      "title": "How long is the wait?",
+      "layout": "wide",
+      "md": "How often is one question. The table does not answer a second one: is the wait at the end worth removing?\n\nBook 812's extra wait is 10 ms, 6 times an hour. Take the top-sellers list instead, the one that takes 2 seconds to build, and suppose it too is read nearly all the time, with a reader always in its last two minutes. It has the same 6 waits an hour, and the same extra work: about 1.5 more builds an hour. But each of its waits is 2 seconds, where book 812's is 10 ms. The two seconds decide. For the list you would bother; for book 812 you could defend either answer, because what would settle it is whether anybody minds ten milliseconds. Probably nobody does, and plain expiry is the simpler choice.\n\nSo the rule has two halves, and a key must pass both: it is read nearly all the time, and the wait at the end is worth removing. A key that fails either is better left on plain expiry.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Two pages, the same six waits",
+          "columns": [
+            "",
+            "Book 812",
+            "Top-sellers list (suppose)"
+          ],
+          "rows": [
+            [
+              "Wait at the end",
+              "10 ms",
+              "2 seconds"
+            ],
+            [
+              "Waits an hour",
+              "6",
+              "6"
+            ],
+            [
+              "Extra database work",
+              "1.5 more reads",
+              "1.5 more builds"
+            ],
+            [
+              "Worth removing?",
+              "Either answer can be defended",
+              "Yes"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-when-a-refresh-goes-wrong",
+      "title": "When a refresh goes wrong",
+      "layout": "wide",
+      "md": "One evening, book 812's copy is stored at 19:50:00, for ten minutes. At 19:58:20 a reader asks the catalog service: it gets the old copy, and the catalog's library starts a renewal. The catalog service stops before the database has answered.\n\nHalf a minute later, at 19:58:50, another reader opens book 812 through the search service, which is still running and uses the same cache machine.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-when-refresh-goes-wrong",
+        "form": "pick",
+        "prompt_md": "What does this second reader get?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "An error, because the service that was loading the new copy has stopped",
+              "why_md": "The catalog service has stopped, so its callers get an error. This reader asked the search service, which is still running and can read the cache machine.",
+              "misconception": "mc-refresh-failed-error"
+            },
+            {
+              "id": "b",
+              "md": "The old copy, given at once in 2 ms, and it is still valid until 20:00:00",
+              "why_md": "Yes: the copy lives in the cache machine and has not ended. A failed renewal changed nothing.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "A 12 ms wait while the database is read, because the renewal stopped",
+              "why_md": "A reader waits 12 ms only when no copy is in the cache. This copy is still there until 20:00:00."
+            },
+            {
+              "id": "d",
+              "md": "Nothing until the catalog service is started again, because the copy was being renewed there",
+              "why_md": "The copy being renewed was in the cache machine, not in the service. The service's stop did not take it away."
+            }
+          ]
+        },
+        "explain_md": "The copy lives in the cache machine, and the stopped renewal wrote nothing."
+      },
+      "after_md": "The second reader gets the old copy in 2 ms, still valid until 20:00:00. The copy lives in the cache machine, not in the catalog service, and a renewal only reads the database and stores a copy; it changes nothing. So when the catalog service stopped, the copy did not, and the failed renewal was silent. The callers of the catalog service do get an error from that service, because it has stopped; readers served by the other services are still given the old copy, with no error about the copy.\n\nThe note lasts 5 seconds: from 19:58:25 another reader's library can be told to renew, and this second reader's library is, while it answers this reader from the old copy. After 20:00:00 the copy has ended. If no renewal has worked by then, the next reader finds no copy and waits 12 ms, exactly as without refresh-ahead: that cycle's gain is gone, and nothing else. If the cache machine itself stops, it comes back empty, as it always did. Refresh-ahead writes nothing, so whatever goes wrong with a renewal, nothing that anybody was told is lost."
+    },
+    {
+      "id": "s-say-it-a-recipe-site",
+      "title": "Say it: a recipe site",
+      "layout": "wide",
+      "md": "Your turn. A colleague at Quenby, a recipe site, has read about refresh-ahead and wants it on everywhere. Three things on the site (suppose): the *trending* page, built from the database by counting over all the recipes, which takes three seconds, read 80 times a second; one recipe that has gone viral, read 40 times a second, which loads from the database in 10 ms like any other; and 60,000 older recipes, each read perhaps once a day. Copies are kept ten minutes, and refresh-ahead would renew after eight. Their note says: “Turn it on for everything, so nobody waits and the database does less.”\n\nSay it as you would aloud, to your colleague. Then meet the follow-up.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sayit-quenby",
+        "form": "open",
+        "prompt_md": "Tell your colleague which of the three you would turn refresh-ahead on for, what it would cost, and what it cannot do. Say where you are unsure and what would settle it.",
+        "spec": {
+          "lines": 7,
+          "rubric": [
+            {
+              "id": "trending",
+              "md": "Trending page: yes. Always a reader in the window (80 a second), and the wait is three seconds. Cost: 1.5 more builds an hour, a quarter more of a three-second query, against six waits of three seconds spared."
+            },
+            {
+              "id": "old",
+              "md": "Old recipes: no. Each is read about once a day, so nobody is in the window; it would do almost nothing, and what it did would be a read for nobody."
+            },
+            {
+              "id": "viral",
+              "md": "Viral recipe: read 40 times a second, so the window always has a reader, but the wait is 10 ms (12 ms in all), six times an hour. Either answer can be defended; says what would settle it."
+            },
+            {
+              "id": "claim",
+              "md": "Corrects “does less”: a quarter more on a page read all the time, about the same on a quiet one. It cannot give a value newer than the database or repair a lost delete."
+            },
+            {
+              "id": "failure",
+              "md": "Says the database does no less work and it writes nothing; a failed renewal leaves the old copy to its end. On a page read all the time, the 8-minute renewal caps a copy's age at eight."
+            }
+          ],
+          "model_md": "“On for the trending page and nothing else. It is read 80 times a second, so somebody is always in the last two minutes, and the wait at the end is three seconds, which is worth removing. It costs a quarter more builds, about 1.5 more an hour of a three-second query, for six readers an hour who would otherwise wait three seconds. For the old recipes I would not: each is read once a day, so almost nobody is ever in the window, and the few renewals that did happen would be for nobody. The viral recipe I am unsure about. It is read all the time, but the wait is only 10 ms, six times an hour, so I would leave it plain unless somebody tells me that ten milliseconds matters. And the database does not do less: it does a quarter more on the trending page. It cannot make a value newer than the database, or repair a lost delete. If a renewal fails, nothing breaks. The old copy lasts its ten minutes and the next reader waits as before. On a page read all the time like the trending page, the 8-minute renewal caps a copy's age at eight minutes as a side effect, though a quiet copy still lives ten.”",
+          "pushback": {
+            "md": "Why not make the copies last an hour instead? Then they end six times less often.",
+            "model_md": "“Longer copies change the promise: the trending page could be an hour old, not ten minutes. Refresh-ahead keeps the ten minutes and spends a quarter more database work on one page so that nobody waits at the end. If an hour old is fine for the page, a longer copy is simpler still, and I would choose that.”"
+          }
+        }
+      }
+    },
+    {
+      "id": "s-what-you-hold",
+      "title": "What you hold",
+      "layout": "wide",
+      "md": "Refresh-ahead is one idea, and you can say it in two sentences. A reader who asks near the end of a copy's life is given the old copy at once, and the library in that reader's service fetches a new one in the background, so the next reader does not wait; it costs database reads, about a quarter more on a key that is always being read, and does nothing for a key that is rarely read. So you turn it on for a key that is read nearly all the time *and* slow enough to rebuild that a wait is worth removing, and leave everything else to plain expiry.\n\nNotice what stayed out. The lessons on writing have asked who writes the database and when, and what is lost if a machine stops at that moment. Refresh-ahead writes nothing, so that question has a short answer here: a stop can cost a reader a wait, and never data. What it does not answer is when to use which pattern. *Choosing a cache strategy* puts “how old may an answer be” beside “what may be lost”, and asks one more thing of the data that none of the patterns has promised yet."
+    }
+  ],
+  "recap": {
+    "ask": "A colleague says: “Turn on refresh-ahead everywhere, so nobody waits and the database does less.” What do you say?",
+    "points": [
+      "Refresh-ahead gives a reader near a copy's end the old copy at once and reloads in the background, so the next reader finds a new one. The library in that reader's service fetches.",
+      "It costs reads: a quarter more on a key that is always being read. It does nothing for a key that nobody reads in the last two minutes.",
+      "Turn it on where a key is read nearly all the time and the wait at the end is worth removing. It writes nothing, so a failure leaves the old copy until its end."
+    ],
+    "pitfall": "Thinking it lowers the database's reads, or that it helps every key."
+  },
+  "deeper": [
+    {
+      "title": "The setting is the price",
+      "md": "For a key read nearly all the time, every copy is renewed at the setting, so the key is loaded again at that interval: at 80% of ten minutes, every eight minutes. In general, a key renewed after a fraction f of its ten minutes is reloaded every f × 600 seconds, so its database reads an hour are 3,600 ÷ (f × 600). At 80% that is 7.5; at 50% (after five minutes) it is 12, twice the plain 6. A later setting costs less, but leaves a shorter window, which a quiet key may never have a reader in. A book read about every five minutes needs its renewal set at about six and a half minutes or earlier to have an even chance. Settings differ between caches, so in an interview say the seconds, not only the percentage."
+    },
+    {
+      "title": "Across the whole catalogue",
+      "md": "Worked out in a model of Bookbay's whole catalogue: 200,000 books, the k-th book read 1/k as often as the first, 1,718.67 reads a second in all, at random moments; copies kept ten minutes or one minute, renewed after 80% of the TTL, measured over an hour after a warm-up. With ten-minute copies, refresh-ahead takes waiting readers from about 168 a second to 127, 24% fewer, and adds about 12% more database reads; about 11.5% of renewed copies end unread. With one-minute copies it is 9.5% fewer waits for 6.6% more reads, and 21.1% unread. Most waits are at the quiet end of the catalogue, where it does nothing."
+    },
+    {
+      "title": "A timer, or a read?",
+      "md": "Here a renewal starts only when a reader arrives in the window. A cache could instead renew copies on a timer, whether or not anyone reads them: then it would reload quiet copies too, and spend a read for every copy. That is a different design, and usually a worse bargain for a catalogue. Each renewal stores a new copy with its own full life, so a timer on a ten-minute page renewed a minute early fires every nine minutes, not ten. Some caches offer refresh-ahead as a setting. Oracle Coherence's documentation says: “In the Refresh-Ahead scenario, Coherence allows a developer to configure a cache to automatically and asynchronously reload (refresh) any recently accessed cache entry from the cache loader before its expiration.” It adds: “However, if a request is performed for an entry that is more than 30 but less than 60 seconds old, the current value in the cache is returned and Coherence schedules an asynchronous reload from the cache store.” Settings differ in what starts a renewal and at what point, so in an interview say the seconds."
+    },
+    {
+      "title": "One renewal at a time",
+      "md": "The note on the copy lets exactly one library renew it. Without the note, every reader in the last two minutes could start a renewal, and a key read a hundred times a second would send a crowd of database reads at once. That crowd, and the other ways to spread it, are the story of *Hot keys and the thundering herd*."
+    },
+    {
+      "title": "A renewal and a price change",
+      "md": "A renewal is a reader like any other. Suppose book 812's price is 20. A renewal reads 20 from the database just before a change to 15 commits; the change saves 15 and deletes the copy; then the renewal stores the 20 it read. The old price is back for a new ten minutes, ended by its TTL: the slow reader of *Cache-aside: the default caching pattern* in a new place. It is rare. Refresh-ahead does not take away the need for the delete or for the TTL, and a renewal paired with a write still waiting in the cache would need care not to overwrite a newer value."
+    }
+  ],
+  "exit_ticket": [
+    "sd-refresh-ahead/exit-1",
+    "sd-refresh-ahead/exit-2"
+  ],
+  "depth_threads": [],
+  "anticipated_doubts": [
+    {
+      "id": "d-old-copy-wrong",
+      "beat": "b-lesson",
+      "question": "If the reader in the window gets the old copy, is the price they see wrong?",
+      "match": [
+        "old copy wrong",
+        "price they see wrong"
+      ],
+      "answer_md": "No: the old copy is still valid. Its ten minutes have not ended, so it is as old as any copy a reader is given in the last two minutes, and no older than the TTL promises.",
+      "deeper_md": "A copy near its end is still inside its TTL. Renewing it early does not make the reader's copy wrong.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Still inside the TTL",
+        "md": "A copy near its end has not ended. It is still a valid copy, and the TTL's promise still covers it.",
+        "verify": {
+          "id": "q-br-old",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-refresh-ahead"
+          ],
+          "prompt_md": "A copy stored at 10:00 is kept for ten minutes. A reader asks at 10:08:30 and refresh-ahead is on. Which copy is the reader given?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The valid old copy, in 2 ms",
+              "correct": true,
+              "why_md": "Right: the copy is still inside its ten minutes."
+            },
+            {
+              "id": "b",
+              "md": "No copy at all, because a renewal is due",
+              "correct": false,
+              "why_md": "The renewal happens after the reader is answered."
+            },
+            {
+              "id": "c",
+              "md": "A copy newer than the database holds",
+              "correct": false,
+              "why_md": "A renewal reads the database; it cannot invent a newer value."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-timer-every-copy",
+      "beat": "b-lesson",
+      "question": "Why not renew every copy on a timer?",
+      "match": [
+        "renew every copy on a timer",
+        "why not renew every copy"
+      ],
+      "answer_md": "Then a copy nobody reads is renewed too: the database would read every quiet page again and again, at a cost that grows with the number of pages. A renewal started by a reader is paid only when somebody is in the last two minutes.",
+      "deeper_md": "A timer spends a read for every copy. A reader-started renewal spends one only when a reader is there.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Paid by the page",
+        "md": "A timer renews every copy, read or not, so its cost grows with the number of pages. A read-triggered renewal pays only when a reader is in the window.",
+        "verify": {
+          "id": "q-br-timer",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-refresh-ahead"
+          ],
+          "prompt_md": "A cache renews every copy on a timer every eight minutes. A page that nobody opens still has its copy reloaded. What does that cost?",
+          "options": [
+            {
+              "id": "a",
+              "md": "A database read every eight minutes for nobody",
+              "correct": true,
+              "why_md": "Right: the timer renews copies nobody asked for."
+            },
+            {
+              "id": "b",
+              "md": "Nothing: a copy that nobody reads is not renewed",
+              "correct": false,
+              "why_md": "A timer does not ask whether a reader is there."
+            },
+            {
+              "id": "c",
+              "md": "Less than a reader-started renewal, because timers are cheaper",
+              "correct": false,
+              "why_md": "The timer makes more database reads, not fewer."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-two-readers-window",
+      "beat": "b-lesson",
+      "question": "What if two readers arrive in the window at the same moment?",
+      "match": [
+        "two readers in the window",
+        "two readers at the same moment"
+      ],
+      "answer_md": "The cache machine notes the copy as being renewed and tells the first library to renew it. The second reader is given the old valid copy at once and starts nothing. The note lasts a few seconds, so a renewal that never finishes does not block another try for ever.",
+      "deeper_md": "The first library is told “you renew it”; the others are not. The note clears in a few seconds.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "One renewal per copy",
+        "md": "The cache machine marks the copy as being renewed and tells one library to renew it. Other readers get the old valid copy and start nothing.",
+        "verify": {
+          "id": "q-br-two",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-refresh-ahead"
+          ],
+          "prompt_md": "A renewal of book 812's copy is already running. Another reader asks for the copy before the renewal finishes. What happens?",
+          "options": [
+            {
+              "id": "a",
+              "md": "No second renewal starts; the old copy is given at once",
+              "correct": true,
+              "why_md": "Right: the note allows one renewal for the copy."
+            },
+            {
+              "id": "b",
+              "md": "The reader waits until the newest copy has been stored, then gets it",
+              "correct": false,
+              "why_md": "A reader is never made to wait for a renewal."
+            },
+            {
+              "id": "c",
+              "md": "The reader starts a second renewal of the same copy at once",
+              "correct": false,
+              "why_md": "The note tells this library not to renew."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-more-correct",
+      "beat": "b-lesson",
+      "question": "Does refresh-ahead make the cache more correct?",
+      "match": [
+        "make the cache more correct",
+        "does refresh-ahead make the cache correct"
+      ],
+      "answer_md": "It reads the database again, so a copy that is read all the time is replaced sooner. It does nothing about a change that has not reached the cache, and in one rare order a renewal can store an old value back after a delete. The TTL ends that. It writes nothing.",
+      "deeper_md": "A renewal is a read, not a repair. It fixes no lost delete and writes nothing.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "A read, not a repair",
+        "md": "Refresh-ahead reloads a copy that is still valid. It cannot fix a change that never reached the cache, and it writes nothing.",
+        "verify": {
+          "id": "q-br-correct",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-refresh-ahead"
+          ],
+          "prompt_md": "A price change commits in the database, but the delete never reaches the cache. Does refresh-ahead make the old copy right?",
+          "options": [
+            {
+              "id": "a",
+              "md": "No: a renewal only reads; it does not delete or write",
+              "correct": true,
+              "why_md": "Right: a renewal is a read, and the old copy stays wrong until its TTL."
+            },
+            {
+              "id": "b",
+              "md": "Yes: every renewal loads the newest price from the database again, so it repairs it",
+              "correct": false,
+              "why_md": "The renewal loads the price, but it does not know about a delete that was lost."
+            },
+            {
+              "id": "c",
+              "md": "Yes, because a renewal replaces the copy before it expires",
+              "correct": false,
+              "why_md": "It replaces the copy with what it reads; it repairs no delete."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-longer-ttl",
+      "beat": "b-lesson",
+      "question": "Is refresh-ahead the same as a longer TTL?",
+      "match": [
+        "same as a longer ttl",
+        "refresh-ahead and longer ttl"
+      ],
+      "answer_md": "No. A longer TTL changes the promise: readers may be given a copy that is older for longer. Refresh-ahead keeps the TTL and spends extra database reads so that no reader stands at a copy's end.",
+      "deeper_md": "A longer TTL changes how old an answer may be. Refresh-ahead keeps the TTL and removes the wait.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Promise or wait",
+        "md": "A longer TTL lets a copy be older for longer. Refresh-ahead keeps the same TTL and spends extra reads so no reader waits at the end.",
+        "verify": {
+          "id": "q-br-longer",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-refresh-ahead"
+          ],
+          "prompt_md": "A page may show a price up to ten minutes old. Someone proposes raising the TTL to one hour instead of using refresh-ahead. What changes?",
+          "options": [
+            {
+              "id": "a",
+              "md": "A price may be up to an hour old",
+              "correct": true,
+              "why_md": "Right: a longer TTL changes the freshness promise."
+            },
+            {
+              "id": "b",
+              "md": "Nothing here: the copy is still renewed before its end",
+              "correct": false,
+              "why_md": "A longer TTL is not a renewal policy; it lets copies live longer."
+            },
+            {
+              "id": "c",
+              "md": "The database does more reads because copies last longer than before",
+              "correct": false,
+              "why_md": "Longer copies cause fewer reloads, not more."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-database-down",
+      "beat": "b-lesson",
+      "question": "If the database is down, what do readers see?",
+      "match": [
+        "database is down",
+        "database down during a renewal"
+      ],
+      "answer_md": "While the old copy is still valid, readers keep getting it in 2 ms: a failed renewal is silent. If no renewal works before the copy's ten minutes end, the next reader finds no copy and needs the database; refresh-ahead writes nothing and cannot promise an answer when the database is down.",
+      "deeper_md": "A failed renewal changes nothing. The old copy lasts until its ten minutes end.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "The old copy lasts",
+        "md": "A renewal that fails changes nothing. Readers get the old valid copy until its ten minutes end; after that a miss needs the database.",
+        "verify": {
+          "id": "q-br-down",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-refresh-ahead"
+          ],
+          "prompt_md": "A copy has four minutes left. The renewal's database read fails. A reader asks one minute later. What do they get?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The old copy in 2 ms, still valid",
+              "correct": true,
+              "why_md": "Right: a failed renewal leaves the old copy untouched."
+            },
+            {
+              "id": "b",
+              "md": "An error, because the renewal failed",
+              "correct": false,
+              "why_md": "The failed renewal is silent; it changed nothing."
+            },
+            {
+              "id": "c",
+              "md": "A 12 ms wait while the database is retried",
+              "correct": false,
+              "why_md": "The old copy is still in the cache, so there is no miss yet."
+            }
+          ]
+        }
+      }
+    }
   ],
   "problem_ideas": [
-    "TTL 60 s, refresh at 80% of TTL: when is the reload triggered?",
-    "A homepage widget is read 1,000 times per second: compare miss latency with and without refresh-ahead",
-    "Refresh-ahead on 10,000 keys of which 2% are read again: estimate wasted DB reads",
-    "Decide whether refresh-ahead suits exchange rates or rarely viewed user settings",
-    "Explain what happens if the refresh itself fails before expiry",
-    "Contrast refresh-ahead with simply raising the TTL"
+    "Say who reads the database for a new copy when a reader near the end of a copy's TTL is served the old copy at once",
+    "Work out how many database reads an hour a hot key causes with refresh-ahead after 80% of a 10-minute TTL, and why it is a quarter more",
+    "Predict what refresh-ahead does for a key read about once an hour, and why a reader has to arrive in the last two minutes",
+    "Decide from how often a page is read and how slow it is to build whether refresh-ahead is worth turning on",
+    "Say what a reader gets when the service renewing a copy stops before the database answers, and who does get an error",
+    "Explain why refresh-ahead is not a longer TTL and does not make values newer"
   ],
   "sources": [
     {
@@ -46,5 +1033,760 @@
       "entry": "idempotent-operations/refresh-ahead"
     }
   ],
-  "status": "stub"
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "sd-u9-build-sd-refresh-ahead",
+    "note": "Rebuilt as a screen lesson from design.md with the DeepSeek design read and the lead decisions of 2026-12-17, teach-first; revised after the second reading on 2026-12-18 (calm screens 5-8, seeded-run drawing, whole-number reveal, corrected slides, items and checklist). The old topic was a stub; its KC id and glossary term are kept, its items (none) are replaced by the design's items with E1 moved to practice and E3 on the exit ticket."
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Refresh-ahead caching",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Refresh-ahead caching",
+          "kcs": [
+            "kc-refresh-ahead"
+          ],
+          "est_minutes": 28,
+          "blocks": [
+            {
+              "id": "blk-sd-refresh-ahead-recall-01",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-six-an-hour",
+                "form": "pick",
+                "prompt_md": "Book 812 is opened 100 times a second, and its copy is kept 10 minutes. About how many times an hour does the library read the database for it?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Once, because one library now loads the book for every service",
+                      "why_md": "The library changed who loads. A copy still ends every ten minutes."
+                    },
+                    {
+                      "id": "b",
+                      "md": "About 6 times, once each time a copy has run out",
+                      "why_md": "Yes: 3,600 seconds ÷ 600 seconds. One reader's miss loads it again each time.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "About 360,000 times, once for every reader",
+                      "why_md": "Only a miss reads the database. A hit is answered from the copy."
+                    }
+                  ]
+                },
+                "explain_md": "The library changed who loads a missing copy, not how often a copy runs out."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-ttl-clock",
+                "form": "pick",
+                "prompt_md": "A copy of a price is kept for ten minutes. When does its ten minutes start?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "When the price was last changed in the database",
+                      "why_md": "The cache can't see the database. The clock belongs to the copy."
+                    },
+                    {
+                      "id": "b",
+                      "md": "When the copy was stored in the cache",
+                      "why_md": "Yes: a TTL counts from the store, which is why a new copy gets a new ten minutes.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "When the copy was last read",
+                      "why_md": "Reading a copy doesn't restart it. A busy copy ends on time like a quiet one."
+                    }
+                  ]
+                },
+                "explain_md": "A TTL counts from when the copy was stored, not from the change or the last read."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-the-reader-who-comes-next-01",
+              "block": {
+                "type": "prose",
+                "title": "The reader who comes next",
+                "md": "*Write-behind and write-around* ended with a copy that ends on time and still makes one reader wait for the database. Here is how that looks for one copy.\n\nBook 812's copy is stored, and for ten minutes it does its job: 100 readers a second ask for the book, and each gets the copy in 2 ms. Then the ten minutes end, and the cache lets the copy go, exactly as a TTL promises. The next reader to ask finds nothing, so the library reads the database, stores a new copy for another ten minutes and hands over the book: 2 ms + 10 ms = 12 ms. Everybody after that gets the new copy in 2 ms.\n\nLook at who paid. The book is opened 360,000 times an hour, and 6 of those readers, one in 60,000, wait the extra 10 ms. Nothing sets them apart: they asked at the moment a copy ended, and that is all. Nobody did anything wrong, and nothing is broken.\n\nFor one book the price is small: 6 waits of 10 ms an hour come to 60 ms. But not every copy is quick to rebuild. Suppose the home page's list of top sellers takes two seconds to build from the database (suppose: five queries and a sort), and Bookbay keeps a copy of it for ten minutes like the rest. Then the reader at the end of each ten minutes waits two seconds, where everybody else waits two milliseconds. Could the cache renew a copy before it ends, so that nobody is standing at the drop?"
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-the-reader-who-comes-next-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-age-plain",
+                "kind": "chart",
+                "title": "Book 812's copy, as a reader meets it",
+                "caption_md": "Every ten minutes the copy ends and the next reader loads a new one.",
+                "alt": "A line chart of the age of book 812's copy as a reader gets it, over 24 minutes. It climbs straight from 0 to 10 minutes, drops straight to 0 at minute 10, climbs again to 10 at minute 20, drops to 0, and is at 4 minutes at minute 24. At each drop a reader waits 12 ms.",
+                "spec": {
+                  "type": "line",
+                  "x": {
+                    "label": "Time since stored",
+                    "unit": "minutes",
+                    "min": 0,
+                    "max": 24
+                  },
+                  "y": {
+                    "label": "Age of the copy",
+                    "unit": "minutes",
+                    "min": 0,
+                    "max": 12
+                  },
+                  "series": [
+                    {
+                      "label": "Copy's age",
+                      "points": [
+                        [
+                          0,
+                          0
+                        ],
+                        [
+                          10,
+                          10
+                        ],
+                        [
+                          10,
+                          0
+                        ],
+                        [
+                          20,
+                          10
+                        ],
+                        [
+                          20,
+                          0
+                        ],
+                        [
+                          24,
+                          4
+                        ]
+                      ]
+                    }
+                  ],
+                  "annotations": [
+                    {
+                      "x": 10,
+                      "y": 0,
+                      "label": "a reader waits 12 ms"
+                    },
+                    {
+                      "x": 20,
+                      "y": 0,
+                      "label": "a reader waits 12 ms"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-the-reader-who-comes-next-12",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "One tooth, one copy's life",
+                "md": "Each tooth is one copy's life, seen from a reader's side. The line climbs as the copy gets older. At the top the ten minutes are up, and it drops to zero: one reader found no copy, waited, and loaded a new one."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-who-would-renew-it-01",
+              "block": {
+                "type": "prose",
+                "title": "Who would renew it?",
+                "md": "Look at the last two minutes of that copy. At minute eight the copy is still perfectly good: it has two of its ten minutes left, and a reader who is given it gets the right book. The trouble starts only at minute ten. So what if the cache did not wait for the end? Imagine that a reader who asks when the copy has lived eight minutes is given the old copy at once, as usual, and that somebody goes to the database for a new copy while that reader is already on their way. The new copy is stored with its own ten minutes, and when the old one would have ended, there is nothing left to end.\n\nTwo things have to be true for that to work. The reader must not wait for the database, so the fetching happens after the reader has the answer. And somebody has to do it. You know every machine that could: the plain cache machine, which holds copies and does nothing else; the library, which runs inside each service and reads the database when a copy is missing; and the database, which answers when it is asked."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-who-would-renew-it-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-who-renews",
+                "form": "pick",
+                "prompt_md": "Guess first: there are no marks. A reader's request reaches the library when the copy has lived eight minutes, and the reader is given the old copy. Who goes to the database for the new one?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The database, which sends a new copy when it sees the old one is 8 minutes old",
+                      "why_md": "A database answers when it is asked. It doesn't know which copies a cache holds, or how old they are."
+                    },
+                    {
+                      "id": "b",
+                      "md": "The cache machine, which holds the copy and so renews it",
+                      "why_md": "The cache machine is the plain one: it holds what it is given and never reads the database.",
+                      "misconception": "mc-refresh-cache-machine"
+                    },
+                    {
+                      "id": "c",
+                      "md": "The library, in the service handling the request, after it has answered",
+                      "why_md": "Yes: it is the one that already reads the database for a missing copy.",
+                      "correct": true
+                    },
+                    {
+                      "id": "d",
+                      "md": "The reader's page, which asks the database again once it has the book",
+                      "why_md": "A page has no way to the database or to the cache's copy, and every reader would do it."
+                    }
+                  ]
+                },
+                "explain_md": "Only the program that already reads the database on a miss can fetch the new copy."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-who-would-renew-it-04",
+              "block": {
+                "type": "prose",
+                "md": "The library, in the service that took the reader's request. It is the one program that already reads the database for a missing copy, and the reader's request has just reached it. So after it has answered the reader, the same program does the one thing it knows how to do: it reads the database and stores a new copy. The cache machine stays plain. The database is asked for a book, as always, and has no idea why.\n\nThat settles who. Now for what each reader sees, and how a hundred readers a second don't all start doing it at once."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-one-read-at-minute-eight-01",
+              "block": {
+                "type": "prose",
+                "title": "One read at minute eight",
+                "md": "Here is one reader of book 812 asking 8 minutes 3 seconds after the copy was stored, and then the next one, a minute later. Play it one message at a time, and notice three things: when the first reader is answered, who talks to the database, and what the second reader is given.\n\nThree things are supposed. The cache machine hands over each copy together with the time it was stored. The first library to ask once a copy has lived eight of its ten minutes is told, in the same trip, “you renew it”; the libraries that ask after it are not. And the cache machine can do that in one step: it marks the copy as being renewed (the note), and the note lasts 5 seconds, so a renewal that never finishes does not block another try for ever. That is what stops a hundred readers a second from each starting a renewal. That crowd, and what else can be done about it, is the story of *Hot keys and the thundering herd*. The eight minutes is a setting, and we suppose this one.\n\nThis is called **refresh-ahead**: a copy that is near its end is renewed before it ends. Readers who ask while the renewal runs are given the old copy, which is still valid, and none of them starts another renewal. The new copy's ten minutes start when it is stored, so the next renewal falls eight minutes after that, not ten after the first. A cache product that loads copies by itself runs the same steps inside the product; the program that gets the reader's request is then the product."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-one-read-at-minute-eight-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-one-refresh",
+                "kind": "sequence",
+                "title": "A reader near the end, and the next",
+                "start": 1,
+                "caption_md": "The first reader is answered in 2 ms; the library reads the database after that, and the next reader is given the new copy.",
+                "alt": "A catalog service calls the library, which asks the cache machine for book 812. The copy is past eight minutes, so the cache returns it, tells the library to renew it, and the library answers the reader in 2 ms. The library then reads the database and stores a new copy for ten minutes. A minute later the next reader gets that new copy, one minute old, in 2 ms; nothing is renewed.",
+                "pauses": [
+                  {
+                    "before": 8,
+                    "note_md": "A minute later. Book 812 is read a hundred times a second, so another reader is already on the way. Watch which copy it is given."
+                  }
+                ],
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "ct",
+                      "label": "Catalog",
+                      "sub": "calls the library"
+                    },
+                    {
+                      "id": "lb",
+                      "label": "Library",
+                      "sub": "inside the catalog"
+                    },
+                    {
+                      "id": "ca",
+                      "label": "Cache machine",
+                      "sub": "plain"
+                    },
+                    {
+                      "id": "db",
+                      "label": "Database"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "ct",
+                      "to": "lb",
+                      "label": "get book 812",
+                      "detail": "Copy stored 8 minutes 3 seconds ago."
+                    },
+                    {
+                      "from": "lb",
+                      "to": "ca",
+                      "label": "got book 812?"
+                    },
+                    {
+                      "from": "ca",
+                      "to": "lb",
+                      "kind": "reply",
+                      "label": "the copy; renew it",
+                      "detail": "2 ms. Past eight minutes; notes it for renewal."
+                    },
+                    {
+                      "from": "lb",
+                      "to": "ct",
+                      "kind": "reply",
+                      "label": "the copy: price 20",
+                      "detail": "Reader answered: hit, 2 ms; old copy valid 1:57."
+                    },
+                    {
+                      "from": "lb",
+                      "to": "db",
+                      "label": "read book 812",
+                      "detail": "New thread in the catalog's library; reader not waiting."
+                    },
+                    {
+                      "from": "db",
+                      "to": "lb",
+                      "kind": "reply",
+                      "label": "the record: price 20",
+                      "detail": "10 ms in all."
+                    },
+                    {
+                      "from": "lb",
+                      "to": "ca",
+                      "label": "store it, ten minutes",
+                      "detail": "New copy, new ten minutes; replaces old, clears note."
+                    },
+                    {
+                      "from": "ct",
+                      "to": "lb",
+                      "label": "get book 812",
+                      "detail": "9 minutes 3 seconds after the first store."
+                    },
+                    {
+                      "from": "lb",
+                      "to": "ca",
+                      "label": "got book 812?"
+                    },
+                    {
+                      "from": "ca",
+                      "to": "lb",
+                      "kind": "reply",
+                      "label": "copy, one minute old",
+                      "detail": "2 ms. One minute old; nothing renewed."
+                    }
+                  ],
+                  "frames": [
+                    {
+                      "kind": "group",
+                      "label": "THE FIRST READER",
+                      "from": 1,
+                      "to": 7
+                    },
+                    {
+                      "kind": "group",
+                      "label": "A MINUTE LATER",
+                      "from": 8,
+                      "to": 10
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-the-same-ten-minutes-twice-01",
+              "block": {
+                "type": "prose",
+                "title": "The same ten minutes, twice",
+                "md": "Here is the age of the copy a reader is given for book 812, over 24 minutes. Time runs along the bottom, and the height is how many minutes old the copy is. The **blue** line is the plain case from the first picture: the copy ages for ten minutes and is replaced, and at every drop a reader waited. The **orange** line is refresh-ahead, and the slider says after how many minutes the copy is renewed. At 10 minutes it is off, and the orange line lies exactly on the blue one (the two curves coincide).\n\nThis picture is for a key that always has a reader in its last stretch, like book 812. The other keys come after it."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-the-same-ten-minutes-twice-11",
+              "block": {
+                "type": "visual",
+                "id": "v-same-ten-minutes",
+                "widget": "plot",
+                "title": "One copy, with and without refresh-ahead",
+                "goal_md": "Slide Refresh after and watch the orange line.",
+                "alt": "A line chart of the age of one hot copy over 24 minutes. The blue line is the plain case: it climbs to 10 minutes and drops to 0 every 10 minutes. The orange line is refresh-ahead: it climbs to the slider's setting and drops there, repeating. A slider sets the setting from 4 to 10 minutes; at 10 it is off and the two lines lie on each other.",
+                "params": {
+                  "x": {
+                    "label": "Minutes",
+                    "min": 0,
+                    "max": 24
+                  },
+                  "y": {
+                    "label": "Age of the copy (minutes)",
+                    "min": 0,
+                    "max": 12
+                  },
+                  "sliders": [
+                    {
+                      "name": "after",
+                      "label": "Refresh after (minutes)",
+                      "min": 4,
+                      "max": 10,
+                      "step": 1,
+                      "value": 10
+                    }
+                  ],
+                  "curves": [
+                    {
+                      "label": "Without refresh-ahead (minutes old)",
+                      "expr": "x - 10*floor(x/10)"
+                    },
+                    {
+                      "label": "With refresh-ahead (minutes old)",
+                      "expr": "x - after*floor(x/after)"
+                    }
+                  ]
+                },
+                "tasks": [
+                  {
+                    "id": "t1",
+                    "prompt": "Say first: not counting the copy at minute 0, how many times is the copy loaded again in these 24 minutes without refresh-ahead, and with it set to 8? Then set Refresh after to 8.",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "after",
+                          "op": "==",
+                          "value": 8
+                        }
+                      ]
+                    },
+                    "aha_md": "Three reloads with refresh-ahead (at 8, 16 and 24 minutes) and two without (at 10 and 20): the orange curve drops once more at the right edge. The orange copy is never older than 8 minutes, and no reader stands at a drop. The price is the third reload."
+                  },
+                  {
+                    "id": "t2",
+                    "prompt": "Now find the setting at which the database reads book 812 twelve times an hour. Without refresh-ahead it reads it 6 times an hour.",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "after",
+                          "op": "==",
+                          "value": 5
+                        }
+                      ]
+                    },
+                    "aha_md": "After 5 minutes the copy is reloaded every 5 minutes instead of every 10: 60 minutes ÷ 5 minutes = 12 reads an hour against 60 ÷ 10 = 6. At 6 minutes it reloads 10 times an hour, not 12; the fourth drop in this picture comes at minute 24, where the picture ends. The setting is a price: choose the latest one whose last two minutes still have a reader nearly always."
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-what-it-costs-and-buys-01",
+              "block": {
+                "type": "prose",
+                "title": "What it costs, and what it buys",
+                "md": "What did eight minutes cost? A copy of book 812 is now reloaded every 8 minutes, not every 10, so in an hour the database is asked for it 3,600 ÷ 480 = 7.5 times, against 3,600 ÷ 600 = 6. That is 1.5 more, a quarter more. Every one of those reads is a reload that a plain cache would not have made yet. Refresh-ahead does not save the database anything; it spends some of the database's work early, so that no reader stands at the end.\n\nAnd what did it buy? Nobody stands at the end any more. For book 812 the wait was 10 ms, 6 times an hour: 60 ms in all. That is nothing, and it is fair to say so. For this book you would hardly bother. We will come back to the copy that takes two seconds.\n\nOne side effect of the setting: at 8 minutes, a copy read all the time is never older than eight minutes, because it is replaced sooner. That is not the point, and it holds for a key that somebody reads in its last two minutes; a copy nobody reads in time still lives its ten."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-a-quieter-book-01",
+              "block": {
+                "type": "prose",
+                "title": "A quieter book",
+                "md": "Now a quieter book. Suppose a book is read about once an hour, at random moments, the way many books in the catalogue are. Refresh-ahead is on for it just as for book 812: a reader who arrives in the last two minutes of a copy's ten gets the old copy and starts a renewal, and the readers who come after it while the renewal runs do not. Think of many hours of this book, and what is different compared with refresh-ahead off."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-a-quieter-book-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-quiet-book",
+                "form": "pick",
+                "prompt_md": "Guess first: there are no marks. What does refresh-ahead do for this book?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "It spares its readers the wait at the end of a copy, as for book 812, for a few more reads",
+                      "why_md": "For book 812 a reader was always there to start the renewal. Here somebody has to arrive in one particular two minutes.",
+                      "misconception": "mc-refresh-helps-all"
+                    },
+                    {
+                      "id": "b",
+                      "md": "It changes almost nothing: the database reads and the waits stay about the same",
+                      "why_md": "Yes: almost always nobody is in the last two minutes.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "It makes the database read the book far more often, because every reader starts a renewal",
+                      "why_md": "Only a reader in the last two minutes starts one, and only one for each copy.",
+                      "misconception": "mc-refresh-many-start"
+                    },
+                    {
+                      "id": "d",
+                      "md": "It spares the database reads, because copies are renewed instead of dropped and loaded again",
+                      "why_md": "A renewal is itself a database read. Nothing is spared.",
+                      "misconception": "mc-refresh-saves-reads"
+                    }
+                  ]
+                },
+                "explain_md": "A renewal needs a reader in the last two minutes, and for this book a reader rarely comes then."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-a-quieter-book-04",
+              "block": {
+                "type": "prose",
+                "md": "It changes almost nothing. Over a hundred hours, the database reads this book about 86 times without refresh-ahead and about 88 times with it; about 86 readers wait at the end of a copy, and about 85 with it. Almost nobody arrives in the last two minutes: the chance is about 3 in 100 copies, 3%. Nearly always the copy ends with nobody in the window, and the next reader, who comes much later, waits 12 ms as before."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-who-is-there-in-the-last-two-minutes-01",
+              "block": {
+                "type": "prose",
+                "title": "Who is there in the last two minutes?",
+                "md": "What decides is whether a reader is in the window, the last two minutes of a copy's ten. Here are three books, each read at random moments, with ten-minute copies and a renewal after eight. Each line is half an hour from a model. The dots are readers, and the last two minutes of each copy are shaded. A copy begins when a reader finds none, or when a renewal stores one. Look at every shaded part and ask one thing: is there a dot in it?"
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-who-is-there-in-the-last-two-minutes-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-who-is-there",
+                "kind": "image",
+                "title": "Who is there in the last two minutes?",
+                "caption_md": "Each bar is one copy's ten minutes. Where two bars overlap, a renewal stored the next copy before the old one had ended. Book 812 has far more readers than anybody could draw; its dots only say that somebody is always there.",
+                "alt": "Three time lines of 30 minutes. Book 812's line is full of dots, with each copy's last two minutes shaded. The middle book has three copies: a dot in the first copy's shaded window renews it, while the second and third windows stay empty. The quiet book has one copy ending with nobody there, then one lone dot far from any shaded window that starts the next copy.",
+                "spec": {
+                  "src": "atlas/assets/sd-refresh-ahead-last-two-minutes.svg",
+                  "credit": "Drawn for Adhyayan",
+                  "licence": "CC0",
+                  "width": 920,
+                  "height": 420
+                }
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-who-is-there-in-the-last-two-minutes-12",
+              "block": {
+                "type": "compare",
+                "title": "Three books",
+                "columns": [
+                  "Book",
+                  "Chance a copy has a reader in its window"
+                ],
+                "rows": [
+                  [
+                    "Book 812, 100 reads a second",
+                    "always"
+                  ],
+                  [
+                    "A book read about every 5 minutes",
+                    "about 1 in 3 (33%)"
+                  ],
+                  [
+                    "A book read about once an hour",
+                    "about 3 in 100 (3%)"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-who-is-there-in-the-last-two-minutes-13",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "What the chances say",
+                "md": "A window is two minutes out of a copy's ten. For a book read about every five minutes, about 1 copy in 3 has a reader in its window; the middle book gains a little: about one of its four waits an hour is removed. For a book read about once an hour, about 3 copies in 100 have a reader in the window. Readers come at random moments, so two can fall in one window (the first starts the renewal) and many windows get none.\n\nMoving the setting does not rescue a quiet book. A book read every 20 minutes has a 39% chance of a reader even if the renewal were allowed from the very start of the copy's ten minutes. So the first half of the rule is: a key that is read nearly all the time."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-how-long-is-the-wait-01",
+              "block": {
+                "type": "prose",
+                "title": "How long is the wait?",
+                "md": "How often is one question. The table does not answer a second one: is the wait at the end worth removing?\n\nBook 812's extra wait is 10 ms, 6 times an hour. Take the top-sellers list instead, the one that takes 2 seconds to build, and suppose it too is read nearly all the time, with a reader always in its last two minutes. It has the same 6 waits an hour, and the same extra work: about 1.5 more builds an hour. But each of its waits is 2 seconds, where book 812's is 10 ms. The two seconds decide. For the list you would bother; for book 812 you could defend either answer, because what would settle it is whether anybody minds ten milliseconds. Probably nobody does, and plain expiry is the simpler choice.\n\nSo the rule has two halves, and a key must pass both: it is read nearly all the time, and the wait at the end is worth removing. A key that fails either is better left on plain expiry."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-how-long-is-the-wait-11",
+              "block": {
+                "type": "compare",
+                "title": "Two pages, the same six waits",
+                "columns": [
+                  "",
+                  "Book 812",
+                  "Top-sellers list (suppose)"
+                ],
+                "rows": [
+                  [
+                    "Wait at the end",
+                    "10 ms",
+                    "2 seconds"
+                  ],
+                  [
+                    "Waits an hour",
+                    "6",
+                    "6"
+                  ],
+                  [
+                    "Extra database work",
+                    "1.5 more reads",
+                    "1.5 more builds"
+                  ],
+                  [
+                    "Worth removing?",
+                    "Either answer can be defended",
+                    "Yes"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-when-a-refresh-goes-wrong-01",
+              "block": {
+                "type": "prose",
+                "title": "When a refresh goes wrong",
+                "md": "One evening, book 812's copy is stored at 19:50:00, for ten minutes. At 19:58:20 a reader asks the catalog service: it gets the old copy, and the catalog's library starts a renewal. The catalog service stops before the database has answered.\n\nHalf a minute later, at 19:58:50, another reader opens book 812 through the search service, which is still running and uses the same cache machine."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-when-a-refresh-goes-wrong-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-when-refresh-goes-wrong",
+                "form": "pick",
+                "prompt_md": "What does this second reader get?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "An error, because the service that was loading the new copy has stopped",
+                      "why_md": "The catalog service has stopped, so its callers get an error. This reader asked the search service, which is still running and can read the cache machine.",
+                      "misconception": "mc-refresh-failed-error"
+                    },
+                    {
+                      "id": "b",
+                      "md": "The old copy, given at once in 2 ms, and it is still valid until 20:00:00",
+                      "why_md": "Yes: the copy lives in the cache machine and has not ended. A failed renewal changed nothing.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "A 12 ms wait while the database is read, because the renewal stopped",
+                      "why_md": "A reader waits 12 ms only when no copy is in the cache. This copy is still there until 20:00:00."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Nothing until the catalog service is started again, because the copy was being renewed there",
+                      "why_md": "The copy being renewed was in the cache machine, not in the service. The service's stop did not take it away."
+                    }
+                  ]
+                },
+                "explain_md": "The copy lives in the cache machine, and the stopped renewal wrote nothing."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-when-a-refresh-goes-wrong-04",
+              "block": {
+                "type": "prose",
+                "md": "The second reader gets the old copy in 2 ms, still valid until 20:00:00. The copy lives in the cache machine, not in the catalog service, and a renewal only reads the database and stores a copy; it changes nothing. So when the catalog service stopped, the copy did not, and the failed renewal was silent. The callers of the catalog service do get an error from that service, because it has stopped; readers served by the other services are still given the old copy, with no error about the copy.\n\nThe note lasts 5 seconds: from 19:58:25 another reader's library can be told to renew, and this second reader's library is, while it answers this reader from the old copy. After 20:00:00 the copy has ended. If no renewal has worked by then, the next reader finds no copy and waits 12 ms, exactly as without refresh-ahead: that cycle's gain is gone, and nothing else. If the cache machine itself stops, it comes back empty, as it always did. Refresh-ahead writes nothing, so whatever goes wrong with a renewal, nothing that anybody was told is lost."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-say-it-a-recipe-site-01",
+              "block": {
+                "type": "prose",
+                "title": "Say it: a recipe site",
+                "md": "Your turn. A colleague at Quenby, a recipe site, has read about refresh-ahead and wants it on everywhere. Three things on the site (suppose): the *trending* page, built from the database by counting over all the recipes, which takes three seconds, read 80 times a second; one recipe that has gone viral, read 40 times a second, which loads from the database in 10 ms like any other; and 60,000 older recipes, each read perhaps once a day. Copies are kept ten minutes, and refresh-ahead would renew after eight. Their note says: “Turn it on for everything, so nobody waits and the database does less.”\n\nSay it as you would aloud, to your colleague. Then meet the follow-up."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-say-it-a-recipe-site-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sayit-quenby",
+                "form": "open",
+                "prompt_md": "Tell your colleague which of the three you would turn refresh-ahead on for, what it would cost, and what it cannot do. Say where you are unsure and what would settle it.",
+                "spec": {
+                  "lines": 7,
+                  "rubric": [
+                    {
+                      "id": "trending",
+                      "md": "Trending page: yes. Always a reader in the window (80 a second), and the wait is three seconds. Cost: 1.5 more builds an hour, a quarter more of a three-second query, against six waits of three seconds spared."
+                    },
+                    {
+                      "id": "old",
+                      "md": "Old recipes: no. Each is read about once a day, so nobody is in the window; it would do almost nothing, and what it did would be a read for nobody."
+                    },
+                    {
+                      "id": "viral",
+                      "md": "Viral recipe: read 40 times a second, so the window always has a reader, but the wait is 10 ms (12 ms in all), six times an hour. Either answer can be defended; says what would settle it."
+                    },
+                    {
+                      "id": "claim",
+                      "md": "Corrects “does less”: a quarter more on a page read all the time, about the same on a quiet one. It cannot give a value newer than the database or repair a lost delete."
+                    },
+                    {
+                      "id": "failure",
+                      "md": "Says the database does no less work and it writes nothing; a failed renewal leaves the old copy to its end. On a page read all the time, the 8-minute renewal caps a copy's age at eight."
+                    }
+                  ],
+                  "model_md": "“On for the trending page and nothing else. It is read 80 times a second, so somebody is always in the last two minutes, and the wait at the end is three seconds, which is worth removing. It costs a quarter more builds, about 1.5 more an hour of a three-second query, for six readers an hour who would otherwise wait three seconds. For the old recipes I would not: each is read once a day, so almost nobody is ever in the window, and the few renewals that did happen would be for nobody. The viral recipe I am unsure about. It is read all the time, but the wait is only 10 ms, six times an hour, so I would leave it plain unless somebody tells me that ten milliseconds matters. And the database does not do less: it does a quarter more on the trending page. It cannot make a value newer than the database, or repair a lost delete. If a renewal fails, nothing breaks. The old copy lasts its ten minutes and the next reader waits as before. On a page read all the time like the trending page, the 8-minute renewal caps a copy's age at eight minutes as a side effect, though a quiet copy still lives ten.”",
+                  "pushback": {
+                    "md": "Why not make the copies last an hour instead? Then they end six times less often.",
+                    "model_md": "“Longer copies change the promise: the trending page could be an hour old, not ten minutes. Refresh-ahead keeps the ten minutes and spends a quarter more database work on one page so that nobody waits at the end. If an hour old is fine for the page, a longer copy is simpler still, and I would choose that.”"
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-what-you-hold-01",
+              "block": {
+                "type": "prose",
+                "title": "What you hold",
+                "md": "Refresh-ahead is one idea, and you can say it in two sentences. A reader who asks near the end of a copy's life is given the old copy at once, and the library in that reader's service fetches a new one in the background, so the next reader does not wait; it costs database reads, about a quarter more on a key that is always being read, and does nothing for a key that is rarely read. So you turn it on for a key that is read nearly all the time *and* slow enough to rebuild that a wait is worth removing, and leave everything else to plain expiry.\n\nNotice what stayed out. The lessons on writing have asked who writes the database and when, and what is lost if a machine stops at that moment. Refresh-ahead writes nothing, so that question has a short answer here: a stop can cost a reader a wait, and never data. What it does not answer is when to use which pattern. *Choosing a cache strategy* puts “how old may an answer be” beside “what may be lost”, and asks one more thing of the data that none of the patterns has promised yet."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A colleague says: “Turn on refresh-ahead everywhere, so nobody waits and the database does less.” What do you say?",
+                "points": [
+                  "Refresh-ahead gives a reader near a copy's end the old copy at once and reloads in the background, so the next reader finds a new one. The library in that reader's service fetches.",
+                  "It costs reads: a quarter more on a key that is always being read. It does nothing for a key that nobody reads in the last two minutes.",
+                  "Turn it on where a key is read nearly all the time and the wait at the end is worth removing. It writes nothing, so a failure leaves the old copy until its end."
+                ],
+                "pitfall": "Thinking it lowers the database's reads, or that it helps every key."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The setting is the price",
+                "md": "For a key read nearly all the time, every copy is renewed at the setting, so the key is loaded again at that interval: at 80% of ten minutes, every eight minutes. In general, a key renewed after a fraction f of its ten minutes is reloaded every f × 600 seconds, so its database reads an hour are 3,600 ÷ (f × 600). At 80% that is 7.5; at 50% (after five minutes) it is 12, twice the plain 6. A later setting costs less, but leaves a shorter window, which a quiet key may never have a reader in. A book read about every five minutes needs its renewal set at about six and a half minutes or earlier to have an even chance. Settings differ between caches, so in an interview say the seconds, not only the percentage."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Across the whole catalogue",
+                "md": "Worked out in a model of Bookbay's whole catalogue: 200,000 books, the k-th book read 1/k as often as the first, 1,718.67 reads a second in all, at random moments; copies kept ten minutes or one minute, renewed after 80% of the TTL, measured over an hour after a warm-up. With ten-minute copies, refresh-ahead takes waiting readers from about 168 a second to 127, 24% fewer, and adds about 12% more database reads; about 11.5% of renewed copies end unread. With one-minute copies it is 9.5% fewer waits for 6.6% more reads, and 21.1% unread. Most waits are at the quiet end of the catalogue, where it does nothing."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "A timer, or a read?",
+                "md": "Here a renewal starts only when a reader arrives in the window. A cache could instead renew copies on a timer, whether or not anyone reads them: then it would reload quiet copies too, and spend a read for every copy. That is a different design, and usually a worse bargain for a catalogue. Each renewal stores a new copy with its own full life, so a timer on a ten-minute page renewed a minute early fires every nine minutes, not ten. Some caches offer refresh-ahead as a setting. Oracle Coherence's documentation says: “In the Refresh-Ahead scenario, Coherence allows a developer to configure a cache to automatically and asynchronously reload (refresh) any recently accessed cache entry from the cache loader before its expiration.” It adds: “However, if a request is performed for an entry that is more than 30 but less than 60 seconds old, the current value in the cache is returned and Coherence schedules an asynchronous reload from the cache store.” Settings differ in what starts a renewal and at what point, so in an interview say the seconds."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-deeper4-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "One renewal at a time",
+                "md": "The note on the copy lets exactly one library renew it. Without the note, every reader in the last two minutes could start a renewal, and a key read a hundred times a second would send a crowd of database reads at once. That crowd, and the other ways to spread it, are the story of *Hot keys and the thundering herd*."
+              }
+            },
+            {
+              "id": "blk-sd-refresh-ahead-deeper5-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "A renewal and a price change",
+                "md": "A renewal is a reader like any other. Suppose book 812's price is 20. A renewal reads 20 from the database just before a change to 15 commits; the change saves 15 and deletes the copy; then the renewal stores the 20 it read. The old price is back for a new ten minutes, ended by its TTL: the slow reader of *Cache-aside: the default caching pattern* in a new place. It is rare. Refresh-ahead does not take away the need for the delete or for the TTL, and a renewal paired with a write still waiting in the cache would need care not to overwrite a newer value."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
