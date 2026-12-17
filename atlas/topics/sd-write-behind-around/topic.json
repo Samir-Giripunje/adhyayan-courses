@@ -4,7 +4,7 @@
   "version": 2,
   "title": "Write-behind and write-around",
   "size": "standard",
-  "est_min": 35,
+  "est_min": 37,
   "kcs": [
     {
       "id": "kc-write-behind",
@@ -111,7 +111,7 @@
     },
     {
       "term": "write-around",
-      "md": "A write that goes straight to the database and leaves the cache alone: no copy is made, the first read misses, and a copy that already exists stays until its TTL ends."
+      "md": "A write that goes straight to the database and leaves the cache alone: no copy is made on the write, the first read misses, and a copy that already exists stays until its TTL ends."
     }
   ],
   "format": "contrasting-cases",
@@ -412,14 +412,14 @@
                   "kind": "crash",
                   "at": "ca",
                   "after": 4,
-                  "label": "The cache machine stops mid-flush",
+                  "label": "Cache machine stops before it answers",
                   "outcome": "nowhere",
                   "skip": [
                     5,
                     6,
                     7
                   ],
-                  "md": "The flusher asked for the total, but the cache machine stopped before it could answer, and comes back empty. The only copy of the view was in its memory. The next flush finds no total."
+                  "md": "The flusher asked for the total, and the cache machine stopped before it answered, so it comes back empty and the only copy of the view is gone. A moment later, with the total in the flusher's hands, the view would have been saved."
                 },
                 {
                   "id": "p-cache-saved",
@@ -437,19 +437,132 @@
       ]
     },
     {
-      "id": "s-a-name-and-a-number",
-      "title": "A name, and a number",
+      "id": "s-a-name-and-where-the-line-is",
+      "title": "A name, and where the line is",
       "introduces": [
         "write-behind"
       ],
       "layout": "wide",
-      "md": "Look at the stops. Of these six, four ended in the database. A service, the flusher, a wire to the database: each can be restarted or mended, and none was holding the view. Only the cache machine was, and it held the only copy, for up to five seconds. Its stop loses the view at any moment from “counted” until the flusher holds the total, including while a flush is asking for it.\n\nThat arrangement is called **write-behind**, also called write-back. The writer is told “counted” once the cache machine has the change, and the database is updated later, in batches. Those five seconds went as one batch.\n\nYou met two words in *Read-through and write-through caching*: a cache holding something the database did not was **ahead**, a fault then. Here the cache machine is ahead on purpose, and the database is **behind** it by up to one flush. The price is what is waiting in the cache machine when it stops.\n\nHow much is that? It depends on when the stop falls. Views arrive at 2,000 a second: after a flush almost nothing is waiting, before the next one a whole interval's worth. Suppose the cache machine stops 3.4 seconds after a flush. Then 3.4 × 2,000 = 6,800 views are in its memory and nowhere else.\n\nWhat does anyone see? The cache machine comes back empty, so it starts again from the total that the database holds, and the flusher sends nothing while the cache has no total. The next view loads the database's total, which does not include the 6,800, and adds one. So the home page's total goes down by about 6,800, and nobody can bring those views back: no machine has a record of them. A quick restart does the same, emptying the memory too."
+      "md": "Look at the stops. Of these six, four ended in the database. A service, the flusher, a wire to the database: each can be restarted or mended, and none was holding the view. Only the cache machine was, and it held the only copy, for up to five seconds. Its stop loses the view at any moment from “counted” until the flusher holds the total, including while a flush is asking and before the cache machine answers.\n\nThat arrangement is called **write-behind**, also called write-back. The writer is told “counted” once the cache machine has the change, and the database is updated later, in batches. Those five seconds went as one batch.\n\nYou met two words in *Read-through and write-through caching*: a cache holding something the database did not was **ahead**, a fault then. Here the cache machine is ahead on purpose, and the database is **behind** it by up to one flush. The price is what is waiting in the cache machine when it stops."
+    },
+    {
+      "id": "s-what-the-home-page-shows",
+      "title": "What the home page shows",
+      "layout": "wide",
+      "md": "How much is waiting when the cache machine stops? It depends on when the stop falls. Views arrive at 2,000 a second: after a flush almost nothing is waiting, before the next one a whole interval's worth. Suppose the cache machine stops 3.4 seconds after a flush. Then 3.4 × 2,000 = 6,800 views are in its memory and nowhere else.\n\nWhat does a visitor see? Follow the blue line in the picture. It is the home page's total, counted from a flush at zero seconds, and it climbs to 16,800 when the stop comes. The cache machine comes back empty (suppose at once), and it starts again from the total that the database holds. That is the orange line, which moves only at a flush, and it says 10,000. So the next view loads 10,000, adds one, and the total on the home page falls from 16,800 to 10,001. (The flusher sends nothing while the cache has no total. Otherwise it would write that “nothing” over the 10,000, and the database's total would be gone as well.)\n\nAfter that the page counts on as if nothing had happened. The violet line is the views that really happened. It lay under the blue line until the stop, and from then on it runs 6,800 above it. The gap never closes, because no machine has a record of those views.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-home-total",
+          "kind": "chart",
+          "title": "The total before and after the stop",
+          "caption_md": "The home page's total falls to the database's, and never catches up with the views that happened.",
+          "alt": "A line chart over twelve seconds from a flush. The home page's total climbs straight to 16.8 thousand views at 8.4 seconds, falls straight to 10.0, and climbs again. The database's total is a stepped line: 10.0 at 5 seconds, and at the flush at 10 seconds what the cache then holds. The views that really happened climb straight on, and the gap between them and the home page stays 6.8 thousand.",
+          "spec": {
+            "type": "line",
+            "x": {
+              "label": "Time",
+              "unit": "seconds",
+              "min": 0,
+              "max": 12
+            },
+            "y": {
+              "label": "Views",
+              "unit": "thousands",
+              "min": 0,
+              "max": 26
+            },
+            "series": [
+              {
+                "label": "Home page's total",
+                "points": [
+                  [
+                    0,
+                    0
+                  ],
+                  [
+                    8.4,
+                    16.8
+                  ],
+                  [
+                    8.4,
+                    10
+                  ],
+                  [
+                    12,
+                    17.2
+                  ]
+                ]
+              },
+              {
+                "label": "Database's total",
+                "points": [
+                  [
+                    0,
+                    0
+                  ],
+                  [
+                    5,
+                    0
+                  ],
+                  [
+                    5,
+                    10
+                  ],
+                  [
+                    10,
+                    10
+                  ],
+                  [
+                    10,
+                    13.2
+                  ],
+                  [
+                    12,
+                    13.2
+                  ]
+                ]
+              },
+              {
+                "label": "Views that really happened",
+                "points": [
+                  [
+                    0,
+                    0
+                  ],
+                  [
+                    12,
+                    24
+                  ]
+                ]
+              }
+            ],
+            "annotations": [
+              {
+                "x": 8.4,
+                "y": 16.8,
+                "label": "the stop: 3.4 s after a flush"
+              },
+              {
+                "x": 8.4,
+                "y": 10,
+                "label": "the fall: about 6,800 views"
+              },
+              {
+                "x": 10.5,
+                "y": 21,
+                "label": "6,800 apart, for good"
+              }
+            ]
+          }
+        }
+      ]
     },
     {
       "id": "s-moving-the-flush",
       "title": "Moving the flush",
       "layout": "wide",
-      "md": "The five seconds were a first guess. The flusher's interval is the one setting of write-behind, so it is worth moving to see what it does. In the picture, time runs along the bottom, and the height is views in thousands. The **blue** line is the views waiting in the cache machine: it climbs by 2,000 a second and falls to nothing at every flush. A stop at any moment would lose whatever height the blue line has at that moment. The **orange** line is the views the database holds, and it steps up at every flush. Each step is one update.",
+      "md": "The height of the fall depends on the interval. The five seconds were a first guess. The flusher's interval is the one setting of write-behind, so it is worth moving to see what it does. In the picture, time runs along the bottom, and the height is views in thousands. The **blue** line is the views waiting in the cache machine: it climbs by 2,000 a second and falls to nothing at every flush. A stop at any moment would lose whatever height the blue line has at that moment. The **orange** line is the views saved in these twenty seconds, and it steps up at every flush. Each step is one update.",
       "blocks": [
         {
           "type": "visual",
@@ -485,7 +598,7 @@
                 "expr": "2*(x - interval*floor(x/interval))"
               },
               {
-                "label": "Saved in the database (thousands of views)",
+                "label": "Saved in these twenty seconds (thousands of views)",
                 "expr": "2*interval*floor(x/interval)"
               }
             ]
@@ -527,7 +640,7 @@
       "id": "s-a-promise-then-an-interval",
       "title": "A promise, then an interval",
       "layout": "wide",
-      "md": "The two lines pull against each other. A longer interval means fewer steps in the orange line, so less for the database to do, and taller teeth in the blue one, so more to lose. But look at the sizes. Going from one second to five spares the database 0.8 of an update a second, which is nothing it can feel, and it puts 8,000 more views at risk. Nearly all of what the database gains is already there at the shortest interval. So looking at the database will not tell you what to set. The people who use the count can.\n\nBookbay's analytics team uses the count in a report every hour. They have asked for one promise: in any hour, the count may be at most 0.05% too low. That has to hold in the worst case: the cache machine stops, once, just before a flush. At 2,000 views a second, an hour holds 7,200,000 views. The flusher's timer counts whole seconds.",
+      "md": "The two lines pull against each other. A longer interval means fewer steps in the orange line, so less for the database to do, and taller teeth in the blue one, so more to lose. But look at the sizes. Going from one second to five spares the database 0.8 of an update a second, which is nothing it can feel, and it puts 8,000 more views at risk.\n\nBookbay's analytics team uses the count in a report every hour. They have asked for one promise: in any hour, the count may be at most 0.05% too low. That has to hold in the worst case, and it counts **one stop in the hour**: the cache machine stops once, just before a flush, and not twice. At 2,000 views a second, an hour holds 7,200,000 views. The flusher's timer counts whole seconds.",
       "turn": {
         "type": "turn",
         "id": "tn-typed-interval",
@@ -559,7 +672,7 @@
         },
         "explain_md": "The promise, in views, divided by the views a second."
       },
-      "after_md": "1 second. 0.05% of 7,200,000 is 3,600 views. At 2,000 views a second, 3,600 views is 1.8 seconds' worth. But the timer counts whole seconds, and 2 seconds could lose 4,000 views, more than the promise allows. So 1 second is the longest that keeps it.\n\nThat number came from the promise, not from the database. Choose the interval this way: first, how much loss the people who use the data can stand at the worst stop; then the longest interval that keeps it. A shorter interval is safer for the count, and the database's relief is nearly all there at one second."
+      "after_md": "1 second. 0.05% of 7,200,000 is 3,600 views. At 2,000 views a second, 3,600 views is 1.8 seconds' worth. But the timer counts whole seconds, and 2 seconds could lose 4,000 views, more than the promise allows. So 1 second is the longest that keeps it.\n\nThat number came from the promise, not from the database. Choose the interval this way: first, how much loss the people who use the data can stand at the worst stop; then the longest interval that keeps it. Nearly all of the database's relief is there at the shortest interval, so a shorter one buys little and only makes the count safer."
     },
     {
       "id": "s-orders-too",
@@ -582,8 +695,8 @@
             },
             {
               "id": "b",
-              "md": "It compares sizes: the 200 are customers who were told their order is placed, and it is not",
-              "why_md": "Yes: the count was never the point.",
+              "md": "It compares sizes: the 200 were told their orders were placed, and their orders are gone",
+              "why_md": "Yes: they were told “Order placed”, and the order is gone.",
               "correct": true
             },
             {
@@ -798,7 +911,7 @@
       "id": "s-say-it-three-streams",
       "title": "Say it: three streams",
       "layout": "wide",
-      "md": "Your turn. A colleague at Marlbury, a podcast app, has read about all of this and wants a decision before a meeting. Suppose these three streams. Every play of an episode is counted for a weekly chart: 1,500 a second. Every paid subscription that starts is written: 25 a second. Every change to an episode (hidden, restored, flagged) leaves an audit line: 150 a second, opened only when a creator appeals, about two a second. Copies would be kept ten minutes, and a copy takes 4 KB. Their note says: “Put all three behind the cache's reply, because that is the fastest.”\n\nSay it as you would aloud, to your colleague, in a few sentences. For each stream, say how you would write it (behind the cache's reply, around the cache, or saved in the database before anyone is told), and what a stop would cost, with a number where there is one. Then meet the follow-up.",
+      "md": "Your turn. A colleague at Marlbury, a podcast app, has read about all of this and wants a decision before a meeting. Suppose these three streams. Every play of an episode is counted for a weekly chart: 1,500 a second. Every paid subscription that starts is written: 25 a second. Every change to an episode (hidden, restored, flagged) leaves an audit line: 150 a second, opened only when a creator appeals, about two a second. Copies would be kept ten minutes, and a copy takes 4 KB. Their note says: “Put all three behind the cache's reply, because that is the fastest.”\n\nSay it as you would aloud, to your colleague, in a few sentences. For each stream, say how you would write it (write-behind: the page is told as soon as the cache machine has it; write-around: saved in the database first, with no copy made by the write; or write-through: saved in the database and a copy kept), and what a stop would cost, with a number where there is one. Then meet the follow-up.",
       "turn": {
         "type": "turn",
         "id": "tn-sayit-marlbury",
@@ -817,14 +930,18 @@
             },
             {
               "id": "lines",
-              "md": "Episode-change lines: write-around. Write-through would make 150 × 600 = 90,000 copies, about 360 MB, for lines read about 2 a second; write-around makes none. The first reader waits 12 ms, once, and nothing told is lost."
+              "md": "Episode-change lines: write-around, or straight to the database with no copies. Write-around makes no copy on the write. Write-through would make 150 × 600 = 90,000 copies, 360 MB, for about 2 reads a second."
+            },
+            {
+              "id": "line-cost",
+              "md": "Its price: with write-around the first read misses, 12 ms once and 2 ms after; straight to the database reads in 10 ms each time with no copies. Either way nothing told is lost."
             },
             {
               "id": "price",
-              "md": "Says the price of each: a bounded loss for the plays, no loss for the subscriptions, one slower first read for the lines. Or asks: what is lost if a machine stops, and who would mind?"
+              "md": "Says the price of each: a bounded loss for the plays, no loss for the subscriptions, a slower first read or slower reads for the lines. Or asks: what is lost if a machine stops, and who would mind?"
             }
           ],
-          "model_md": "“Plays: yes, behind the cache's reply, flushed every few seconds. At 1,500 a second a stop loses at most 7,500 plays at five seconds, and a chart that is a few thousand low is nobody's problem, while the database is spared 1,500 updates a second. Subscriptions: no. Each one is a listener who paid and was told they were subscribed. A stop could take up to 125 of them, five seconds of 25 a second, and each would be somebody who paid for nothing. They are only 25 a second, so I'd save them in the database before telling anyone: nothing to gain from skipping that. Episode-change lines: around the cache. They are written once and opened about twice a second, so write-through would make 90,000 copies, 360 MB, for almost no reads. Writing them straight to the database makes none, and the only cost is that the first reader of a line waits 12 ms, and nothing that we told anyone is lost.”",
+          "model_md": "“Plays: yes, behind the cache's reply, flushed every few seconds. At 1,500 a second a stop loses at most 7,500 plays at five seconds, and a chart that is a few thousand low is nobody's problem, while the database is spared 1,500 updates a second. Subscriptions: no. Each one is a listener who paid and was told they were subscribed. A stop could take up to 125 of them, five seconds of 25 a second, and each would be somebody who paid for nothing. They are only 25 a second, so I'd save them in the database before telling anyone: nothing to gain from skipping that. Episode-change lines: around the cache, or straight to the database with no copies at all. They are written once and opened about twice a second, so write-through would make 90,000 copies, 360 MB, for almost no reads. Write-around makes no copy on the write: the first reader of a line waits 12 ms, once, and later reads take 2 ms. Reading them straight from the database makes no copies at all, and every read takes 10 ms; either way nothing that we told anyone is lost.”",
           "pushback": {
             "md": "Then flush every tenth of a second, and put the subscriptions behind the reply too, so that the loss is tiny.",
             "model_md": "“A shorter flush makes the number smaller and never none. At a tenth of a second, 25 subscriptions a second still leaves two or three at risk, and each is a person who paid. The question is not how often the machine stops, it is what a stop costs, and the only way to make that nothing is to have the database save before we say yes. And it would not even buy anything: the database is not struggling with 25 writes a second. I'd keep write-behind for what a lost write would not be missed.”"
@@ -891,7 +1008,7 @@
     "ask": "A colleague wants write-behind for everything, because it is the fastest. What do you say?",
     "points": [
       "Write-behind: the writer is told when the cache machine has the change, and the database at the next flush. A cache machine's stop loses what was waiting, at most rate × interval.",
-      "Choose the interval from what the data can stand losing, not from the database. Write-around: save in the database, leave the cache alone; the first read misses once, an existing copy waits for its TTL.",
+      "Choose the interval from what the data can stand losing, not the database. Write-around: save in the database, make no copy on the write; the first read misses, an old copy waits for its TTL.",
       "Ask first: if a machine stops at that moment, what is lost, and who would mind? A smaller loss is not a harmless one."
     ],
     "pitfall": "Calling a write “saved” when it is only in the cache machine's memory, or judging a loss by its size and not by what the writer was told."
@@ -1284,7 +1401,7 @@
             "kc-write-around",
             "kc-write-pattern-fit"
           ],
-          "est_minutes": 32,
+          "est_minutes": 34,
           "blocks": [
             {
               "id": "blk-sd-write-behind-around-recall-01",
@@ -1580,14 +1697,14 @@
                         "kind": "crash",
                         "at": "ca",
                         "after": 4,
-                        "label": "The cache machine stops mid-flush",
+                        "label": "Cache machine stops before it answers",
                         "outcome": "nowhere",
                         "skip": [
                           5,
                           6,
                           7
                         ],
-                        "md": "The flusher asked for the total, but the cache machine stopped before it could answer, and comes back empty. The only copy of the view was in its memory. The next flush finds no total."
+                        "md": "The flusher asked for the total, and the cache machine stopped before it answered, so it comes back empty and the only copy of the view is gone. A moment later, with the total in the flusher's hands, the view would have been saved."
                       },
                       {
                         "id": "p-cache-saved",
@@ -1604,11 +1721,127 @@
               }
             },
             {
-              "id": "blk-sd-write-behind-around-a-name-and-a-number-01",
+              "id": "blk-sd-write-behind-around-a-name-and-where-the-line-is-01",
               "block": {
                 "type": "prose",
-                "title": "A name, and a number",
-                "md": "Look at the stops. Of these six, four ended in the database. A service, the flusher, a wire to the database: each can be restarted or mended, and none was holding the view. Only the cache machine was, and it held the only copy, for up to five seconds. Its stop loses the view at any moment from “counted” until the flusher holds the total, including while a flush is asking for it.\n\nThat arrangement is called **write-behind**, also called write-back. The writer is told “counted” once the cache machine has the change, and the database is updated later, in batches. Those five seconds went as one batch.\n\nYou met two words in *Read-through and write-through caching*: a cache holding something the database did not was **ahead**, a fault then. Here the cache machine is ahead on purpose, and the database is **behind** it by up to one flush. The price is what is waiting in the cache machine when it stops.\n\nHow much is that? It depends on when the stop falls. Views arrive at 2,000 a second: after a flush almost nothing is waiting, before the next one a whole interval's worth. Suppose the cache machine stops 3.4 seconds after a flush. Then 3.4 × 2,000 = 6,800 views are in its memory and nowhere else.\n\nWhat does anyone see? The cache machine comes back empty, so it starts again from the total that the database holds, and the flusher sends nothing while the cache has no total. The next view loads the database's total, which does not include the 6,800, and adds one. So the home page's total goes down by about 6,800, and nobody can bring those views back: no machine has a record of them. A quick restart does the same, emptying the memory too."
+                "title": "A name, and where the line is",
+                "md": "Look at the stops. Of these six, four ended in the database. A service, the flusher, a wire to the database: each can be restarted or mended, and none was holding the view. Only the cache machine was, and it held the only copy, for up to five seconds. Its stop loses the view at any moment from “counted” until the flusher holds the total, including while a flush is asking and before the cache machine answers.\n\nThat arrangement is called **write-behind**, also called write-back. The writer is told “counted” once the cache machine has the change, and the database is updated later, in batches. Those five seconds went as one batch.\n\nYou met two words in *Read-through and write-through caching*: a cache holding something the database did not was **ahead**, a fault then. Here the cache machine is ahead on purpose, and the database is **behind** it by up to one flush. The price is what is waiting in the cache machine when it stops."
+              }
+            },
+            {
+              "id": "blk-sd-write-behind-around-what-the-home-page-shows-01",
+              "block": {
+                "type": "prose",
+                "title": "What the home page shows",
+                "md": "How much is waiting when the cache machine stops? It depends on when the stop falls. Views arrive at 2,000 a second: after a flush almost nothing is waiting, before the next one a whole interval's worth. Suppose the cache machine stops 3.4 seconds after a flush. Then 3.4 × 2,000 = 6,800 views are in its memory and nowhere else.\n\nWhat does a visitor see? Follow the blue line in the picture. It is the home page's total, counted from a flush at zero seconds, and it climbs to 16,800 when the stop comes. The cache machine comes back empty (suppose at once), and it starts again from the total that the database holds. That is the orange line, which moves only at a flush, and it says 10,000. So the next view loads 10,000, adds one, and the total on the home page falls from 16,800 to 10,001. (The flusher sends nothing while the cache has no total. Otherwise it would write that “nothing” over the 10,000, and the database's total would be gone as well.)\n\nAfter that the page counts on as if nothing had happened. The violet line is the views that really happened. It lay under the blue line until the stop, and from then on it runs 6,800 above it. The gap never closes, because no machine has a record of those views."
+              }
+            },
+            {
+              "id": "blk-sd-write-behind-around-what-the-home-page-shows-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-home-total",
+                "kind": "chart",
+                "title": "The total before and after the stop",
+                "caption_md": "The home page's total falls to the database's, and never catches up with the views that happened.",
+                "alt": "A line chart over twelve seconds from a flush. The home page's total climbs straight to 16.8 thousand views at 8.4 seconds, falls straight to 10.0, and climbs again. The database's total is a stepped line: 10.0 at 5 seconds, and at the flush at 10 seconds what the cache then holds. The views that really happened climb straight on, and the gap between them and the home page stays 6.8 thousand.",
+                "spec": {
+                  "type": "line",
+                  "x": {
+                    "label": "Time",
+                    "unit": "seconds",
+                    "min": 0,
+                    "max": 12
+                  },
+                  "y": {
+                    "label": "Views",
+                    "unit": "thousands",
+                    "min": 0,
+                    "max": 26
+                  },
+                  "series": [
+                    {
+                      "label": "Home page's total",
+                      "points": [
+                        [
+                          0,
+                          0
+                        ],
+                        [
+                          8.4,
+                          16.8
+                        ],
+                        [
+                          8.4,
+                          10
+                        ],
+                        [
+                          12,
+                          17.2
+                        ]
+                      ]
+                    },
+                    {
+                      "label": "Database's total",
+                      "points": [
+                        [
+                          0,
+                          0
+                        ],
+                        [
+                          5,
+                          0
+                        ],
+                        [
+                          5,
+                          10
+                        ],
+                        [
+                          10,
+                          10
+                        ],
+                        [
+                          10,
+                          13.2
+                        ],
+                        [
+                          12,
+                          13.2
+                        ]
+                      ]
+                    },
+                    {
+                      "label": "Views that really happened",
+                      "points": [
+                        [
+                          0,
+                          0
+                        ],
+                        [
+                          12,
+                          24
+                        ]
+                      ]
+                    }
+                  ],
+                  "annotations": [
+                    {
+                      "x": 8.4,
+                      "y": 16.8,
+                      "label": "the stop: 3.4 s after a flush"
+                    },
+                    {
+                      "x": 8.4,
+                      "y": 10,
+                      "label": "the fall: about 6,800 views"
+                    },
+                    {
+                      "x": 10.5,
+                      "y": 21,
+                      "label": "6,800 apart, for good"
+                    }
+                  ]
+                }
               }
             },
             {
@@ -1616,7 +1849,7 @@
               "block": {
                 "type": "prose",
                 "title": "Moving the flush",
-                "md": "The five seconds were a first guess. The flusher's interval is the one setting of write-behind, so it is worth moving to see what it does. In the picture, time runs along the bottom, and the height is views in thousands. The **blue** line is the views waiting in the cache machine: it climbs by 2,000 a second and falls to nothing at every flush. A stop at any moment would lose whatever height the blue line has at that moment. The **orange** line is the views the database holds, and it steps up at every flush. Each step is one update."
+                "md": "The height of the fall depends on the interval. The five seconds were a first guess. The flusher's interval is the one setting of write-behind, so it is worth moving to see what it does. In the picture, time runs along the bottom, and the height is views in thousands. The **blue** line is the views waiting in the cache machine: it climbs by 2,000 a second and falls to nothing at every flush. A stop at any moment would lose whatever height the blue line has at that moment. The **orange** line is the views saved in these twenty seconds, and it steps up at every flush. Each step is one update."
               }
             },
             {
@@ -1655,7 +1888,7 @@
                       "expr": "2*(x - interval*floor(x/interval))"
                     },
                     {
-                      "label": "Saved in the database (thousands of views)",
+                      "label": "Saved in these twenty seconds (thousands of views)",
                       "expr": "2*interval*floor(x/interval)"
                     }
                   ]
@@ -1697,7 +1930,7 @@
               "block": {
                 "type": "prose",
                 "title": "A promise, then an interval",
-                "md": "The two lines pull against each other. A longer interval means fewer steps in the orange line, so less for the database to do, and taller teeth in the blue one, so more to lose. But look at the sizes. Going from one second to five spares the database 0.8 of an update a second, which is nothing it can feel, and it puts 8,000 more views at risk. Nearly all of what the database gains is already there at the shortest interval. So looking at the database will not tell you what to set. The people who use the count can.\n\nBookbay's analytics team uses the count in a report every hour. They have asked for one promise: in any hour, the count may be at most 0.05% too low. That has to hold in the worst case: the cache machine stops, once, just before a flush. At 2,000 views a second, an hour holds 7,200,000 views. The flusher's timer counts whole seconds."
+                "md": "The two lines pull against each other. A longer interval means fewer steps in the orange line, so less for the database to do, and taller teeth in the blue one, so more to lose. But look at the sizes. Going from one second to five spares the database 0.8 of an update a second, which is nothing it can feel, and it puts 8,000 more views at risk.\n\nBookbay's analytics team uses the count in a report every hour. They have asked for one promise: in any hour, the count may be at most 0.05% too low. That has to hold in the worst case, and it counts **one stop in the hour**: the cache machine stops once, just before a flush, and not twice. At 2,000 views a second, an hour holds 7,200,000 views. The flusher's timer counts whole seconds."
               }
             },
             {
@@ -1738,7 +1971,7 @@
               "id": "blk-sd-write-behind-around-a-promise-then-an-interval-04",
               "block": {
                 "type": "prose",
-                "md": "1 second. 0.05% of 7,200,000 is 3,600 views. At 2,000 views a second, 3,600 views is 1.8 seconds' worth. But the timer counts whole seconds, and 2 seconds could lose 4,000 views, more than the promise allows. So 1 second is the longest that keeps it.\n\nThat number came from the promise, not from the database. Choose the interval this way: first, how much loss the people who use the data can stand at the worst stop; then the longest interval that keeps it. A shorter interval is safer for the count, and the database's relief is nearly all there at one second."
+                "md": "1 second. 0.05% of 7,200,000 is 3,600 views. At 2,000 views a second, 3,600 views is 1.8 seconds' worth. But the timer counts whole seconds, and 2 seconds could lose 4,000 views, more than the promise allows. So 1 second is the longest that keeps it.\n\nThat number came from the promise, not from the database. Choose the interval this way: first, how much loss the people who use the data can stand at the worst stop; then the longest interval that keeps it. Nearly all of the database's relief is there at the shortest interval, so a shorter one buys little and only makes the count safer."
               }
             },
             {
@@ -1766,8 +1999,8 @@
                     },
                     {
                       "id": "b",
-                      "md": "It compares sizes: the 200 are customers who were told their order is placed, and it is not",
-                      "why_md": "Yes: the count was never the point.",
+                      "md": "It compares sizes: the 200 were told their orders were placed, and their orders are gone",
+                      "why_md": "Yes: they were told “Order placed”, and the order is gone.",
                       "correct": true
                     },
                     {
@@ -2020,7 +2253,7 @@
               "block": {
                 "type": "prose",
                 "title": "Say it: three streams",
-                "md": "Your turn. A colleague at Marlbury, a podcast app, has read about all of this and wants a decision before a meeting. Suppose these three streams. Every play of an episode is counted for a weekly chart: 1,500 a second. Every paid subscription that starts is written: 25 a second. Every change to an episode (hidden, restored, flagged) leaves an audit line: 150 a second, opened only when a creator appeals, about two a second. Copies would be kept ten minutes, and a copy takes 4 KB. Their note says: “Put all three behind the cache's reply, because that is the fastest.”\n\nSay it as you would aloud, to your colleague, in a few sentences. For each stream, say how you would write it (behind the cache's reply, around the cache, or saved in the database before anyone is told), and what a stop would cost, with a number where there is one. Then meet the follow-up."
+                "md": "Your turn. A colleague at Marlbury, a podcast app, has read about all of this and wants a decision before a meeting. Suppose these three streams. Every play of an episode is counted for a weekly chart: 1,500 a second. Every paid subscription that starts is written: 25 a second. Every change to an episode (hidden, restored, flagged) leaves an audit line: 150 a second, opened only when a creator appeals, about two a second. Copies would be kept ten minutes, and a copy takes 4 KB. Their note says: “Put all three behind the cache's reply, because that is the fastest.”\n\nSay it as you would aloud, to your colleague, in a few sentences. For each stream, say how you would write it (write-behind: the page is told as soon as the cache machine has it; write-around: saved in the database first, with no copy made by the write; or write-through: saved in the database and a copy kept), and what a stop would cost, with a number where there is one. Then meet the follow-up."
               }
             },
             {
@@ -2043,14 +2276,18 @@
                     },
                     {
                       "id": "lines",
-                      "md": "Episode-change lines: write-around. Write-through would make 150 × 600 = 90,000 copies, about 360 MB, for lines read about 2 a second; write-around makes none. The first reader waits 12 ms, once, and nothing told is lost."
+                      "md": "Episode-change lines: write-around, or straight to the database with no copies. Write-around makes no copy on the write. Write-through would make 150 × 600 = 90,000 copies, 360 MB, for about 2 reads a second."
+                    },
+                    {
+                      "id": "line-cost",
+                      "md": "Its price: with write-around the first read misses, 12 ms once and 2 ms after; straight to the database reads in 10 ms each time with no copies. Either way nothing told is lost."
                     },
                     {
                       "id": "price",
-                      "md": "Says the price of each: a bounded loss for the plays, no loss for the subscriptions, one slower first read for the lines. Or asks: what is lost if a machine stops, and who would mind?"
+                      "md": "Says the price of each: a bounded loss for the plays, no loss for the subscriptions, a slower first read or slower reads for the lines. Or asks: what is lost if a machine stops, and who would mind?"
                     }
                   ],
-                  "model_md": "“Plays: yes, behind the cache's reply, flushed every few seconds. At 1,500 a second a stop loses at most 7,500 plays at five seconds, and a chart that is a few thousand low is nobody's problem, while the database is spared 1,500 updates a second. Subscriptions: no. Each one is a listener who paid and was told they were subscribed. A stop could take up to 125 of them, five seconds of 25 a second, and each would be somebody who paid for nothing. They are only 25 a second, so I'd save them in the database before telling anyone: nothing to gain from skipping that. Episode-change lines: around the cache. They are written once and opened about twice a second, so write-through would make 90,000 copies, 360 MB, for almost no reads. Writing them straight to the database makes none, and the only cost is that the first reader of a line waits 12 ms, and nothing that we told anyone is lost.”",
+                  "model_md": "“Plays: yes, behind the cache's reply, flushed every few seconds. At 1,500 a second a stop loses at most 7,500 plays at five seconds, and a chart that is a few thousand low is nobody's problem, while the database is spared 1,500 updates a second. Subscriptions: no. Each one is a listener who paid and was told they were subscribed. A stop could take up to 125 of them, five seconds of 25 a second, and each would be somebody who paid for nothing. They are only 25 a second, so I'd save them in the database before telling anyone: nothing to gain from skipping that. Episode-change lines: around the cache, or straight to the database with no copies at all. They are written once and opened about twice a second, so write-through would make 90,000 copies, 360 MB, for almost no reads. Write-around makes no copy on the write: the first reader of a line waits 12 ms, once, and later reads take 2 ms. Reading them straight from the database makes no copies at all, and every read takes 10 ms; either way nothing that we told anyone is lost.”",
                   "pushback": {
                     "md": "Then flush every tenth of a second, and put the subscriptions behind the reply too, so that the loss is tiny.",
                     "model_md": "“A shorter flush makes the number smaller and never none. At a tenth of a second, 25 subscriptions a second still leaves two or three at risk, and each is a person who paid. The question is not how often the machine stops, it is what a stop costs, and the only way to make that nothing is to have the database save before we say yes. And it would not even buy anything: the database is not struggling with 25 writes a second. I'd keep write-behind for what a lost write would not be missed.”"
@@ -2122,7 +2359,7 @@
                 "ask": "A colleague wants write-behind for everything, because it is the fastest. What do you say?",
                 "points": [
                   "Write-behind: the writer is told when the cache machine has the change, and the database at the next flush. A cache machine's stop loses what was waiting, at most rate × interval.",
-                  "Choose the interval from what the data can stand losing, not from the database. Write-around: save in the database, leave the cache alone; the first read misses once, an existing copy waits for its TTL.",
+                  "Choose the interval from what the data can stand losing, not the database. Write-around: save in the database, make no copy on the write; the first read misses, an old copy waits for its TTL.",
                   "Ask first: if a machine stops at that moment, what is lost, and who would mind? A smaller loss is not a harmless one."
                 ],
                 "pitfall": "Calling a write “saved” when it is only in the cache machine's memory, or judging a loss by its size and not by what the writer was told."
