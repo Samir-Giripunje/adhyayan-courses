@@ -1,23 +1,29 @@
 {
   "schema": "adhy.topic/2",
   "id": "sd-token-bucket",
-  "version": 1,
+  "version": 2,
   "title": "The token bucket algorithm",
   "size": "standard",
-  "est_min": 20,
+  "est_min": 34,
   "kcs": [
     {
       "id": "kc-token-bucket-mechanism",
-      "version": 1,
-      "statement": "A token bucket holds up to C tokens, refills at r tokens per second, and admits a request only if at least one token is available, removing one token per admitted request."
+      "version": 2,
+      "statement": "Work a token bucket call by call from its size, its refill rate and the times of its calls, and say what a gateway keeps for each key without a timer."
     },
     {
       "id": "kc-token-bucket-burst",
+      "version": 2,
+      "statement": "Work out and use the most calls a bucket of size C and refill rate r lets through in any stretch of T seconds, and what a limit a minute then means for a key."
+    },
+    {
+      "id": "kc-token-bucket-choice",
       "version": 1,
-      "statement": "A full token bucket admits a burst of up to C requests at once, then sustains r requests per second; with C=10 and r=2/s, 10 requests pass instantly and then one every 0.5 s."
+      "statement": "Choose a bucket's size C and refill rate r for a limit a minute, and say what goes wrong when either number is too small or too large."
     }
   ],
-  "mode_hint": "code",
+  "mode_hint": "prediction",
+  "mode": "prediction",
   "requires": [
     "sd-rate-limiting"
   ],
@@ -27,11 +33,1363 @@
   ],
   "introduces": [
     "token bucket",
-    "refill rate",
-    "bucket capacity"
+    "refill rate"
   ],
   "uses": [
     "rate limiting"
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-limit-is-a-gap",
+      "statement": "A limit of 100 a minute is one call every 0.6 seconds.",
+      "tags": [
+        "kc-token-bucket-mechanism"
+      ]
+    },
+    {
+      "id": "mc-count-is-complete",
+      "statement": "A plain count of 100 a minute is a complete rule for a box.",
+      "tags": [
+        "kc-token-bucket-choice"
+      ]
+    },
+    {
+      "id": "mc-bucket-passes-rate",
+      "statement": "A bucket refilled at 100 a minute lets through only 100 in a minute.",
+      "tags": [
+        "kc-token-bucket-burst"
+      ]
+    },
+    {
+      "id": "mc-refusal-costs-token",
+      "statement": "A refused call costs a token, or empties the bucket.",
+      "tags": [
+        "kc-token-bucket-mechanism"
+      ]
+    },
+    {
+      "id": "mc-half-token-is-a-call",
+      "statement": "Half a token is enough for a call to pass.",
+      "tags": [
+        "kc-token-bucket-mechanism"
+      ]
+    },
+    {
+      "id": "mc-bigger-bucket-kinder",
+      "statement": "A bigger bucket is always kinder, because fewer honest calls are refused.",
+      "tags": [
+        "kc-token-bucket-choice"
+      ]
+    },
+    {
+      "id": "mc-bucket-needs-timer",
+      "statement": "A bucket needs a timer to refill it while no calls arrive.",
+      "tags": [
+        "kc-token-bucket-mechanism"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "token bucket",
+      "md": "A key's allowance: a bucket that holds at most C tokens, refilled at r a second, one token spent per call that passes."
+    },
+    {
+      "term": "refill rate",
+      "md": "r, the tokens the tap adds each second, which sets the long-run rate."
+    }
+  ],
+  "format": "model-explorer",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-bound",
+      "form": "pick",
+      "prompt_md": "A service signs 500 keys, and each may send 90 calls a minute. At most how many calls a second can all the keys send together, on average?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "750",
+            "why_md": "500 × 90 = 45,000 a minute, and 45,000 ÷ 60 = 750 a second.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "45,000",
+            "why_md": "That is the total in a minute. The question asks for a second."
+          },
+          {
+            "id": "c",
+            "md": "1.5",
+            "why_md": "That is one key's share in a second. There are 500 keys."
+          }
+        ]
+      },
+      "explain_md": "A minute's total is keys × limit; a second is one sixtieth of it."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-refusal",
+      "form": "pick",
+      "prompt_md": "A partner's key has gone past its limit, and the gateway refuses its next call. What does the gateway commonly send back?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "503, because the service is busy, with no hint about when to return",
+            "why_md": "A 503 says the server cannot cope for everyone. Here only one key went too fast."
+          },
+          {
+            "id": "b",
+            "md": "429, because this key went too fast, often with a Retry-After wait",
+            "why_md": "That is the usual answer: it names the problem and says when to return.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "Nothing at all, so that the client gives up and stops calling",
+            "why_md": "A client that hears nothing cannot tell a refusal from a failure, and often retries at once."
+          }
+        ]
+      },
+      "explain_md": "A refusal that names the limit is a 429; Retry-After says when to return."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-one-call-at-a-time",
+      "title": "One call at a time",
+      "sitting": {
+        "title": "Two numbers for one promise",
+        "recap": {
+          "ask": "A gateway must answer one call at a time. What rule does it use, and what does that rule promise?",
+          "points": [
+            "A gap between calls refuses honest bunches. A plain count lets a whole minute's calls land together.",
+            "A bucket has a size C for the biggest bunch and a refill r for the average.",
+            "In any T seconds it allows at most C + r × T, so “100 a minute” can mean more."
+          ],
+          "pitfall": "Reading “100 a minute” as exactly 100 in every minute."
+        }
+      },
+      "md": "*Rate limiting: why and where* made a promise for Bookbay: each partner key may send 100 calls a minute, and a call beyond that is refused with a 429 and a wait. But a minute is a stretch of time, and the gateway never sees one. It sees a single call, now, and must say yes or no at once, from whatever it remembered about that key.\n\nWhat should it remember, and what rule should it apply? The rule has two jobs. It must keep a key near its promise over time. And it must not punish what honest partners really do, which is send calls in bunches. A partner's sync script opens with about 20 calls sent at once, then settles to about one a second. That is 60 a minute, well inside the promise.\n\nCalls close together are called a burst, and every rule must decide what to do with one. Two rules come to mind first."
+    },
+    {
+      "id": "s-reading-100-a-minute-literally",
+      "title": "Reading \"100 a minute\" literally",
+      "guess": true,
+      "md": "The first rule is the plainest reading of the promise. A hundred a minute is one call every 0.6 seconds, so spread the calls evenly. The gateway remembers only when it last let a call through, and refuses any call that arrives less than 0.6 seconds after that one.\n\nNow run the partner's script through it: 20 calls sent at the same instant, and after that one call every second. It is an honest script. Its total is 60 a minute, against a promise of 100.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-guess-spacing",
+        "form": "pick",
+        "prompt_md": "Guess first: there are no marks. Under this rule, how many of the script's first 20 calls does the gateway let through?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "All 20, because the script is well inside 100 a minute",
+              "why_md": "The rule never looks at a total. It looks at the gap since the last call let through."
+            },
+            {
+              "id": "b",
+              "md": "A few, until the first 0.6 seconds have gone by",
+              "why_md": "All 20 arrive in the same instant, so no time goes by at all."
+            },
+            {
+              "id": "c",
+              "md": "Just one, because the rest come too soon after it",
+              "why_md": "The first call finds no earlier call. The rest each find a gap of zero.",
+              "correct": true
+            },
+            {
+              "id": "d",
+              "md": "None, because 20 calls at once is plainly too many",
+              "why_md": "The first call has nothing before it, so it passes."
+            }
+          ]
+        },
+        "explain_md": "The rule judges spacing, not the script's total."
+      },
+      "after_md": "Just one. The natural guess is all 20, because the script's total is well inside the promise, and that is natural because the promise is worded as a total. But this rule never looks at a total. It looks at the gap since the last call it let through, and 20 calls in the same instant leave a gap of zero, so only the first passes and 19 honest calls are refused. From then on the script's one call a second all pass, since a second is more than 0.6. The rule is not too loose. It is too strict about *when*: it has no room at all for a bunch."
+    },
+    {
+      "id": "s-a-count-has-the-opposite-fault",
+      "title": "A count has the opposite fault",
+      "md": "So loosen it. Instead of judging every call by its gap, just count: let a key send up to 100 calls in the minute and refuse the 101st. (Where the minute starts and ends is a question of its own, taken up in *Fixed window, sliding window and leaky bucket*. However it is drawn, a count behaves like this.)\n\nThe honest script now passes, all 20 opening calls included. But a count caps the total and says nothing about how close together the calls are. A script that spends its whole 100 in its first second is within the promise too. For one key that may not matter. Bookbay has 800, and suppose all of them did it in the same second: the catalog would meet 80,000 calls at once, when it has 600 a second to spare.\n\nOne rule fixes *when*, the other *how many*. We want a number for each.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Two rules, three scripts",
+          "columns": [
+            "",
+            "Evenly spaced calls",
+            "A count of 100 a minute"
+          ],
+          "rows": [
+            [
+              "Honest script: 20 at once, then one a second",
+              "1 of the first 20 pass",
+              "all pass"
+            ],
+            [
+              "Greedy script: 100 at once",
+              "1 passes",
+              "all 100 pass at once"
+            ],
+            [
+              "800 greedy scripts, in the same second",
+              "800 pass",
+              "80,000 pass in that second"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-tokens-a-refill-and-a-brim",
+      "title": "Tokens, a refill and a brim",
+      "introduces": [
+        "token bucket",
+        "refill rate"
+      ],
+      "md": "Both rules forget how quiet a key has been. At 100 a minute, ten silent seconds are worth 100 ÷ 60 × 10 = 16 2/3 calls, and both throw them away. So let a key save its quiet up.\n\nPicture a bucket of **tokens**. A tap refills it at **r** tokens a second: the **refill rate**. The bucket has a **brim**, **C**, and anything past the brim spills. A call asks for one whole token. If the bucket holds at least one, the call passes and one token is gone. If it holds less than one, the call is refused, and nothing is taken. That is a **token bucket**.\n\nFollow the honest script through one. Give the partner's key a brim of C = 20 and a tap that adds 5/3 of a token a second, which is 100 a minute. The key has been quiet, so the bucket starts full. The 20 opening calls arrive together and take all 20 tokens, so the level drops from 20 to 0 in no time at all. All 20 pass: the key had saved exactly enough for them.\n\nThen the script settles to one call a second. Between two calls the tap adds 5/3, and each call takes 1, so the level gains a little every second: 2/3 of a token is left after the call at second 1, 1 1/3 after the call at second 2, 2 after the call at second 3. The picture shows it, climbing and dropping a step. At 28.8 seconds it is back at the brim. From then on the rest spills, and the level stays between 19 and 20.\n\nSo every call passes. The saved tokens paid for the opening bunch, and the tap pays for the steady calls.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-honest-level-first-10",
+          "kind": "chart",
+          "title": "Level in the bucket, first ten seconds",
+          "caption_md": "The 20 calls at second 0 take all 20 tokens, so the level drops from 20 to 0. Then each call takes 1 and the tap adds 5/3: the line climbs, then drops a step.",
+          "alt": "A line chart of tokens in the bucket over the first ten seconds of the honest script. At second 0 the level starts at 20 and drops straight to 0. After that it climbs in a sawtooth and drops at each whole second: about 0.67 tokens after the call at 1 second, 1.33 after 2, and about 6.67 after 10.",
+          "spec": {
+            "type": "line",
+            "x": {
+              "label": "Seconds",
+              "unit": "s",
+              "min": 0,
+              "max": 10
+            },
+            "y": {
+              "label": "Tokens in the bucket",
+              "unit": "tokens",
+              "min": 0,
+              "max": 20
+            },
+            "series": [
+              {
+                "label": "Honest script",
+                "points": [
+                  [
+                    0,
+                    20
+                  ],
+                  [
+                    0,
+                    0
+                  ],
+                  [
+                    1,
+                    1.667
+                  ],
+                  [
+                    1,
+                    0.667
+                  ],
+                  [
+                    2,
+                    2.333
+                  ],
+                  [
+                    2,
+                    1.333
+                  ],
+                  [
+                    3,
+                    3
+                  ],
+                  [
+                    3,
+                    2
+                  ],
+                  [
+                    4,
+                    3.667
+                  ],
+                  [
+                    4,
+                    2.667
+                  ],
+                  [
+                    5,
+                    4.333
+                  ],
+                  [
+                    5,
+                    3.333
+                  ],
+                  [
+                    6,
+                    5
+                  ],
+                  [
+                    6,
+                    4
+                  ],
+                  [
+                    7,
+                    5.667
+                  ],
+                  [
+                    7,
+                    4.667
+                  ],
+                  [
+                    8,
+                    6.333
+                  ],
+                  [
+                    8,
+                    5.333
+                  ],
+                  [
+                    9,
+                    7
+                  ],
+                  [
+                    9,
+                    6
+                  ],
+                  [
+                    10,
+                    7.667
+                  ],
+                  [
+                    10,
+                    6.667
+                  ]
+                ]
+              }
+            ],
+            "annotations": [
+              {
+                "x": 0,
+                "y": 10,
+                "label": "20 calls at once"
+              },
+              {
+                "x": 9,
+                "y": 7,
+                "label": "one call each second"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-the-greedy-script-beside-it",
+      "title": "The greedy script beside it",
+      "md": "Now send the greedy script through the same full bucket: 100 calls at the first instant, and nothing after. The first 20 find a token each and pass. The other 80 find an empty bucket and are refused. Being refused takes nothing, so the level simply stays at 0, and then the tap goes to work: at 5/3 of a token a second the bucket is full again at second 12.\n\nThe picture puts both levels on one minute. Both buckets are empty after the opening calls. The greedy one fills faster, because nobody is spending. The honest one fills more slowly, because a call takes a token every second, and none of those calls is refused.\n\nNotice what each number did. **C** is the biggest bunch a key can send: it let the honest 20 in and stopped the greedy script at 20. **r** is the pace a key can keep up for good, here 100 a minute. The two simple rules are missing one each. Spacing calls evenly is a bucket with a brim of one: each call empties it, and the next must wait 0.6 seconds. And a plain count has no number for the bunch at all.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-honest-and-greedy-levels",
+          "kind": "chart",
+          "title": "The level right after the calls so far",
+          "caption_md": "Both scripts start at 0 after their opening calls. With no calls left to spend it, the greedy bucket fills to 20 by 12 s. The honest bucket climbs more slowly and sits at 19 after each call once it reaches the brim.",
+          "alt": "A line chart of tokens in the bucket over sixty seconds for both scripts. The greedy line rises from 0 to 20 tokens at 12 seconds and stays at 20. The honest line rises more slowly from 0 to about 18.67 at 28 seconds, reaches 19 at 29 seconds, and stays at 19.",
+          "spec": {
+            "type": "line",
+            "x": {
+              "label": "Seconds",
+              "unit": "s",
+              "min": 0,
+              "max": 60
+            },
+            "y": {
+              "label": "Tokens in the bucket",
+              "unit": "tokens",
+              "min": 0,
+              "max": 20
+            },
+            "series": [
+              {
+                "label": "Honest script",
+                "points": [
+                  [
+                    0,
+                    0
+                  ],
+                  [
+                    28,
+                    18.667
+                  ],
+                  [
+                    29,
+                    19
+                  ],
+                  [
+                    60,
+                    19
+                  ]
+                ]
+              },
+              {
+                "label": "Greedy script",
+                "points": [
+                  [
+                    0,
+                    0
+                  ],
+                  [
+                    12,
+                    20
+                  ],
+                  [
+                    60,
+                    20
+                  ]
+                ]
+              }
+            ],
+            "annotations": [
+              {
+                "x": 12,
+                "y": 20,
+                "label": "greedy full again at 12 s"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-a-full-bucket-and-a-busy-minute",
+      "title": "A full bucket and a busy minute",
+      "guess": true,
+      "md": "Take the bucket for one partner key: C = 20, with a refill of 100 tokens a minute, which is 5/3 of a token a second (about 1.67). The key has been quiet for a long time, so the bucket is full. Then its script wakes up and sends as many calls as it can for one minute, counting a call at the first instant and one at the last.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-guess-full-bucket",
+        "form": "pick",
+        "prompt_md": "Guess first: there are no marks. What is the most calls this bucket lets through in that minute?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "100, because the refill is exactly 100 a minute",
+              "why_md": "That forgets the 20 tokens already in the bucket when the minute began."
+            },
+            {
+              "id": "b",
+              "md": "120, the 20 already in the bucket plus the 100 refilled",
+              "why_md": "The 20 were saved earlier. They are spent on top of the minute's refill.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "80, because the burst of 20 comes out of the 100 allowed",
+              "why_md": "A bucket has no minute to take the burst from. The saved 20 are extra."
+            },
+            {
+              "id": "d",
+              "md": "20, because that is all the bucket can ever hold at once",
+              "why_md": "The bucket holds 20 at a time, and the tap goes on filling it all minute."
+            }
+          ]
+        },
+        "explain_md": "The 20 tokens were already saved before the minute started."
+      },
+      "after_md": "**120.** The natural answer is 100, because the refill is 100 a minute and the promise is 100 a minute. But the bucket was already full when the minute began. Those 20 tokens were saved earlier, so they do not come out of the minute's refill. They are spent on top of it, and the tap adds 100 more as the minute goes by: 20 + 100 = 120. Notice what kind of surprise this is. Nothing is broken. The bucket is doing exactly what its two numbers say, and \"100 a minute\" on its own never said how much a quiet key may save."
+    },
+    {
+      "id": "s-what-a-bucket-promises",
+      "title": "What a bucket promises",
+      "md": "This is the fact to carry away. In any stretch of T seconds, a bucket of size C and refill rate r lets through at most **C + r × T** calls. At the start of the stretch it holds at most C tokens, the tap adds r × T more while it lasts, and each call spends one. (A stretch counts a call at its first instant and one at its last.) \"At most\" matters: a key that was busy just before has saved up less.\n\nDraw it and the formula is a straight line. The bucket starts the stretch with at most C tokens, the brim, and gains r tokens for every second that passes. So the most it can let through in T seconds is a line starting at the brim C and climbing by the refill r a second: the brim is the head start, the refill is the slope. Our bucket of 20 tokens, refilled at 5/3 of a token a second, starts the line at 20 and reaches 120 at one minute.\n\nThe table puts numbers on it for the same bucket. (Calls are whole, so round down.) The brim is a fixed extra, so it matters most in short stretches and least in long ones. In one second the bucket allows 21 calls, though 100 a minute is under two a second. Over ten minutes the extra 20 are only 2% on top of the rate. A bucket gives you a rate, plus one brim of bonus.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-bound-line",
+          "kind": "chart",
+          "title": "The most a full bucket lets through",
+          "caption_md": "The line starts at the brim C and climbs by the refill r: C + r × T. Calls are whole, so round the line down to the table's last column (21.67 → 21).",
+          "alt": "A straight line of calls the bucket could let through against seconds, from 20 calls at 0 seconds to 120 calls at 60 seconds, passing 21.67 calls at 1 second and 36.67 calls at 10 seconds.",
+          "spec": {
+            "type": "line",
+            "x": {
+              "label": "Seconds since the start",
+              "unit": "s",
+              "min": 0,
+              "max": 60
+            },
+            "y": {
+              "label": "Calls allowed",
+              "unit": "calls",
+              "min": 0,
+              "max": 140
+            },
+            "series": [
+              {
+                "label": "C + r × T",
+                "points": [
+                  [
+                    0,
+                    20
+                  ],
+                  [
+                    60,
+                    120
+                  ]
+                ]
+              }
+            ],
+            "annotations": [
+              {
+                "x": 1,
+                "y": 21.666666666666668,
+                "label": "1 s: 21.67 calls"
+              },
+              {
+                "x": 10,
+                "y": 36.666666666666664,
+                "label": "10 s: 36.67 calls"
+              },
+              {
+                "x": 60,
+                "y": 120,
+                "label": "60 s: 120 calls"
+              }
+            ]
+          }
+        },
+        {
+          "type": "compare",
+          "title": "The most a full bucket lets through (C = 20, r = 5/3 a second)",
+          "columns": [
+            "Stretch",
+            "C + r × T",
+            "Whole calls"
+          ],
+          "rows": [
+            [
+              "1 second",
+              "21.67",
+              "21"
+            ],
+            [
+              "10 seconds",
+              "36.67",
+              "36"
+            ],
+            [
+              "1 minute",
+              "120",
+              "120"
+            ],
+            [
+              "10 minutes",
+              "1,020",
+              "1,020"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-what-100-a-minute-can-mean",
+      "title": "What \"100 a minute\" can mean",
+      "md": "What does \"a limit of 100 a minute\" mean once a bucket keeps it? There are two honest answers. Take a limit of 120 calls a minute and a bucket of 24 tokens, and watch the difference.\n\nSet the refill to 120 a minute. A key that never stops sends 120 a minute, the limit itself. A key that was quiet wakes up with 24 tokens saved, so its busiest minute carries 24 + 120 = 144 calls. That is a real limit on the long-run pace, and its worst minute is the limit plus the brim.\n\nOr make the brim and one minute's refill add up to 120: the refill is (120 − 24) ÷ 60 = 1.6 tokens a second, which is 96 a minute. Now no minute ever passes 120, however quiet the key was: the worst minute is 24 + 96 = 120. But a key that never stops gets only 96 a minute, 24 short of the 120 limit.\n\nBoth are honest; they are different products. In letters: the second refills at r = (L − C) ÷ 60 tokens a second, and its worst minute is L while a busy key gets L − C a minute. The first refills at L a minute, and its worst minute is L + C while a busy key gets L a minute.\n\nThe mistake is not knowing which you built. *Rate limiting: why and where* counted on at most 80,000 calls a minute from 800 keys, which is 800 × 100: the second choice for a limit of 100 a minute. With the first, and Bookbay's bucket of 20, a minute with every bucket full can bring 800 × 120 = 96,000.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Two ways to build a limit of L a minute",
+          "columns": [
+            "Refill r",
+            "The worst minute",
+            "A key that never stops"
+          ],
+          "rows": [
+            [
+              "L a minute",
+              "up to L + C",
+              "L a minute"
+            ],
+            [
+              "L − C a minute",
+              "up to L",
+              "L − C a minute"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-a-bucket-needs-no-timer",
+      "title": "A bucket needs no timer",
+      "sitting": {
+        "title": "Working a bucket and choosing its numbers",
+        "recap_md": "A gap between calls refuses an honest bunch, and a plain count lets a minute's calls land together. A bucket has a size C and a refill r, and in any T seconds it lets through at most C + r × T. So a bucket of 20 refilled at 100 a minute can pass 120 in one minute."
+      },
+      "md": "Something has to refill 800 buckets, or 4,000,000 of them, and a timer for each would be absurd. None is needed. The gateway keeps two numbers for each key: the tokens it had after its last call, and the time of that call. When a call arrives it works out what the tap would have added since, which is the seconds gone by times r, and never fills past C. Then it spends a token or refuses.\n\nA refused call costs no token. What has dripped in stays there for the next one. Two numbers of 8 bytes each are 16 bytes a key (supposed), so 800 keys fit in 12.8 KB and 4,000,000 in 64 MB. A key quiet for C ÷ r seconds has a full bucket, just like a new key, so the gateway can forget it.\n\nWork one arrival by hand. Suppose the gateway's record for a key says 4 tokens, last call at second 10. The bucket is C = 20, refilled at 5/3 of a token a second. A call arrives at second 13. Three seconds have gone by, so the tap has added 3 × 5/3 = 5 tokens. The bucket would now hold 4 + 5 = 9 tokens, under the brim of 20. 9 is at least one, so the call passes and spends a token, leaving 8. The gateway writes down the new pair: 8 tokens, last call at second 13. Nothing ticked in between; the seconds did the refilling. The code below is that sum, written once for every call.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "python",
+          "code": "from fractions import Fraction\n\nclass Bucket:\n    def __init__(self, size, refill):\n        self.size = Fraction(size)      # C\n        self.refill = Fraction(refill)  # r a second\n        self.tokens = self.size         # starts full\n        self.last = Fraction(0)         # time of last call\n\n    def allow(self, now):               # now: a Fraction\n        gained = (now - self.last) * self.refill\n        self.tokens = min(self.size, self.tokens + gained)\n        self.last = now\n        if self.tokens >= 1:\n            self.tokens -= 1\n            return True\n        return False",
+          "caption_md": "A decimal bucket can drift: ten additions of 0.1 make 0.9999999999999999, so a call could be refused a moment early. Give `allow` its times as Fractions, and everything stays exact."
+        }
+      ]
+    },
+    {
+      "id": "s-one-bucket-call-by-call",
+      "title": "One bucket, call by call",
+      "layout": "wide",
+      "md": "Here is that code worked on a small bucket: C = 5 tokens, a refill of 1 a second, and full at the start. Ten calls arrive, six of them in the same instant.\n\nEach row is one call to `allow`: the time, the tokens the bucket holds after the refill, the verdict, and the tokens left. Before you press **Next row**, work out the next one in your head. How many tokens have dripped in since the last call? Do they fit under the brim? Is there a whole one to take?",
+      "blocks": [
+        {
+          "type": "visual",
+          "id": "v-bucket-trace",
+          "widget": "trace-table",
+          "title": "C = 5, r = 1 a second, starts full",
+          "goal_md": "Open the rows one at a time and say each verdict before it shows.",
+          "alt": "A table of ten calls to a bucket of size 5 refilling at 1 a second: the first five pass, the sixth is refused, a call at half a second is refused, and calls at 1.5, 4 and 12 seconds pass.",
+          "caption_md": "Each row is one call to `allow`. The numbers are what the code on the last screen printed for these ten call times.",
+          "params": {
+            "columns": [
+              "Call at (s)",
+              "Tokens after refill",
+              "Verdict",
+              "Tokens left"
+            ],
+            "rows": [
+              [
+                "0",
+                "5",
+                "pass",
+                "4"
+              ],
+              [
+                "0",
+                "4",
+                "pass",
+                "3"
+              ],
+              [
+                "0",
+                "3",
+                "pass",
+                "2"
+              ],
+              [
+                "0",
+                "2",
+                "pass",
+                "1"
+              ],
+              [
+                "0",
+                "1",
+                "pass",
+                "0"
+              ],
+              [
+                "0",
+                "0",
+                "refuse",
+                "0"
+              ],
+              [
+                "0.5",
+                "0.5",
+                "refuse",
+                "0.5"
+              ],
+              [
+                "1.5",
+                "1.5",
+                "pass",
+                "0.5"
+              ],
+              [
+                "4",
+                "3",
+                "pass",
+                "2"
+              ],
+              [
+                "12",
+                "5",
+                "pass",
+                "4"
+              ]
+            ]
+          },
+          "tasks": [
+            {
+              "id": "t1",
+              "prompt": "Open all ten rows.",
+              "when": {
+                "all": [
+                  {
+                    "var": "revealed",
+                    "op": "==",
+                    "value": 10
+                  }
+                ]
+              },
+              "aha_md": "All ten rows are open."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-three-rows-worth-a-second-look",
+      "title": "Three rows worth a second look",
+      "md": "Each row of the table was one call to `allow`. Most rows are easy. Three of them show how a bucket behaves when it is empty, when it holds half a token, and when the tap reaches the brim.\n\nThe sixth call finds the bucket empty. Five calls took the five tokens, so the sixth finds 0 and is refused; nothing is taken, and the bucket stays at 0.\n\nThe call at half a second finds 0.5 of a token. Half a token is not a call, so it is refused, and the half stays where it is. That is why the call at 1.5 seconds finds 0.5 + 1 = 1.5: it takes one token and leaves 0.5 for later.\n\nAfter the call at second 4 the bucket held 2 tokens. By second 12 the tap would have added 8 more, ten in all, but the brim holds 5 and the rest spilled, so the call takes one token and leaves 4.\n\nA refused call always costs nothing, a half token always stays for the next call, and the tap always stops at the brim."
+    },
+    {
+      "id": "s-your-turn-a-bucket-by-hand",
+      "title": "Your turn: a bucket by hand",
+      "md": "Now the same procedure on a bucket you work yourself. Take C = 3 and a refill of half a token a second, so a token every two seconds, and a full bucket to start. These nine calls arrive, at these seconds:\n\n**0, 0, 0, 0, 1, 2, 2, 5, 5**\n\nGo down them one at a time, as the table did. Add the refill since the last call, never past C, then spend one token or refuse. Keep halves of tokens: they count towards the next call.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-hand-trace",
+        "form": "number",
+        "prompt_md": "How many of the nine calls are refused?",
+        "spec": {
+          "typed": true,
+          "answer": 4,
+          "unit": "calls",
+          "tolerance": 0,
+          "common_wrong": [
+            {
+              "value": 2,
+              "why_md": "That lets half a token pay for a call. A call needs a whole token."
+            },
+            {
+              "value": 5,
+              "why_md": "That throws the half token away whenever a call is refused. It stays in the bucket."
+            },
+            {
+              "value": 1,
+              "why_md": "That counts only the opening bunch. Later calls can find too little too."
+            }
+          ]
+        },
+        "explain_md": "Every refusal here is the same event: the bucket holds less than one whole token."
+      },
+      "after_md": "4 are refused. At second 0 the bucket holds 3: three calls pass and the fourth finds none. At second 1 it holds half a token, so that call is refused and the half stays. At second 2 it holds 1: one call passes, the second finds none. At second 5 it holds 1.5: one call passes and leaves half a token, so the second finds a half and is refused. Five calls passed and four were refused. Every refusal was a call that found less than one whole token, and none of them cost a token."
+    },
+    {
+      "id": "s-each-number-too-small-and-too-large",
+      "title": "Each number, too small and too large",
+      "md": "The bucket has two numbers, and each can be wrong in both directions. Bookbay's own figures show all four.\n\nA brim that is too small refuses honest bunches. The 0.6-second rule was a brim of one, and it refused 19 of the script's 20 opening calls. A brim that is too large gives a crowd. Suppose every partner's job starts on the hour, when all 800 buckets are full. Even with a brim of 20 that is 16,000 calls in one second, 26.7 seconds' worth of everything the catalog has spare. With 60 it's three times as many. And the honest script needs its 20, so Bookbay can't shrink its way out. It has to ask partners to stagger their starts, or buy room.\n\nA refill that is too small refuses honest steady use. A refill that is too large breaks the promise in every minute, for ever.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "What goes wrong at each end",
+          "columns": [
+            "",
+            "Too small",
+            "Too large"
+          ],
+          "rows": [
+            [
+              "The brim C",
+              "C = 1 refuses 19 of the script's 20 opening calls",
+              "C = 60: 800 keys can send 48,000 calls in one second"
+            ],
+            [
+              "The refill r",
+              "r = 1/2 a second refuses half of the script's steady calls",
+              "r = 2 a second allows 140 in the worst minute"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-choosing-for-a-promise",
+      "title": "Choosing for a promise",
+      "layout": "wide",
+      "md": "Bookbay wants to keep a promise of no more than 100 calls in any minute, and still serve the partner's script: 20 calls at once, then one a second, for as long as it runs. The picture plots, for x seconds since a quiet start, the most calls a bucket could have let through, brim + refill × x ÷ 60, against the calls the script has sent, 20 + x. This is the same line as C + r × T, with the stretch counted in seconds; now you can move it. Wherever the bucket's line is below the script's, fewer calls have been let through than the script sent, so some are refused.\n\nSlide the brim and the refill (in tokens a minute). The dashed line is the promise of 100, and the readout gives the bucket's line at 60 seconds. Each task below asks for a setting, and says what it shows when you find it.",
+      "blocks": [
+        {
+          "type": "visual",
+          "id": "v-choose-bucket",
+          "widget": "plot",
+          "title": "Choose the brim and the refill",
+          "goal_md": "Slide the brim and the refill. Watch where the bucket's line falls below the script's.",
+          "alt": "Two lines over 60 seconds. The script's line starts at 20 and climbs one a second. The bucket's line starts at the brim and climbs at the refill. A dashed line marks 100 calls.",
+          "caption_md": "The bucket's line is the most calls it could have let through since a quiet start. Below the script's line, some calls are refused. Above the dashed line at 60 seconds, the promise breaks.",
+          "params": {
+            "x": {
+              "label": "Seconds since a quiet start",
+              "min": 0,
+              "max": 60
+            },
+            "y": {
+              "label": "Calls",
+              "min": 0,
+              "max": 200
+            },
+            "sliders": [
+              {
+                "name": "brim",
+                "label": "Brim C (tokens)",
+                "min": 0,
+                "max": 60,
+                "step": 2,
+                "value": 20
+              },
+              {
+                "name": "refill",
+                "label": "Refill (tokens a minute)",
+                "min": 0,
+                "max": 120,
+                "step": 5,
+                "value": 100
+              }
+            ],
+            "curves": [
+              {
+                "label": "Bucket could allow",
+                "expr": "brim + refill * x / 60"
+              },
+              {
+                "label": "Script has sent",
+                "expr": "20 + x"
+              }
+            ],
+            "markers": [
+              {
+                "y": 100,
+                "label": "promise: 100 a minute"
+              }
+            ],
+            "points": [
+              {
+                "curve": "Bucket could allow",
+                "x": "end",
+                "label": "at 60 s"
+              }
+            ]
+          },
+          "tasks": [
+            {
+              "id": "t1",
+              "prompt": "Leave the brim at 20. Slide the refill down until the bucket's line dips below the script's.",
+              "when": {
+                "all": [
+                  {
+                    "var": "brim",
+                    "op": "==",
+                    "value": 20
+                  },
+                  {
+                    "var": "refill",
+                    "op": "<",
+                    "value": 60
+                  }
+                ]
+              },
+              "aha_md": "Under the script's line the bucket could have let through fewer calls than the script has sent, so the rest are refused. The script needs 60 tokens a minute to keep up with its call a second. Try a brim below 20 as well: then its opening calls are refused."
+            },
+            {
+              "id": "t2",
+              "prompt": "Keep the brim at 20. Find the biggest refill that keeps the line at 60 seconds at 100 or less.",
+              "when": {
+                "all": [
+                  {
+                    "var": "brim",
+                    "op": "==",
+                    "value": 20
+                  },
+                  {
+                    "var": "refill",
+                    "op": "==",
+                    "value": 80
+                  }
+                ]
+              },
+              "aha_md": "80 a minute, which is 4/3 of a token a second (about 1.33). 20 + 80 = 100, so no minute passes the promise, and the script still keeps up. Any refill from 60 to 80 would serve it. The promise decides where to stop."
+            },
+            {
+              "id": "t3",
+              "prompt": "Now raise the brim to 40. How big can the refill be while keeping the promise?",
+              "when": {
+                "all": [
+                  {
+                    "var": "brim",
+                    "op": "==",
+                    "value": 40
+                  },
+                  {
+                    "var": "refill",
+                    "op": "==",
+                    "value": 60
+                  }
+                ]
+              },
+              "aha_md": "60 a minute. The promise allows 100 in a minute and the brim of 40 takes 40 of it, leaving 60 for the refill. A refill of 60 is also the script's own pace, one call a second; any smaller refill would slowly spend the 20 tokens left after the opening bunch and then start refusing calls. So 60 is the only refill that both serves the script and keeps the promise at this brim."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-what-the-bucket-can-tell-the-client",
+      "title": "What the bucket can tell the client",
+      "md": "A refused client should hear when to come back, and a bucket knows. At the moment of a refusal the gateway holds the tokens left and the refill rate, and the next whole token is (1 − tokens left) ÷ r seconds away. *Rate limiting: why and where* asked that a refused partner be told how long to wait. Retry-After commonly counts whole seconds (or gives a date), so the gateway rounds up. A client that waits that long finds a whole token.\n\nThe table gives three waits. Nothing was added to the state for this: the same two numbers, tokens and time, give the wait for free.\n\nSo far every key had one bucket. Run the gateway as two copies, each with its own, and a key has two buckets and two allowances. *Rate limiting across many servers* takes that up.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "How long until the next token",
+          "columns": [
+            "Tokens left",
+            "Refill a second",
+            "Next token in",
+            "Retry-After"
+          ],
+          "rows": [
+            [
+              "0.4",
+              "4/3",
+              "0.45 s",
+              "1"
+            ],
+            [
+              "0",
+              "4/3",
+              "0.75 s",
+              "1"
+            ],
+            [
+              "0",
+              "1/2",
+              "2 s",
+              "2"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-say-it-why-were-7-refused",
+      "title": "Say it: why were 7 refused?",
+      "md": "Your turn. A partner has written to Bookbay's support. Say your reply as you would aloud, then meet the follow-up.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-say-seven-refused",
+        "form": "open",
+        "prompt_md": "A partner writes: “Our limit is 100 a minute. We sent 40 calls in 10 seconds, 20 at once and the rest every half second, and 7 were refused. Your gateway is broken.” Each Bookbay key has a bucket of 20 tokens, refilled at 4/3 of a token a second. Reply: explain why, and what they can do.",
+        "spec": {
+          "lines": 6,
+          "rubric": [
+            {
+              "id": "stretch",
+              "md": "Says a bucket allows at most C + r × T in a stretch, here 33 calls in 10 seconds, so 7 or more are refused."
+            },
+            {
+              "id": "minute",
+              "md": "Says 100 a minute is no promise about 10 seconds: the brim covers a bunch, then the refill sets the pace."
+            },
+            {
+              "id": "what-to-do",
+              "md": "Tells the partner what to do: keep bunches to 20, send at about 4/3 calls a second, and wait the Retry-After after a 429."
+            },
+            {
+              "id": "not-a-bug",
+              "md": "Does not call it a bug: the gateway did what the two numbers say."
+            }
+          ],
+          "model_md": "The gateway is working as set up. Each key has a bucket of 20 tokens that refills at 4/3 of a token a second, which is 80 a minute. In any stretch the bucket allows at most 20 plus 4/3 of the seconds, so in 10 seconds at most 33 calls. You sent 40, so at least 7 had to be refused. \"100 a minute\" is the most you can send in a minute, not a promise that it can all be spent in 10 seconds. Keep any bunch to 20 calls or fewer, then send about 4/3 a second, which is 80 a minute, and if you are refused, wait the number of seconds in Retry-After.",
+          "pushback": {
+            "md": "Why not make the bucket bigger, so nobody gets refused?",
+            "model_md": "A bigger brim helps this partner and costs everyone else. The brim is the biggest bunch any key can send at once, so with 800 keys a brim of 40 allows 32,000 calls in one second instead of 16,000. It also adds to every minute. If the promise stays at 100 a minute, a brim of 40 means the refill must fall to 60 a minute, so a busy key is held lower. The brim should be as big as the honest bunch Bookbay wants to serve, and no bigger."
+          }
+        }
+      }
+    },
+    {
+      "id": "s-what-you-hold-now",
+      "title": "What you hold now",
+      "md": "You can now say what a gateway does with one call, and why. Two simple rules each fail: a gap refuses an honest bunch, and a count lets a minute land in a second. A token bucket has a number for each, a size C for the biggest bunch and a refill r for the average. In any stretch of T seconds it allows at most C + r × T, so a limit of 100 a minute can mean more in some minutes, unless the brim and a minute's refill are made to add up to the limit. You can work one by hand and choose its two numbers.\n\n*Assembling the request path for millions of users* is next on the main route. If you want more, *Fixed window, sliding window and leaky bucket* sets the bucket beside the other ways to count, and *Rate limiting across many servers* is about what two gateway copies do to a count."
+    }
+  ],
+  "recap": {
+    "ask": "What does a token bucket promise, and which two numbers set it?",
+    "points": [
+      "In any T seconds a bucket of size C and refill r lets through at most C + r × T calls.",
+      "C is the biggest bunch a key can send. r is what a busy key gets for good.",
+      "Keep the tokens and the time of the last call, and refill when a call arrives."
+    ],
+    "pitfall": "Calling a bucket “r a minute” and forgetting that a quiet key gets C more."
+  },
+  "deeper": [
+    {
+      "title": "Two buckets for one key",
+      "md": "Some services give a key two buckets and need both to have a token: a small, fast one (size 10, refill 5 a second) for bunching, and a large, slow one (size 3,000, refill 1 a second) for the day's total. The bound of each holds on its own, so the key gets the lower of the two in every stretch of time. It is the same idea as the lesson, used twice, and it is how a service says both \"a few at once\" and \"not too many in a day\" without one number doing both jobs. The cost is two buckets to store and two answers to explain when a call is refused: the client needs to know which wait to honour. A common choice is to send the longer of the two waits."
+    },
+    {
+      "title": "Calls that cost more than one",
+      "md": "A call that does more work can take more than one token: a search that fans out to ten sources might take 5, a single lookup 1. The mechanism does not change. The bucket still holds tokens and a refill, and a call passes only if the bucket holds at least its price. Two things to watch. A price above C can never pass, so C must be at least the dearest call. And the bound changes meaning: C + r × T is now tokens, not calls, so the number of calls depends on the mix. Prices are a way to protect the service from expensive calls without a separate limit for each kind."
+    },
+    {
+      "title": "The client's own bucket",
+      "md": "The same picture works on the sending side. A client that wants to stay inside a partner's limit can keep its own bucket with the partner's numbers, and take a token before every call, waiting when there is none. It never sees a 429 for going too fast, which is kinder to both sides. The client's bucket and the server's bucket are separate copies of the same rule, and they drift if their clocks or their numbers disagree, so a careful client still handles a 429 and honours its Retry-After. The two are belt and braces, not rivals."
+    },
+    {
+      "title": "Real services",
+      "md": "Services that publish a rate limit with a burst allowance often describe it with these two numbers: a steady rate and a burst size. Amazon's API Gateway documentation describes its request limits as a token bucket with a rate and a burst. Stripe's engineers have written that they use a token bucket, kept in a shared store. nginx's `limit_req` has a burst setting, and its documentation names the leaky bucket. Treat the details as things to look up before relying on them: the defaults change, and the products differ in what they count and when a call that is waiting is refused."
+    },
+    {
+      "title": "The sentence for an interview, and a question that follows",
+      "md": "\"A token bucket refills at r a second up to a size C, takes one token per call, and refuses when less than one is left, so a key gets a steady rate r with a burst of at most C, and in any T seconds at most C + r × T calls.\" A follow-up is usually \"how is that different from a leaky bucket?\" The leaky bucket is a queue drained at a fixed rate: it smooths calls out instead of admitting a burst. That comparison is the topic of *Fixed window, sliding window and leaky bucket*, so here it is enough to say the token bucket admits a burst up to C and the leaky bucket does not."
+    }
+  ],
+  "exit_ticket": [
+    "sd-token-bucket/exit-1",
+    "sd-token-bucket/exit-2",
+    "sd-token-bucket/exit-3",
+    "sd-token-bucket/exit-4"
+  ],
+  "depth_threads": [],
+  "anticipated_doubts": [
+    {
+      "id": "d-fixed-minute",
+      "beat": "b-lesson",
+      "question": "Is \"a minute\" a fixed minute on the clock?",
+      "match": [
+        "fixed minute",
+        "clock minute",
+        "what minute means",
+        "a minute on the clock",
+        "minute reset"
+      ],
+      "answer_md": "The bucket has no clock minute. It looks only at the time since the last call. The bound C + r × T holds for any stretch of T seconds you pick, whenever it begins.",
+      "deeper_md": "Pick any ten seconds, starting whenever you like: the same sum, C + r × 10, still holds.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "No clock minute",
+        "md": "A bucket counts from the last call, not from the clock. Pick any stretch of T seconds and the same bound holds.",
+        "verify": {
+          "id": "q-br-fixed-minute",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-token-bucket-burst"
+          ],
+          "prompt_md": "A key's last call was at second 40. A call arrives at second 52. How many seconds of refill does the bucket add before it decides?",
+          "options": [
+            {
+              "id": "a",
+              "md": "12 seconds, the time since the last call",
+              "correct": true,
+              "why_md": "Right: the bucket counts only from the last call, whatever the clock says."
+            },
+            {
+              "id": "b",
+              "md": "Until the next clock minute begins",
+              "correct": false,
+              "why_md": "A bucket has no clock minute; it counts from the last call."
+            },
+            {
+              "id": "c",
+              "md": "40 seconds, counting from the start of the hour",
+              "correct": false,
+              "why_md": "The count starts at the last call, not at the start of a minute."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-refused-call-token",
+      "beat": "b-lesson",
+      "question": "Does a refused call use a token?",
+      "match": [
+        "refused call use a token",
+        "refused call token",
+        "does a refusal cost",
+        "refusal take a token"
+      ],
+      "answer_md": "No. A refused call takes nothing and changes nothing except the time of the last call. Only a call that passes spends a token, so a client that keeps trying does not empty the bucket further.",
+      "deeper_md": "A refusal leaves the tokens as they were and only moves the time of the last call.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Nothing is taken",
+        "md": "A call that finds less than one token is refused and takes nothing. The fraction stays for the next call.",
+        "verify": {
+          "id": "q-br-refused-token",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-token-bucket-mechanism"
+          ],
+          "prompt_md": "A bucket holds 0.4 of a token and refuses a call. What does the bucket hold right after?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The same 0.4, still there for the next call",
+              "correct": true,
+              "why_md": "Right: a refusal takes nothing, so the fraction stays."
+            },
+            {
+              "id": "b",
+              "md": "Zero, because a refusal empties the bucket",
+              "correct": false,
+              "why_md": "Only a call that passes spends a token."
+            },
+            {
+              "id": "c",
+              "md": "Minus 0.6, because the call still costs a whole token",
+              "correct": false,
+              "why_md": "A refused call costs nothing; its price is never taken."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-start-full",
+      "beat": "b-lesson",
+      "question": "Why does a new key start full?",
+      "match": [
+        "start full",
+        "starts full",
+        "new key full",
+        "why full at start",
+        "begin full"
+      ],
+      "answer_md": "Many buckets start full so that a new client's first calls are not refused for no reason. Starting empty is also possible. It is a choice, and a full start is what this lesson assumes.",
+      "deeper_md": "A new key has not had its first bunch yet, so starting full lets that first bunch through without a wait.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "A full start",
+        "md": "Many buckets start full so a new client's first calls are not refused. Starting empty is possible too; this lesson assumes a full start.",
+        "verify": {
+          "id": "q-br-start-full",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-token-bucket-mechanism"
+          ],
+          "prompt_md": "A brand-new key's bucket has size 5 and starts full. How many whole tokens are in it before any call?",
+          "options": [
+            {
+              "id": "a",
+              "md": "All 5, ready for its first bunch of calls",
+              "correct": true,
+              "why_md": "Right: a new bucket starts full, so its first bunch is not refused for nothing."
+            },
+            {
+              "id": "b",
+              "md": "None, until the tap has added some tokens over time",
+              "correct": false,
+              "why_md": "That is what an empty start would give; many buckets start full instead."
+            },
+            {
+              "id": "c",
+              "md": "Half of 5, saved for its first calls",
+              "correct": false,
+              "why_md": "A new bucket starts full or empty, not half full."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-fraction-token",
+      "beat": "b-lesson",
+      "question": "What if the refill is a fraction of a token?",
+      "match": [
+        "fraction of a token",
+        "fractional token",
+        "half token refill",
+        "decimal token",
+        "keeps fractions"
+      ],
+      "answer_md": "The bucket keeps fractions. 0.5 of a token is half a call and is kept for later, but a call needs one whole token, so it cannot pass on half.",
+      "deeper_md": "A tap dripping a quarter of a token a second makes one whole token in four seconds, and the bucket keeps every quarter.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Fractions wait",
+        "md": "The bucket keeps fractions of a token. They count towards the next whole token, but a call needs one whole token to pass.",
+        "verify": {
+          "id": "q-br-fraction",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-token-bucket-mechanism"
+          ],
+          "prompt_md": "A bucket holds 0.5 of a token when a call arrives. What happens?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The call is refused, and the 0.5 stays",
+              "correct": true,
+              "why_md": "Right: half a token is not a whole call, and the half is kept for later."
+            },
+            {
+              "id": "b",
+              "md": "The call passes, and the bucket owes half a token",
+              "correct": false,
+              "why_md": "A call needs one whole token. A bucket never goes into debt."
+            },
+            {
+              "id": "c",
+              "md": "The 0.5 is rounded up to one token",
+              "correct": false,
+              "why_md": "A fraction is kept as it is, neither rounded up nor thrown away."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-two-copies",
+      "beat": "b-lesson",
+      "question": "We run two copies of the gateway. Does each have its own bucket?",
+      "match": [
+        "two copies",
+        "two gateway copies",
+        "each copy a bucket",
+        "own bucket"
+      ],
+      "answer_md": "Each copy would have its own tokens, so the key could get twice the allowance. Sharing the count between copies is a separate problem, taken up in *Rate limiting across many servers*.",
+      "deeper_md": "Two copies with their own memory each keep their own tokens, so a key that splits its calls between them can spend each twice.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Two copies",
+        "md": "Each gateway copy would keep its own tokens and last-call time, so a key split across them could get twice the allowance.",
+        "verify": {
+          "id": "q-br-two-copies",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-token-bucket-mechanism"
+          ],
+          "prompt_md": "A client's calls split evenly over two gateway copies that do not share state. Each copy has a bucket for the key. What happens to its allowance?",
+          "options": [
+            {
+              "id": "a",
+              "md": "It can spend both buckets, up to twice as much",
+              "correct": true,
+              "why_md": "Right: each copy counts its own tokens, so the key gets both allowances."
+            },
+            {
+              "id": "b",
+              "md": "It gets one shared allowance, as if it were one bucket",
+              "correct": false,
+              "why_md": "Each copy has its own tokens unless the count is shared, which is another problem."
+            },
+            {
+              "id": "c",
+              "md": "Its second copy refuses every call it sees",
+              "correct": false,
+              "why_md": "The second copy has its own full bucket, so it lets calls through too."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-how-big-c",
+      "beat": "b-lesson",
+      "question": "How big should the size C be?",
+      "match": [
+        "how big should the size",
+        "how big should c",
+        "how big a bucket",
+        "size of the bucket",
+        "choose c"
+      ],
+      "answer_md": "As big as the honest bunch a key sends, and no bigger. Smaller refuses honest bunches. Bigger lets every key spend a large bunch at once, and with many keys that is a crowd.",
+      "deeper_md": "Like a doorway: one wide enough for an honest group lets a crowd through too, and one too narrow turns friends away.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "As big as the bunch",
+        "md": "Set the size to the honest bunch a key sends, and no bigger. Smaller refuses honest bunches; bigger turns a crowd into one pile.",
+        "verify": {
+          "id": "q-br-how-big",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-token-bucket-choice"
+          ],
+          "prompt_md": "A partner's honest script opens with 20 calls at once. What size C serves it without allowing a bigger bunch than it needs?",
+          "options": [
+            {
+              "id": "a",
+              "md": "20 tokens, the size of its honest bunch",
+              "correct": true,
+              "why_md": "Right: the size is as big as the honest bunch, and no bigger."
+            },
+            {
+              "id": "b",
+              "md": "1 token, the smallest size a bucket can have",
+              "correct": false,
+              "why_md": "That refuses most of the opening bunch of 20 calls."
+            },
+            {
+              "id": "c",
+              "md": "60 tokens, to leave plenty of room for bursts",
+              "correct": false,
+              "why_md": "That lets every key send a 60-call bunch, which makes a bigger crowd."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-leaky-bucket",
+      "beat": "b-lesson",
+      "question": "Is this the same as a leaky bucket?",
+      "match": [
+        "leaky bucket",
+        "same as leaky",
+        "leaky bucket same"
+      ],
+      "answer_md": "It is a different way to draw the idea: the token bucket admits a bunch up to its size, and the leaky bucket smooths calls out. Their comparison is in *Fixed window, sliding window and leaky bucket*.",
+      "deeper_md": "A bucket with a hole drains at one steady rate, so a bunch leaves spread out over time; a token bucket lets the bunch through at once.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Burst or smooth",
+        "md": "A token bucket admits a bunch up to its size. A leaky bucket is a queue drained at a fixed rate, so it smooths calls out.",
+        "verify": {
+          "id": "q-br-leaky",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-token-bucket-burst"
+          ],
+          "prompt_md": "A service must admit a saved bunch of 30 calls at once when a client has been quiet. Which shape does that?",
+          "options": [
+            {
+              "id": "a",
+              "md": "A token bucket with size at least 30 tokens",
+              "correct": true,
+              "why_md": "Right: a token bucket can admit the whole bunch at once."
+            },
+            {
+              "id": "b",
+              "md": "A leaky bucket, which drains calls out one at a time",
+              "correct": false,
+              "why_md": "A leaky bucket spreads a bunch out at a fixed drain rate."
+            },
+            {
+              "id": "c",
+              "md": "A plain count of 30 a minute",
+              "correct": false,
+              "why_md": "A plain count caps how many pass but does not bank a quiet spell."
+            }
+          ]
+        }
+      }
+    }
   ],
   "problem_ideas": [
     "Implement allow(now) for a token bucket that refills lazily from elapsed time",
@@ -51,5 +1409,1092 @@
       "entry": "algorithms/algorithms"
     }
   ],
-  "status": "stub"
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "sd-u7-build-sd-token-bucket",
+    "note": "Rebuilt as a screen lesson from design.md with lead-rulings-design.md (TB-1 to TB-5 and the DeepSeek read), sd-u7-protect-assemble, teach-first, 2026-12-16. The old topic was a v1 stub with two KCs, no screens and no items."
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "The token bucket algorithm",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "The token bucket algorithm",
+          "kcs": [
+            "kc-token-bucket-mechanism",
+            "kc-token-bucket-burst",
+            "kc-token-bucket-choice"
+          ],
+          "est_minutes": 31,
+          "blocks": [
+            {
+              "id": "blk-sd-token-bucket-recall-01",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-bound",
+                "form": "pick",
+                "prompt_md": "A service signs 500 keys, and each may send 90 calls a minute. At most how many calls a second can all the keys send together, on average?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "750",
+                      "why_md": "500 × 90 = 45,000 a minute, and 45,000 ÷ 60 = 750 a second.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "45,000",
+                      "why_md": "That is the total in a minute. The question asks for a second."
+                    },
+                    {
+                      "id": "c",
+                      "md": "1.5",
+                      "why_md": "That is one key's share in a second. There are 500 keys."
+                    }
+                  ]
+                },
+                "explain_md": "A minute's total is keys × limit; a second is one sixtieth of it."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-refusal",
+                "form": "pick",
+                "prompt_md": "A partner's key has gone past its limit, and the gateway refuses its next call. What does the gateway commonly send back?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "503, because the service is busy, with no hint about when to return",
+                      "why_md": "A 503 says the server cannot cope for everyone. Here only one key went too fast."
+                    },
+                    {
+                      "id": "b",
+                      "md": "429, because this key went too fast, often with a Retry-After wait",
+                      "why_md": "That is the usual answer: it names the problem and says when to return.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Nothing at all, so that the client gives up and stops calling",
+                      "why_md": "A client that hears nothing cannot tell a refusal from a failure, and often retries at once."
+                    }
+                  ]
+                },
+                "explain_md": "A refusal that names the limit is a 429; Retry-After says when to return."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-one-call-at-a-time-01",
+              "block": {
+                "type": "prose",
+                "title": "One call at a time",
+                "md": "*Rate limiting: why and where* made a promise for Bookbay: each partner key may send 100 calls a minute, and a call beyond that is refused with a 429 and a wait. But a minute is a stretch of time, and the gateway never sees one. It sees a single call, now, and must say yes or no at once, from whatever it remembered about that key.\n\nWhat should it remember, and what rule should it apply? The rule has two jobs. It must keep a key near its promise over time. And it must not punish what honest partners really do, which is send calls in bunches. A partner's sync script opens with about 20 calls sent at once, then settles to about one a second. That is 60 a minute, well inside the promise.\n\nCalls close together are called a burst, and every rule must decide what to do with one. Two rules come to mind first."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-reading-100-a-minute-literally-01",
+              "block": {
+                "type": "prose",
+                "title": "Reading \"100 a minute\" literally",
+                "md": "The first rule is the plainest reading of the promise. A hundred a minute is one call every 0.6 seconds, so spread the calls evenly. The gateway remembers only when it last let a call through, and refuses any call that arrives less than 0.6 seconds after that one.\n\nNow run the partner's script through it: 20 calls sent at the same instant, and after that one call every second. It is an honest script. Its total is 60 a minute, against a promise of 100."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-reading-100-a-minute-literally-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-spacing",
+                "form": "pick",
+                "prompt_md": "Guess first: there are no marks. Under this rule, how many of the script's first 20 calls does the gateway let through?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "All 20, because the script is well inside 100 a minute",
+                      "why_md": "The rule never looks at a total. It looks at the gap since the last call let through."
+                    },
+                    {
+                      "id": "b",
+                      "md": "A few, until the first 0.6 seconds have gone by",
+                      "why_md": "All 20 arrive in the same instant, so no time goes by at all."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Just one, because the rest come too soon after it",
+                      "why_md": "The first call finds no earlier call. The rest each find a gap of zero.",
+                      "correct": true
+                    },
+                    {
+                      "id": "d",
+                      "md": "None, because 20 calls at once is plainly too many",
+                      "why_md": "The first call has nothing before it, so it passes."
+                    }
+                  ]
+                },
+                "explain_md": "The rule judges spacing, not the script's total."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-reading-100-a-minute-literally-04",
+              "block": {
+                "type": "prose",
+                "md": "Just one. The natural guess is all 20, because the script's total is well inside the promise, and that is natural because the promise is worded as a total. But this rule never looks at a total. It looks at the gap since the last call it let through, and 20 calls in the same instant leave a gap of zero, so only the first passes and 19 honest calls are refused. From then on the script's one call a second all pass, since a second is more than 0.6. The rule is not too loose. It is too strict about *when*: it has no room at all for a bunch."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-a-count-has-the-opposite-fault-01",
+              "block": {
+                "type": "prose",
+                "title": "A count has the opposite fault",
+                "md": "So loosen it. Instead of judging every call by its gap, just count: let a key send up to 100 calls in the minute and refuse the 101st. (Where the minute starts and ends is a question of its own, taken up in *Fixed window, sliding window and leaky bucket*. However it is drawn, a count behaves like this.)\n\nThe honest script now passes, all 20 opening calls included. But a count caps the total and says nothing about how close together the calls are. A script that spends its whole 100 in its first second is within the promise too. For one key that may not matter. Bookbay has 800, and suppose all of them did it in the same second: the catalog would meet 80,000 calls at once, when it has 600 a second to spare.\n\nOne rule fixes *when*, the other *how many*. We want a number for each."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-a-count-has-the-opposite-fault-11",
+              "block": {
+                "type": "compare",
+                "title": "Two rules, three scripts",
+                "columns": [
+                  "",
+                  "Evenly spaced calls",
+                  "A count of 100 a minute"
+                ],
+                "rows": [
+                  [
+                    "Honest script: 20 at once, then one a second",
+                    "1 of the first 20 pass",
+                    "all pass"
+                  ],
+                  [
+                    "Greedy script: 100 at once",
+                    "1 passes",
+                    "all 100 pass at once"
+                  ],
+                  [
+                    "800 greedy scripts, in the same second",
+                    "800 pass",
+                    "80,000 pass in that second"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-tokens-a-refill-and-a-brim-01",
+              "block": {
+                "type": "prose",
+                "title": "Tokens, a refill and a brim",
+                "md": "Both rules forget how quiet a key has been. At 100 a minute, ten silent seconds are worth 100 ÷ 60 × 10 = 16 2/3 calls, and both throw them away. So let a key save its quiet up.\n\nPicture a bucket of **tokens**. A tap refills it at **r** tokens a second: the **refill rate**. The bucket has a **brim**, **C**, and anything past the brim spills. A call asks for one whole token. If the bucket holds at least one, the call passes and one token is gone. If it holds less than one, the call is refused, and nothing is taken. That is a **token bucket**.\n\nFollow the honest script through one. Give the partner's key a brim of C = 20 and a tap that adds 5/3 of a token a second, which is 100 a minute. The key has been quiet, so the bucket starts full. The 20 opening calls arrive together and take all 20 tokens, so the level drops from 20 to 0 in no time at all. All 20 pass: the key had saved exactly enough for them.\n\nThen the script settles to one call a second. Between two calls the tap adds 5/3, and each call takes 1, so the level gains a little every second: 2/3 of a token is left after the call at second 1, 1 1/3 after the call at second 2, 2 after the call at second 3. The picture shows it, climbing and dropping a step. At 28.8 seconds it is back at the brim. From then on the rest spills, and the level stays between 19 and 20.\n\nSo every call passes. The saved tokens paid for the opening bunch, and the tap pays for the steady calls."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-tokens-a-refill-and-a-brim-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-honest-level-first-10",
+                "kind": "chart",
+                "title": "Level in the bucket, first ten seconds",
+                "caption_md": "The 20 calls at second 0 take all 20 tokens, so the level drops from 20 to 0. Then each call takes 1 and the tap adds 5/3: the line climbs, then drops a step.",
+                "alt": "A line chart of tokens in the bucket over the first ten seconds of the honest script. At second 0 the level starts at 20 and drops straight to 0. After that it climbs in a sawtooth and drops at each whole second: about 0.67 tokens after the call at 1 second, 1.33 after 2, and about 6.67 after 10.",
+                "spec": {
+                  "type": "line",
+                  "x": {
+                    "label": "Seconds",
+                    "unit": "s",
+                    "min": 0,
+                    "max": 10
+                  },
+                  "y": {
+                    "label": "Tokens in the bucket",
+                    "unit": "tokens",
+                    "min": 0,
+                    "max": 20
+                  },
+                  "series": [
+                    {
+                      "label": "Honest script",
+                      "points": [
+                        [
+                          0,
+                          20
+                        ],
+                        [
+                          0,
+                          0
+                        ],
+                        [
+                          1,
+                          1.667
+                        ],
+                        [
+                          1,
+                          0.667
+                        ],
+                        [
+                          2,
+                          2.333
+                        ],
+                        [
+                          2,
+                          1.333
+                        ],
+                        [
+                          3,
+                          3
+                        ],
+                        [
+                          3,
+                          2
+                        ],
+                        [
+                          4,
+                          3.667
+                        ],
+                        [
+                          4,
+                          2.667
+                        ],
+                        [
+                          5,
+                          4.333
+                        ],
+                        [
+                          5,
+                          3.333
+                        ],
+                        [
+                          6,
+                          5
+                        ],
+                        [
+                          6,
+                          4
+                        ],
+                        [
+                          7,
+                          5.667
+                        ],
+                        [
+                          7,
+                          4.667
+                        ],
+                        [
+                          8,
+                          6.333
+                        ],
+                        [
+                          8,
+                          5.333
+                        ],
+                        [
+                          9,
+                          7
+                        ],
+                        [
+                          9,
+                          6
+                        ],
+                        [
+                          10,
+                          7.667
+                        ],
+                        [
+                          10,
+                          6.667
+                        ]
+                      ]
+                    }
+                  ],
+                  "annotations": [
+                    {
+                      "x": 0,
+                      "y": 10,
+                      "label": "20 calls at once"
+                    },
+                    {
+                      "x": 9,
+                      "y": 7,
+                      "label": "one call each second"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-the-greedy-script-beside-it-01",
+              "block": {
+                "type": "prose",
+                "title": "The greedy script beside it",
+                "md": "Now send the greedy script through the same full bucket: 100 calls at the first instant, and nothing after. The first 20 find a token each and pass. The other 80 find an empty bucket and are refused. Being refused takes nothing, so the level simply stays at 0, and then the tap goes to work: at 5/3 of a token a second the bucket is full again at second 12.\n\nThe picture puts both levels on one minute. Both buckets are empty after the opening calls. The greedy one fills faster, because nobody is spending. The honest one fills more slowly, because a call takes a token every second, and none of those calls is refused.\n\nNotice what each number did. **C** is the biggest bunch a key can send: it let the honest 20 in and stopped the greedy script at 20. **r** is the pace a key can keep up for good, here 100 a minute. The two simple rules are missing one each. Spacing calls evenly is a bucket with a brim of one: each call empties it, and the next must wait 0.6 seconds. And a plain count has no number for the bunch at all."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-the-greedy-script-beside-it-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-honest-and-greedy-levels",
+                "kind": "chart",
+                "title": "The level right after the calls so far",
+                "caption_md": "Both scripts start at 0 after their opening calls. With no calls left to spend it, the greedy bucket fills to 20 by 12 s. The honest bucket climbs more slowly and sits at 19 after each call once it reaches the brim.",
+                "alt": "A line chart of tokens in the bucket over sixty seconds for both scripts. The greedy line rises from 0 to 20 tokens at 12 seconds and stays at 20. The honest line rises more slowly from 0 to about 18.67 at 28 seconds, reaches 19 at 29 seconds, and stays at 19.",
+                "spec": {
+                  "type": "line",
+                  "x": {
+                    "label": "Seconds",
+                    "unit": "s",
+                    "min": 0,
+                    "max": 60
+                  },
+                  "y": {
+                    "label": "Tokens in the bucket",
+                    "unit": "tokens",
+                    "min": 0,
+                    "max": 20
+                  },
+                  "series": [
+                    {
+                      "label": "Honest script",
+                      "points": [
+                        [
+                          0,
+                          0
+                        ],
+                        [
+                          28,
+                          18.667
+                        ],
+                        [
+                          29,
+                          19
+                        ],
+                        [
+                          60,
+                          19
+                        ]
+                      ]
+                    },
+                    {
+                      "label": "Greedy script",
+                      "points": [
+                        [
+                          0,
+                          0
+                        ],
+                        [
+                          12,
+                          20
+                        ],
+                        [
+                          60,
+                          20
+                        ]
+                      ]
+                    }
+                  ],
+                  "annotations": [
+                    {
+                      "x": 12,
+                      "y": 20,
+                      "label": "greedy full again at 12 s"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-a-full-bucket-and-a-busy-minute-01",
+              "block": {
+                "type": "prose",
+                "title": "A full bucket and a busy minute",
+                "md": "Take the bucket for one partner key: C = 20, with a refill of 100 tokens a minute, which is 5/3 of a token a second (about 1.67). The key has been quiet for a long time, so the bucket is full. Then its script wakes up and sends as many calls as it can for one minute, counting a call at the first instant and one at the last."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-a-full-bucket-and-a-busy-minute-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-full-bucket",
+                "form": "pick",
+                "prompt_md": "Guess first: there are no marks. What is the most calls this bucket lets through in that minute?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "100, because the refill is exactly 100 a minute",
+                      "why_md": "That forgets the 20 tokens already in the bucket when the minute began."
+                    },
+                    {
+                      "id": "b",
+                      "md": "120, the 20 already in the bucket plus the 100 refilled",
+                      "why_md": "The 20 were saved earlier. They are spent on top of the minute's refill.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "80, because the burst of 20 comes out of the 100 allowed",
+                      "why_md": "A bucket has no minute to take the burst from. The saved 20 are extra."
+                    },
+                    {
+                      "id": "d",
+                      "md": "20, because that is all the bucket can ever hold at once",
+                      "why_md": "The bucket holds 20 at a time, and the tap goes on filling it all minute."
+                    }
+                  ]
+                },
+                "explain_md": "The 20 tokens were already saved before the minute started."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-a-full-bucket-and-a-busy-minute-04",
+              "block": {
+                "type": "prose",
+                "md": "**120.** The natural answer is 100, because the refill is 100 a minute and the promise is 100 a minute. But the bucket was already full when the minute began. Those 20 tokens were saved earlier, so they do not come out of the minute's refill. They are spent on top of it, and the tap adds 100 more as the minute goes by: 20 + 100 = 120. Notice what kind of surprise this is. Nothing is broken. The bucket is doing exactly what its two numbers say, and \"100 a minute\" on its own never said how much a quiet key may save."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-what-a-bucket-promises-01",
+              "block": {
+                "type": "prose",
+                "title": "What a bucket promises",
+                "md": "This is the fact to carry away. In any stretch of T seconds, a bucket of size C and refill rate r lets through at most **C + r × T** calls. At the start of the stretch it holds at most C tokens, the tap adds r × T more while it lasts, and each call spends one. (A stretch counts a call at its first instant and one at its last.) \"At most\" matters: a key that was busy just before has saved up less.\n\nDraw it and the formula is a straight line. The bucket starts the stretch with at most C tokens, the brim, and gains r tokens for every second that passes. So the most it can let through in T seconds is a line starting at the brim C and climbing by the refill r a second: the brim is the head start, the refill is the slope. Our bucket of 20 tokens, refilled at 5/3 of a token a second, starts the line at 20 and reaches 120 at one minute.\n\nThe table puts numbers on it for the same bucket. (Calls are whole, so round down.) The brim is a fixed extra, so it matters most in short stretches and least in long ones. In one second the bucket allows 21 calls, though 100 a minute is under two a second. Over ten minutes the extra 20 are only 2% on top of the rate. A bucket gives you a rate, plus one brim of bonus."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-what-a-bucket-promises-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-bound-line",
+                "kind": "chart",
+                "title": "The most a full bucket lets through",
+                "caption_md": "The line starts at the brim C and climbs by the refill r: C + r × T. Calls are whole, so round the line down to the table's last column (21.67 → 21).",
+                "alt": "A straight line of calls the bucket could let through against seconds, from 20 calls at 0 seconds to 120 calls at 60 seconds, passing 21.67 calls at 1 second and 36.67 calls at 10 seconds.",
+                "spec": {
+                  "type": "line",
+                  "x": {
+                    "label": "Seconds since the start",
+                    "unit": "s",
+                    "min": 0,
+                    "max": 60
+                  },
+                  "y": {
+                    "label": "Calls allowed",
+                    "unit": "calls",
+                    "min": 0,
+                    "max": 140
+                  },
+                  "series": [
+                    {
+                      "label": "C + r × T",
+                      "points": [
+                        [
+                          0,
+                          20
+                        ],
+                        [
+                          60,
+                          120
+                        ]
+                      ]
+                    }
+                  ],
+                  "annotations": [
+                    {
+                      "x": 1,
+                      "y": 21.666666666666668,
+                      "label": "1 s: 21.67 calls"
+                    },
+                    {
+                      "x": 10,
+                      "y": 36.666666666666664,
+                      "label": "10 s: 36.67 calls"
+                    },
+                    {
+                      "x": 60,
+                      "y": 120,
+                      "label": "60 s: 120 calls"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-what-a-bucket-promises-12",
+              "block": {
+                "type": "compare",
+                "title": "The most a full bucket lets through (C = 20, r = 5/3 a second)",
+                "columns": [
+                  "Stretch",
+                  "C + r × T",
+                  "Whole calls"
+                ],
+                "rows": [
+                  [
+                    "1 second",
+                    "21.67",
+                    "21"
+                  ],
+                  [
+                    "10 seconds",
+                    "36.67",
+                    "36"
+                  ],
+                  [
+                    "1 minute",
+                    "120",
+                    "120"
+                  ],
+                  [
+                    "10 minutes",
+                    "1,020",
+                    "1,020"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-what-100-a-minute-can-mean-01",
+              "block": {
+                "type": "prose",
+                "title": "What \"100 a minute\" can mean",
+                "md": "What does \"a limit of 100 a minute\" mean once a bucket keeps it? There are two honest answers. Take a limit of 120 calls a minute and a bucket of 24 tokens, and watch the difference.\n\nSet the refill to 120 a minute. A key that never stops sends 120 a minute, the limit itself. A key that was quiet wakes up with 24 tokens saved, so its busiest minute carries 24 + 120 = 144 calls. That is a real limit on the long-run pace, and its worst minute is the limit plus the brim.\n\nOr make the brim and one minute's refill add up to 120: the refill is (120 − 24) ÷ 60 = 1.6 tokens a second, which is 96 a minute. Now no minute ever passes 120, however quiet the key was: the worst minute is 24 + 96 = 120. But a key that never stops gets only 96 a minute, 24 short of the 120 limit.\n\nBoth are honest; they are different products. In letters: the second refills at r = (L − C) ÷ 60 tokens a second, and its worst minute is L while a busy key gets L − C a minute. The first refills at L a minute, and its worst minute is L + C while a busy key gets L a minute.\n\nThe mistake is not knowing which you built. *Rate limiting: why and where* counted on at most 80,000 calls a minute from 800 keys, which is 800 × 100: the second choice for a limit of 100 a minute. With the first, and Bookbay's bucket of 20, a minute with every bucket full can bring 800 × 120 = 96,000."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-what-100-a-minute-can-mean-11",
+              "block": {
+                "type": "compare",
+                "title": "Two ways to build a limit of L a minute",
+                "columns": [
+                  "Refill r",
+                  "The worst minute",
+                  "A key that never stops"
+                ],
+                "rows": [
+                  [
+                    "L a minute",
+                    "up to L + C",
+                    "L a minute"
+                  ],
+                  [
+                    "L − C a minute",
+                    "up to L",
+                    "L − C a minute"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-one-call-at-a-time-08",
+              "block": {
+                "type": "remember",
+                "ask": "A gateway must answer one call at a time. What rule does it use, and what does that rule promise?",
+                "points": [
+                  "A gap between calls refuses honest bunches. A plain count lets a whole minute's calls land together.",
+                  "A bucket has a size C for the biggest bunch and a refill r for the average.",
+                  "In any T seconds it allows at most C + r × T, so “100 a minute” can mean more."
+                ],
+                "pitfall": "Reading “100 a minute” as exactly 100 in every minute."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-a-bucket-needs-no-timer-01",
+              "block": {
+                "type": "prose",
+                "title": "A bucket needs no timer",
+                "md": "Something has to refill 800 buckets, or 4,000,000 of them, and a timer for each would be absurd. None is needed. The gateway keeps two numbers for each key: the tokens it had after its last call, and the time of that call. When a call arrives it works out what the tap would have added since, which is the seconds gone by times r, and never fills past C. Then it spends a token or refuses.\n\nA refused call costs no token. What has dripped in stays there for the next one. Two numbers of 8 bytes each are 16 bytes a key (supposed), so 800 keys fit in 12.8 KB and 4,000,000 in 64 MB. A key quiet for C ÷ r seconds has a full bucket, just like a new key, so the gateway can forget it.\n\nWork one arrival by hand. Suppose the gateway's record for a key says 4 tokens, last call at second 10. The bucket is C = 20, refilled at 5/3 of a token a second. A call arrives at second 13. Three seconds have gone by, so the tap has added 3 × 5/3 = 5 tokens. The bucket would now hold 4 + 5 = 9 tokens, under the brim of 20. 9 is at least one, so the call passes and spends a token, leaving 8. The gateway writes down the new pair: 8 tokens, last call at second 13. Nothing ticked in between; the seconds did the refilling. The code below is that sum, written once for every call."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-a-bucket-needs-no-timer-11",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "from fractions import Fraction\n\nclass Bucket:\n    def __init__(self, size, refill):\n        self.size = Fraction(size)      # C\n        self.refill = Fraction(refill)  # r a second\n        self.tokens = self.size         # starts full\n        self.last = Fraction(0)         # time of last call\n\n    def allow(self, now):               # now: a Fraction\n        gained = (now - self.last) * self.refill\n        self.tokens = min(self.size, self.tokens + gained)\n        self.last = now\n        if self.tokens >= 1:\n            self.tokens -= 1\n            return True\n        return False",
+                "caption_md": "A decimal bucket can drift: ten additions of 0.1 make 0.9999999999999999, so a call could be refused a moment early. Give `allow` its times as Fractions, and everything stays exact."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-one-bucket-call-by-call-01",
+              "block": {
+                "type": "prose",
+                "title": "One bucket, call by call",
+                "md": "Here is that code worked on a small bucket: C = 5 tokens, a refill of 1 a second, and full at the start. Ten calls arrive, six of them in the same instant.\n\nEach row is one call to `allow`: the time, the tokens the bucket holds after the refill, the verdict, and the tokens left. Before you press **Next row**, work out the next one in your head. How many tokens have dripped in since the last call? Do they fit under the brim? Is there a whole one to take?"
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-one-bucket-call-by-call-11",
+              "block": {
+                "type": "visual",
+                "id": "v-bucket-trace",
+                "widget": "trace-table",
+                "title": "C = 5, r = 1 a second, starts full",
+                "goal_md": "Open the rows one at a time and say each verdict before it shows.",
+                "alt": "A table of ten calls to a bucket of size 5 refilling at 1 a second: the first five pass, the sixth is refused, a call at half a second is refused, and calls at 1.5, 4 and 12 seconds pass.",
+                "caption_md": "Each row is one call to `allow`. The numbers are what the code on the last screen printed for these ten call times.",
+                "params": {
+                  "columns": [
+                    "Call at (s)",
+                    "Tokens after refill",
+                    "Verdict",
+                    "Tokens left"
+                  ],
+                  "rows": [
+                    [
+                      "0",
+                      "5",
+                      "pass",
+                      "4"
+                    ],
+                    [
+                      "0",
+                      "4",
+                      "pass",
+                      "3"
+                    ],
+                    [
+                      "0",
+                      "3",
+                      "pass",
+                      "2"
+                    ],
+                    [
+                      "0",
+                      "2",
+                      "pass",
+                      "1"
+                    ],
+                    [
+                      "0",
+                      "1",
+                      "pass",
+                      "0"
+                    ],
+                    [
+                      "0",
+                      "0",
+                      "refuse",
+                      "0"
+                    ],
+                    [
+                      "0.5",
+                      "0.5",
+                      "refuse",
+                      "0.5"
+                    ],
+                    [
+                      "1.5",
+                      "1.5",
+                      "pass",
+                      "0.5"
+                    ],
+                    [
+                      "4",
+                      "3",
+                      "pass",
+                      "2"
+                    ],
+                    [
+                      "12",
+                      "5",
+                      "pass",
+                      "4"
+                    ]
+                  ]
+                },
+                "tasks": [
+                  {
+                    "id": "t1",
+                    "prompt": "Open all ten rows.",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "revealed",
+                          "op": "==",
+                          "value": 10
+                        }
+                      ]
+                    },
+                    "aha_md": "All ten rows are open."
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-three-rows-worth-a-second-look-01",
+              "block": {
+                "type": "prose",
+                "title": "Three rows worth a second look",
+                "md": "Each row of the table was one call to `allow`. Most rows are easy. Three of them show how a bucket behaves when it is empty, when it holds half a token, and when the tap reaches the brim.\n\nThe sixth call finds the bucket empty. Five calls took the five tokens, so the sixth finds 0 and is refused; nothing is taken, and the bucket stays at 0.\n\nThe call at half a second finds 0.5 of a token. Half a token is not a call, so it is refused, and the half stays where it is. That is why the call at 1.5 seconds finds 0.5 + 1 = 1.5: it takes one token and leaves 0.5 for later.\n\nAfter the call at second 4 the bucket held 2 tokens. By second 12 the tap would have added 8 more, ten in all, but the brim holds 5 and the rest spilled, so the call takes one token and leaves 4.\n\nA refused call always costs nothing, a half token always stays for the next call, and the tap always stops at the brim."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-your-turn-a-bucket-by-hand-01",
+              "block": {
+                "type": "prose",
+                "title": "Your turn: a bucket by hand",
+                "md": "Now the same procedure on a bucket you work yourself. Take C = 3 and a refill of half a token a second, so a token every two seconds, and a full bucket to start. These nine calls arrive, at these seconds:\n\n**0, 0, 0, 0, 1, 2, 2, 5, 5**\n\nGo down them one at a time, as the table did. Add the refill since the last call, never past C, then spend one token or refuse. Keep halves of tokens: they count towards the next call."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-your-turn-a-bucket-by-hand-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-hand-trace",
+                "form": "number",
+                "prompt_md": "How many of the nine calls are refused?",
+                "spec": {
+                  "typed": true,
+                  "answer": 4,
+                  "unit": "calls",
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 2,
+                      "why_md": "That lets half a token pay for a call. A call needs a whole token."
+                    },
+                    {
+                      "value": 5,
+                      "why_md": "That throws the half token away whenever a call is refused. It stays in the bucket."
+                    },
+                    {
+                      "value": 1,
+                      "why_md": "That counts only the opening bunch. Later calls can find too little too."
+                    }
+                  ]
+                },
+                "explain_md": "Every refusal here is the same event: the bucket holds less than one whole token."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-your-turn-a-bucket-by-hand-04",
+              "block": {
+                "type": "prose",
+                "md": "4 are refused. At second 0 the bucket holds 3: three calls pass and the fourth finds none. At second 1 it holds half a token, so that call is refused and the half stays. At second 2 it holds 1: one call passes, the second finds none. At second 5 it holds 1.5: one call passes and leaves half a token, so the second finds a half and is refused. Five calls passed and four were refused. Every refusal was a call that found less than one whole token, and none of them cost a token."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-each-number-too-small-and-too-large-01",
+              "block": {
+                "type": "prose",
+                "title": "Each number, too small and too large",
+                "md": "The bucket has two numbers, and each can be wrong in both directions. Bookbay's own figures show all four.\n\nA brim that is too small refuses honest bunches. The 0.6-second rule was a brim of one, and it refused 19 of the script's 20 opening calls. A brim that is too large gives a crowd. Suppose every partner's job starts on the hour, when all 800 buckets are full. Even with a brim of 20 that is 16,000 calls in one second, 26.7 seconds' worth of everything the catalog has spare. With 60 it's three times as many. And the honest script needs its 20, so Bookbay can't shrink its way out. It has to ask partners to stagger their starts, or buy room.\n\nA refill that is too small refuses honest steady use. A refill that is too large breaks the promise in every minute, for ever."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-each-number-too-small-and-too-large-11",
+              "block": {
+                "type": "compare",
+                "title": "What goes wrong at each end",
+                "columns": [
+                  "",
+                  "Too small",
+                  "Too large"
+                ],
+                "rows": [
+                  [
+                    "The brim C",
+                    "C = 1 refuses 19 of the script's 20 opening calls",
+                    "C = 60: 800 keys can send 48,000 calls in one second"
+                  ],
+                  [
+                    "The refill r",
+                    "r = 1/2 a second refuses half of the script's steady calls",
+                    "r = 2 a second allows 140 in the worst minute"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-choosing-for-a-promise-01",
+              "block": {
+                "type": "prose",
+                "title": "Choosing for a promise",
+                "md": "Bookbay wants to keep a promise of no more than 100 calls in any minute, and still serve the partner's script: 20 calls at once, then one a second, for as long as it runs. The picture plots, for x seconds since a quiet start, the most calls a bucket could have let through, brim + refill × x ÷ 60, against the calls the script has sent, 20 + x. This is the same line as C + r × T, with the stretch counted in seconds; now you can move it. Wherever the bucket's line is below the script's, fewer calls have been let through than the script sent, so some are refused.\n\nSlide the brim and the refill (in tokens a minute). The dashed line is the promise of 100, and the readout gives the bucket's line at 60 seconds. Each task below asks for a setting, and says what it shows when you find it."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-choosing-for-a-promise-11",
+              "block": {
+                "type": "visual",
+                "id": "v-choose-bucket",
+                "widget": "plot",
+                "title": "Choose the brim and the refill",
+                "goal_md": "Slide the brim and the refill. Watch where the bucket's line falls below the script's.",
+                "alt": "Two lines over 60 seconds. The script's line starts at 20 and climbs one a second. The bucket's line starts at the brim and climbs at the refill. A dashed line marks 100 calls.",
+                "caption_md": "The bucket's line is the most calls it could have let through since a quiet start. Below the script's line, some calls are refused. Above the dashed line at 60 seconds, the promise breaks.",
+                "params": {
+                  "x": {
+                    "label": "Seconds since a quiet start",
+                    "min": 0,
+                    "max": 60
+                  },
+                  "y": {
+                    "label": "Calls",
+                    "min": 0,
+                    "max": 200
+                  },
+                  "sliders": [
+                    {
+                      "name": "brim",
+                      "label": "Brim C (tokens)",
+                      "min": 0,
+                      "max": 60,
+                      "step": 2,
+                      "value": 20
+                    },
+                    {
+                      "name": "refill",
+                      "label": "Refill (tokens a minute)",
+                      "min": 0,
+                      "max": 120,
+                      "step": 5,
+                      "value": 100
+                    }
+                  ],
+                  "curves": [
+                    {
+                      "label": "Bucket could allow",
+                      "expr": "brim + refill * x / 60"
+                    },
+                    {
+                      "label": "Script has sent",
+                      "expr": "20 + x"
+                    }
+                  ],
+                  "markers": [
+                    {
+                      "y": 100,
+                      "label": "promise: 100 a minute"
+                    }
+                  ],
+                  "points": [
+                    {
+                      "curve": "Bucket could allow",
+                      "x": "end",
+                      "label": "at 60 s"
+                    }
+                  ]
+                },
+                "tasks": [
+                  {
+                    "id": "t1",
+                    "prompt": "Leave the brim at 20. Slide the refill down until the bucket's line dips below the script's.",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "brim",
+                          "op": "==",
+                          "value": 20
+                        },
+                        {
+                          "var": "refill",
+                          "op": "<",
+                          "value": 60
+                        }
+                      ]
+                    },
+                    "aha_md": "Under the script's line the bucket could have let through fewer calls than the script has sent, so the rest are refused. The script needs 60 tokens a minute to keep up with its call a second. Try a brim below 20 as well: then its opening calls are refused."
+                  },
+                  {
+                    "id": "t2",
+                    "prompt": "Keep the brim at 20. Find the biggest refill that keeps the line at 60 seconds at 100 or less.",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "brim",
+                          "op": "==",
+                          "value": 20
+                        },
+                        {
+                          "var": "refill",
+                          "op": "==",
+                          "value": 80
+                        }
+                      ]
+                    },
+                    "aha_md": "80 a minute, which is 4/3 of a token a second (about 1.33). 20 + 80 = 100, so no minute passes the promise, and the script still keeps up. Any refill from 60 to 80 would serve it. The promise decides where to stop."
+                  },
+                  {
+                    "id": "t3",
+                    "prompt": "Now raise the brim to 40. How big can the refill be while keeping the promise?",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "brim",
+                          "op": "==",
+                          "value": 40
+                        },
+                        {
+                          "var": "refill",
+                          "op": "==",
+                          "value": 60
+                        }
+                      ]
+                    },
+                    "aha_md": "60 a minute. The promise allows 100 in a minute and the brim of 40 takes 40 of it, leaving 60 for the refill. A refill of 60 is also the script's own pace, one call a second; any smaller refill would slowly spend the 20 tokens left after the opening bunch and then start refusing calls. So 60 is the only refill that both serves the script and keeps the promise at this brim."
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-what-the-bucket-can-tell-the-client-01",
+              "block": {
+                "type": "prose",
+                "title": "What the bucket can tell the client",
+                "md": "A refused client should hear when to come back, and a bucket knows. At the moment of a refusal the gateway holds the tokens left and the refill rate, and the next whole token is (1 − tokens left) ÷ r seconds away. *Rate limiting: why and where* asked that a refused partner be told how long to wait. Retry-After commonly counts whole seconds (or gives a date), so the gateway rounds up. A client that waits that long finds a whole token.\n\nThe table gives three waits. Nothing was added to the state for this: the same two numbers, tokens and time, give the wait for free.\n\nSo far every key had one bucket. Run the gateway as two copies, each with its own, and a key has two buckets and two allowances. *Rate limiting across many servers* takes that up."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-what-the-bucket-can-tell-the-client-11",
+              "block": {
+                "type": "compare",
+                "title": "How long until the next token",
+                "columns": [
+                  "Tokens left",
+                  "Refill a second",
+                  "Next token in",
+                  "Retry-After"
+                ],
+                "rows": [
+                  [
+                    "0.4",
+                    "4/3",
+                    "0.45 s",
+                    "1"
+                  ],
+                  [
+                    "0",
+                    "4/3",
+                    "0.75 s",
+                    "1"
+                  ],
+                  [
+                    "0",
+                    "1/2",
+                    "2 s",
+                    "2"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-say-it-why-were-7-refused-01",
+              "block": {
+                "type": "prose",
+                "title": "Say it: why were 7 refused?",
+                "md": "Your turn. A partner has written to Bookbay's support. Say your reply as you would aloud, then meet the follow-up."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-say-it-why-were-7-refused-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-say-seven-refused",
+                "form": "open",
+                "prompt_md": "A partner writes: “Our limit is 100 a minute. We sent 40 calls in 10 seconds, 20 at once and the rest every half second, and 7 were refused. Your gateway is broken.” Each Bookbay key has a bucket of 20 tokens, refilled at 4/3 of a token a second. Reply: explain why, and what they can do.",
+                "spec": {
+                  "lines": 6,
+                  "rubric": [
+                    {
+                      "id": "stretch",
+                      "md": "Says a bucket allows at most C + r × T in a stretch, here 33 calls in 10 seconds, so 7 or more are refused."
+                    },
+                    {
+                      "id": "minute",
+                      "md": "Says 100 a minute is no promise about 10 seconds: the brim covers a bunch, then the refill sets the pace."
+                    },
+                    {
+                      "id": "what-to-do",
+                      "md": "Tells the partner what to do: keep bunches to 20, send at about 4/3 calls a second, and wait the Retry-After after a 429."
+                    },
+                    {
+                      "id": "not-a-bug",
+                      "md": "Does not call it a bug: the gateway did what the two numbers say."
+                    }
+                  ],
+                  "model_md": "The gateway is working as set up. Each key has a bucket of 20 tokens that refills at 4/3 of a token a second, which is 80 a minute. In any stretch the bucket allows at most 20 plus 4/3 of the seconds, so in 10 seconds at most 33 calls. You sent 40, so at least 7 had to be refused. \"100 a minute\" is the most you can send in a minute, not a promise that it can all be spent in 10 seconds. Keep any bunch to 20 calls or fewer, then send about 4/3 a second, which is 80 a minute, and if you are refused, wait the number of seconds in Retry-After.",
+                  "pushback": {
+                    "md": "Why not make the bucket bigger, so nobody gets refused?",
+                    "model_md": "A bigger brim helps this partner and costs everyone else. The brim is the biggest bunch any key can send at once, so with 800 keys a brim of 40 allows 32,000 calls in one second instead of 16,000. It also adds to every minute. If the promise stays at 100 a minute, a brim of 40 means the refill must fall to 60 a minute, so a busy key is held lower. The brim should be as big as the honest bunch Bookbay wants to serve, and no bigger."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-what-you-hold-now-01",
+              "block": {
+                "type": "prose",
+                "title": "What you hold now",
+                "md": "You can now say what a gateway does with one call, and why. Two simple rules each fail: a gap refuses an honest bunch, and a count lets a minute land in a second. A token bucket has a number for each, a size C for the biggest bunch and a refill r for the average. In any stretch of T seconds it allows at most C + r × T, so a limit of 100 a minute can mean more in some minutes, unless the brim and a minute's refill are made to add up to the limit. You can work one by hand and choose its two numbers.\n\n*Assembling the request path for millions of users* is next on the main route. If you want more, *Fixed window, sliding window and leaky bucket* sets the bucket beside the other ways to count, and *Rate limiting across many servers* is about what two gateway copies do to a count."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "What does a token bucket promise, and which two numbers set it?",
+                "points": [
+                  "In any T seconds a bucket of size C and refill r lets through at most C + r × T calls.",
+                  "C is the biggest bunch a key can send. r is what a busy key gets for good.",
+                  "Keep the tokens and the time of the last call, and refill when a call arrives."
+                ],
+                "pitfall": "Calling a bucket “r a minute” and forgetting that a quiet key gets C more."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Two buckets for one key",
+                "md": "Some services give a key two buckets and need both to have a token: a small, fast one (size 10, refill 5 a second) for bunching, and a large, slow one (size 3,000, refill 1 a second) for the day's total. The bound of each holds on its own, so the key gets the lower of the two in every stretch of time. It is the same idea as the lesson, used twice, and it is how a service says both \"a few at once\" and \"not too many in a day\" without one number doing both jobs. The cost is two buckets to store and two answers to explain when a call is refused: the client needs to know which wait to honour. A common choice is to send the longer of the two waits."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Calls that cost more than one",
+                "md": "A call that does more work can take more than one token: a search that fans out to ten sources might take 5, a single lookup 1. The mechanism does not change. The bucket still holds tokens and a refill, and a call passes only if the bucket holds at least its price. Two things to watch. A price above C can never pass, so C must be at least the dearest call. And the bound changes meaning: C + r × T is now tokens, not calls, so the number of calls depends on the mix. Prices are a way to protect the service from expensive calls without a separate limit for each kind."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The client's own bucket",
+                "md": "The same picture works on the sending side. A client that wants to stay inside a partner's limit can keep its own bucket with the partner's numbers, and take a token before every call, waiting when there is none. It never sees a 429 for going too fast, which is kinder to both sides. The client's bucket and the server's bucket are separate copies of the same rule, and they drift if their clocks or their numbers disagree, so a careful client still handles a 429 and honours its Retry-After. The two are belt and braces, not rivals."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-deeper4-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Real services",
+                "md": "Services that publish a rate limit with a burst allowance often describe it with these two numbers: a steady rate and a burst size. Amazon's API Gateway documentation describes its request limits as a token bucket with a rate and a burst. Stripe's engineers have written that they use a token bucket, kept in a shared store. nginx's `limit_req` has a burst setting, and its documentation names the leaky bucket. Treat the details as things to look up before relying on them: the defaults change, and the products differ in what they count and when a call that is waiting is refused."
+              }
+            },
+            {
+              "id": "blk-sd-token-bucket-deeper5-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The sentence for an interview, and a question that follows",
+                "md": "\"A token bucket refills at r a second up to a size C, takes one token per call, and refuses when less than one is left, so a key gets a steady rate r with a burst of at most C, and in any T seconds at most C + r × T calls.\" A follow-up is usually \"how is that different from a leaky bucket?\" The leaky bucket is a queue drained at a fixed rate: it smooths calls out instead of admitting a burst. That comparison is the topic of *Fixed window, sliding window and leaky bucket*, so here it is enough to say the token bucket admits a burst up to C and the leaky bucket does not."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
