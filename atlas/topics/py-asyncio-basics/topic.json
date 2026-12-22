@@ -1,52 +1,39 @@
 {
   "schema": "adhy.topic/2",
   "id": "py-asyncio-basics",
-  "version": 1,
-  "title": "Async code with asyncio",
+  "version": 2,
+  "title": "Reading async code",
   "size": "standard",
-  "est_min": 10,
-  "kcs": [
-    {
-      "id": "kc-async-def-returns-coroutine",
-      "version": 1,
-      "statement": "Calling an `async def` function does not run its body; it returns a coroutine object, which runs only when awaited or passed to `asyncio.run()`."
-    },
-    {
-      "id": "kc-await-suspends",
-      "version": 1,
-      "statement": "`await` suspends the current coroutine until the awaited operation finishes, letting the event loop run other coroutines in the same thread meanwhile."
-    },
-    {
-      "id": "kc-gather-concurrent",
-      "version": 1,
-      "statement": "`await asyncio.gather(a(), b())` runs the coroutines concurrently and returns their results in argument order, so two coroutines that each `await asyncio.sleep(1)` finish in about 1 second, not 2."
-    }
-  ],
   "mode_hint": "prediction",
+  "mode": "prediction",
+  "format": "predict-step",
   "requires": [
-    "py-concurrency-overview"
+    "py-concurrency-overview",
+    "py-generators"
   ],
   "suggests": [],
   "confusable_with": [
     "py-concurrency-overview"
   ],
   "introduces": [
+    "coroutine",
     "asyncio",
-    "coroutine"
+    "event loop"
   ],
   "uses": [
     "concurrency",
     "thread",
     "function",
-    "return value"
+    "return value",
+    "generator"
   ],
   "problem_ideas": [
-    "Predict the output when an async function is called without await.",
-    "Compute the total time of three gathered coroutines sleeping 1, 2 and 3 seconds.",
-    "Find why `time.sleep(1)` inside async code blocks all other tasks.",
-    "Order the printed lines of two coroutines that print, await sleep(0) and print again.",
-    "Decide when asyncio suits a job: 1,000 HTTP calls versus a heavy calculation.",
-    "Rewrite a sequential loop of awaits into a gather."
+    "Say what an async program prints, and in what order, when several coroutines are gathered.",
+    "Work out how long a program takes from where it awaits and what it starts together.",
+    "Find the call that was never awaited from the warning.",
+    "Find the value that is read before an await and written after it.",
+    "Decide which call inside an async function has to go to a thread.",
+    "Choose between a thread pool and async code for a small program of your own."
   ],
   "sources": [
     {
@@ -54,5 +41,1698 @@
       "entry": "concurrency/asynchrony"
     }
   ],
-  "status": "stub"
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "Who holds the single thread, and when it is handed back, is a series of turns between the event loop and the coroutines."
+  },
+  "kcs": [
+    {
+      "id": "kc-async-def-returns-coroutine",
+      "version": 2,
+      "statement": "Say what runs when an async function is called, and what is needed to run it."
+    },
+    {
+      "id": "kc-await-suspends",
+      "version": 2,
+      "statement": "Find where one coroutine can hand over to another, and what keeps it from doing so."
+    },
+    {
+      "id": "kc-gather-concurrent",
+      "version": 2,
+      "statement": "Say whether the waits of an async program overlap, and in what order results come."
+    }
+  ],
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-aio-r-gen",
+      "form": "pick",
+      "prompt_md": "From *Generators and yield*: `desk = tickets()` calls a function with `yield` in it. What has run in the body?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "All of it",
+            "why_md": "A generator function runs nothing when called."
+          },
+          {
+            "id": "b",
+            "md": "Everything up to the first `yield`",
+            "why_md": "That happens at the first `next`, not at the call."
+          },
+          {
+            "id": "c",
+            "md": "Nothing yet",
+            "why_md": "Yes. The call makes a generator that waits before its first line.",
+            "correct": true
+          }
+        ]
+      },
+      "explain_md": "A call to a generator function only makes a generator."
+    },
+    {
+      "type": "turn",
+      "id": "tn-aio-r-map",
+      "form": "pick",
+      "prompt_md": "From *Waiting for many things at once*: in `list(pool.map(fetch_price, names))`, the last name is answered first. Where is its price in the list?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Last",
+            "why_md": "Yes. The list follows the items, not the order of arrival.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "First",
+            "why_md": "The order of arrival does not change the list."
+          },
+          {
+            "id": "c",
+            "md": "It depends on the run",
+            "why_md": "`map` keeps the order of the items every time."
+          }
+        ]
+      },
+      "explain_md": "`pool.map` gives the results in the order of the items."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-three-waits",
+      "title": "Three waits, one program",
+      "md": "For your own small program you now have a thread pool, and it is a good answer. Many libraries and web frameworks are written another way, with `async` and `await`, and one day you will open one. You don’t have to write such programs yet. You need to **read** them: what waits, what happens at the same time, and what only looks as if it does.\n\nHere is a small one. `asyncio.sleep(0.5)` stands for a slow answer from a server. Read it first as you would read any program. Four things in it are new, and they are explained under it.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "python",
+          "code": "import asyncio\nimport time\n\nPRICES = {\"tea\": 30, \"rice\": 60, \"soap\": 45}\n\n\nasync def price(name):\n    print(\"ask\", name)\n    await asyncio.sleep(0.5)  # a slow answer\n    print(\"got\", name)\n    return PRICES[name]\n\n\nasync def main():\n    start = time.perf_counter()\n    prices = await asyncio.gather(price(\"tea\"), price(\"rice\"), price(\"soap\"))\n    print(prices)\n    print(f\"{time.perf_counter() - start:.1f} seconds\")\n\n\nasyncio.run(main())",
+          "caption_md": "kiosk/aprices.py"
+        },
+        {
+          "type": "prose",
+          "md": "- `async def` makes a function that can pause in the middle. Calling it runs nothing yet: as with a generator function, you get an object that is ready to run. That object is called a **coroutine**, so `price(\"tea\")` makes one.\n- `await` runs a coroutine, waits until it has finished, and gives you its value. What `asyncio.sleep(...)` gives you is a coroutine too, so you `await` it.\n- `asyncio.gather(...)` takes several coroutines, runs them, and gives back their values in a list, **in the order you wrote them**.\n- `asyncio.run(main())` starts it all, by running the coroutine that `main()` makes. It is the door from ordinary code into async code.\n\nSo `price(\"tea\")` inside `gather` has not run when `gather` gets it. It is `gather` that runs it.\n\nAnswer first. After that you can run it, if you like: save it as `aprices.py` in your folder `kiosk`. The other programs of this lesson run the same way, under the names shown."
+        },
+        {
+          "type": "systems",
+          "title": "Run it",
+          "variants": [
+            {
+              "system": "mac-linux",
+              "md": "In the terminal, in the kiosk window:",
+              "blocks": [
+                {
+                  "type": "code",
+                  "lang": "bash",
+                  "code": "python3 aprices.py"
+                }
+              ]
+            },
+            {
+              "system": "windows-cmd",
+              "md": "In Command Prompt, in the kiosk window: If `py` is not found, use `python`.",
+              "blocks": [
+                {
+                  "type": "code",
+                  "lang": "text",
+                  "code": "py aprices.py"
+                }
+              ]
+            },
+            {
+              "system": "windows-ps",
+              "md": "In PowerShell, in the kiosk window: If `py` is not found, use `python`.",
+              "blocks": [
+                {
+                  "type": "code",
+                  "lang": "text",
+                  "code": "py aprices.py"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-aio-order",
+        "form": "pick",
+        "prompt_md": "In what order does it print, and how long does it take?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "`ask tea`, `got tea`, `ask rice`, `got rice`, `ask soap`, `got soap`: about 1.5 seconds",
+              "why_md": "That is what an ordinary function called three times would do. These can pause.",
+              "misconception": "mc-async-one-after-another"
+            },
+            {
+              "id": "b",
+              "md": "`ask tea`, `ask rice`, `ask soap`, then the three `got` lines: about 0.5 seconds",
+              "why_md": "Yes. All three ask before any has its answer.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "`ask tea`, `ask rice`, `ask soap`, then the three `got` lines: about 1.5 seconds",
+              "why_md": "For that, the three waits would have to stand in a row, but all three have already started."
+            }
+          ]
+        },
+        "explain_md": "What matters is whether the second wait can begin before the first has ended."
+      },
+      "guess": true,
+      "after_md": "```text\nask tea\nask rice\nask soap\ngot tea\ngot rice\ngot soap\n[30, 60, 45]\n0.5 seconds\n```\n\nAll three asked before any had an answer, so the three half seconds lie on top of each other, as the waits did in your thread pool. The list still follows the order you wrote: tea, rice, soap.",
+      "introduces": [
+        "coroutine",
+        "asyncio"
+      ]
+    },
+    {
+      "id": "s-real-requests",
+      "title": "The same shape, with real requests",
+      "md": "Now the same idea on your shop. Below is your `fetch_price` from *Waiting for many things at once* with one word added: `async` in front of `def`. Four of them go to `gather`. `urlopen` is the call you have used all along, and the shop still takes half a second for each answer.\n\nThe shop must be running again: start `slow_shop.py` in the shop window.",
+      "blocks": [
+        {
+          "type": "systems",
+          "title": "Start the shop",
+          "variants": [
+            {
+              "system": "mac-linux",
+              "md": "In the shop window, in the folder `shop`:",
+              "blocks": [
+                {
+                  "type": "code",
+                  "lang": "bash",
+                  "code": "python3 slow_shop.py"
+                }
+              ]
+            },
+            {
+              "system": "windows-cmd",
+              "md": "In Command Prompt, in the shop window: If `py` is not found, use `python`.",
+              "blocks": [
+                {
+                  "type": "code",
+                  "lang": "text",
+                  "code": "py slow_shop.py"
+                }
+              ]
+            },
+            {
+              "system": "windows-ps",
+              "md": "In PowerShell, in the shop window: If `py` is not found, use `python`.",
+              "blocks": [
+                {
+                  "type": "code",
+                  "lang": "text",
+                  "code": "py slow_shop.py"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "code",
+          "lang": "python",
+          "code": "import asyncio\nimport json\nimport time\nfrom urllib.request import urlopen\n\n\nasync def fetch_price(name):\n    url = f\"http://127.0.0.1:8123/{name}\"\n    with urlopen(url, timeout=5) as response:\n        return json.load(response)[\"price\"]\n\n\nasync def main():\n    start = time.perf_counter()\n    prices = await asyncio.gather(\n        fetch_price(\"item1\"), fetch_price(\"item2\"),\n        fetch_price(\"item3\"), fetch_price(\"item4\"),\n    )\n    print(prices, f\"{time.perf_counter() - start:.1f} seconds\")\n\n\nasyncio.run(main())",
+          "caption_md": "kiosk/afetch.py"
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-aio-blockurl",
+        "form": "pick",
+        "prompt_md": "What happens?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "It prints the four prices after about 0.5 seconds",
+              "why_md": "The first program did, with the same `gather`. This one has `urlopen` where the other had `asyncio.sleep`.",
+              "misconception": "mc-async-word-makes-fast"
+            },
+            {
+              "id": "b",
+              "md": "It stops with an error, because `urlopen` is not made for `async`",
+              "why_md": "Python does not check that. Nothing complains."
+            },
+            {
+              "id": "c",
+              "md": "It prints the four prices after about 2 seconds",
+              "why_md": "Yes. The four waits stand in a row.",
+              "correct": true
+            }
+          ]
+        },
+        "explain_md": "Look at each function for the place where it waits, and ask whether anything there says `await`."
+      },
+      "guess": true,
+      "after_md": "```text\n[11, 12, 13, 14] 2.0 seconds\n```\n\nRun it and see. No error, no warning, and four waits of half a second, one after the other: the word `async` changed nothing. `gather` is not to blame, because it worked on the three prices. The difference is in how each function waits."
+    },
+    {
+      "id": "s-hand-over",
+      "title": "Where one can hand over",
+      "md": "These programs use **no pool and one thread**. A part of `asyncio` called the **event loop** picks one coroutine and lets it go on. That coroutine keeps the thread until it ends, or until it reaches an `await` for something that is not ready yet. There it pauses, keeping its place and its variables, as a generator does at `yield`, and the loop lets another one go on. When the answer is there, the loop takes the paused one up again, on the same line.\n\nNothing else takes the thread away from it. Step through your first program, `aprices.py`.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-hand-over",
+          "kind": "sequence",
+          "title": "Three coroutines, one thread",
+          "alt": "The event loop lets price tea go on until it reaches await, then price rice, then price soap. All three wait at once, and then each is taken up again and finishes.",
+          "start": 1,
+          "spec": {
+            "participants": [
+              {
+                "id": "loop",
+                "label": "Event loop"
+              },
+              {
+                "id": "tea",
+                "label": "price tea"
+              },
+              {
+                "id": "rice",
+                "label": "price rice"
+              },
+              {
+                "id": "soap",
+                "label": "price soap"
+              }
+            ],
+            "messages": [
+              {
+                "from": "loop",
+                "to": "tea",
+                "label": "go on"
+              },
+              {
+                "from": "tea",
+                "to": "loop",
+                "label": "prints ask tea, awaits"
+              },
+              {
+                "from": "loop",
+                "to": "rice",
+                "label": "go on"
+              },
+              {
+                "from": "rice",
+                "to": "loop",
+                "label": "prints ask rice, awaits"
+              },
+              {
+                "from": "loop",
+                "to": "soap",
+                "label": "go on"
+              },
+              {
+                "from": "soap",
+                "to": "loop",
+                "label": "prints ask soap, awaits"
+              },
+              {
+                "from": "loop",
+                "to": "soap",
+                "kind": "note",
+                "label": "all three waiting, then all ready: half a second"
+              },
+              {
+                "from": "loop",
+                "to": "tea",
+                "label": "go on, got tea"
+              },
+              {
+                "from": "loop",
+                "to": "rice",
+                "label": "go on, got rice"
+              },
+              {
+                "from": "loop",
+                "to": "soap",
+                "label": "go on, got soap"
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "Now your shop. `urlopen` was not written for this. It has no way to say “I am waiting, carry on”: it waits right there, in the only thread there is. `fetch_price` has no `await` where the loop could step in."
+        },
+        {
+          "type": "diagram",
+          "id": "dg-no-hand-over",
+          "kind": "sequence",
+          "title": "No await inside",
+          "alt": "The event loop lets fetch item1 go on, and it keeps the thread until urlopen has its answer. Only then can item2 start.",
+          "start": 1,
+          "spec": {
+            "participants": [
+              {
+                "id": "loop",
+                "label": "Event loop"
+              },
+              {
+                "id": "a",
+                "label": "fetch item1"
+              },
+              {
+                "id": "b",
+                "label": "fetch item2"
+              }
+            ],
+            "messages": [
+              {
+                "from": "loop",
+                "to": "a",
+                "label": "go on"
+              },
+              {
+                "from": "a",
+                "to": "a",
+                "kind": "note",
+                "label": "urlopen waits 0.5 s"
+              },
+              {
+                "from": "a",
+                "to": "loop",
+                "label": "done"
+              },
+              {
+                "from": "loop",
+                "to": "b",
+                "label": "go on"
+              },
+              {
+                "from": "b",
+                "to": "b",
+                "kind": "note",
+                "label": "urlopen waits 0.5 s"
+              },
+              {
+                "from": "b",
+                "to": "loop",
+                "label": "done"
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "Put the two programs next to each other, half a second at a time. For `afetch.py`, three of its four requests are enough to see the shape."
+        },
+        {
+          "type": "compare",
+          "title": "aprices.py: who is waiting, and when",
+          "columns": [
+            "call",
+            "1st half second",
+            "2nd half second",
+            "3rd half second"
+          ],
+          "rows": [
+            [
+              "price(\"tea\")",
+              "waits",
+              "",
+              ""
+            ],
+            [
+              "price(\"rice\")",
+              "waits",
+              "",
+              ""
+            ],
+            [
+              "price(\"soap\")",
+              "waits",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "type": "compare",
+          "title": "afetch.py: who is waiting, and when",
+          "columns": [
+            "call",
+            "1st half second",
+            "2nd half second",
+            "3rd half second"
+          ],
+          "rows": [
+            [
+              "fetch_price(\"item1\")",
+              "waits",
+              "",
+              ""
+            ],
+            [
+              "fetch_price(\"item2\")",
+              "",
+              "waits",
+              ""
+            ],
+            [
+              "fetch_price(\"item3\")",
+              "",
+              "",
+              "waits"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "So here is the sentence to keep. **`async def` lets a function pause. It does not make anything inside it pause.** Waits overlap only where something is really **awaited**. `asyncio.sleep` hands over while it waits. `time.sleep` is like `urlopen`: it holds the thread."
+        }
+      ],
+      "introduces": [
+        "event loop"
+      ]
+    },
+    {
+      "id": "s-to-thread",
+      "title": "Give the waiting to a thread",
+      "md": "You can’t put an `await` inside `urlopen`. But you already know something that lets waits overlap without the function’s help: a thread. `asyncio.to_thread(fetch_price, \"item1\")` hands your ordinary function to another thread and gives you something to `await`. While that thread waits for the shop, the event loop is free to go on.\n\nCopy `afetch.py` to `athread.py` and change only these lines. `fetch_price` is a plain `def` again, and `gather` gets four calls to `to_thread`.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "python",
+          "code": "def fetch_price(name):          # a plain def again; its body stays as it was\n    ...\n\n# inside main:\n    prices = await asyncio.gather(\n        asyncio.to_thread(fetch_price, \"item1\"), asyncio.to_thread(fetch_price, \"item2\"),\n        asyncio.to_thread(fetch_price, \"item3\"), asyncio.to_thread(fetch_price, \"item4\"),\n    )",
+          "caption_md": "kiosk/athread.py: the lines that change"
+        },
+        {
+          "type": "code",
+          "lang": "text",
+          "code": "[11, 12, 13, 14] 0.5 seconds",
+          "caption_md": "what athread.py prints"
+        },
+        {
+          "type": "prose",
+          "md": "Some libraries are made for async: their functions are ones you `await` directly, and they need no `to_thread`. Your `urllib` is not one of them. So the rule for your own programs stays the same: **with `urllib`, use a thread pool.** It is the simpler program. `await` is for when the library or framework you use is async, and `to_thread` for an ordinary function that you must call from inside it."
+        }
+      ]
+    },
+    {
+      "id": "s-await-loop",
+      "title": "A loop with await",
+      "md": "Here the waits are honest: `asyncio.sleep` hands over. This time there is no `gather`. A `for` loop `await`s each price inside it.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "python",
+          "code": "import asyncio\nimport time\n\nPRICES = {\"tea\": 30, \"rice\": 60, \"soap\": 45}\n\n\nasync def price(name):\n    await asyncio.sleep(0.5)\n    return PRICES[name]\n\n\nasync def main():\n    start = time.perf_counter()\n    prices = []\n    for name in [\"tea\", \"rice\", \"soap\"]:\n        prices.append(await price(name))\n    print(prices, f\"{time.perf_counter() - start:.1f} seconds\")\n\n\nasyncio.run(main())",
+          "caption_md": "kiosk/aloop.py"
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-aio-oneby",
+        "form": "pick",
+        "prompt_md": "About how long, for three half-second waits?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "1.5 seconds",
+              "why_md": "Yes. Each price is waited for before the next one is even asked for.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "0.5 seconds, because `await` lets others go on",
+              "why_md": "There are no others. Nothing else has been started.",
+              "misconception": "mc-async-await-overlaps"
+            },
+            {
+              "id": "c",
+              "md": "It prints nothing: a `for` loop can’t `await`",
+              "why_md": "It can, inside an `async def`."
+            }
+          ]
+        },
+        "explain_md": "How many coroutines have been started when the first wait begins? One."
+      },
+      "guess": true,
+      "after_md": "```text\n[30, 60, 45] 1.5 seconds\n```\n\n`await` means *run this, and go on when it has finished*. The coroutine for `\"rice\"` is made only after `\"tea\"` is done, so there is nothing to hand over to. `gather` is what starts several before any of them has finished. (`asyncio.create_task` does too; it is under *Go deeper*.)\n\nThat is the first thing to look for in somebody’s code: an `await` in a loop takes turns; `gather` waits side by side."
+    },
+    {
+      "id": "s-is-there-tea",
+      "title": "Is there any tea?",
+      "md": "A shop program asks a slow server whether an item is in stock. In this run the server’s answer is **no**: `in_stock` returns `False`.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "python",
+          "code": "import asyncio\n\n\nasync def in_stock(name):\n    await asyncio.sleep(0.5)\n    return False\n\n\nasync def main():\n    if in_stock(\"tea\"):\n        print(\"Sold one tea.\")\n    else:\n        print(\"No tea left.\")\n\n\nasyncio.run(main())",
+          "caption_md": "kiosk/stock.py"
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-aio-forgot",
+        "form": "pick",
+        "prompt_md": "What does this program tell the customer?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "`No tea left.`",
+              "why_md": "The `if` does not get `False`. Look at what stands after `if`.",
+              "misconception": "mc-async-call-runs"
+            },
+            {
+              "id": "b",
+              "md": "Nothing: it stops with an error before it prints",
+              "why_md": "Python lets the program carry on. It only warns."
+            },
+            {
+              "id": "c",
+              "md": "`Sold one tea.`, with a warning above it",
+              "why_md": "Yes. You sold tea you don’t have.",
+              "correct": true
+            }
+          ]
+        },
+        "explain_md": "Without `await`, the call gives an object instead of the answer."
+      },
+      "guess": true,
+      "after_md": "```text\n/Users/you/Documents/kiosk/stock.py:10: RuntimeWarning: coroutine 'in_stock' was never awaited\n  if in_stock(\"tea\"):\nRuntimeWarning: Enable tracemalloc to get the object allocation traceback\nSold one tea.\n```\n\nThere is no `await`, so `in_stock(\"tea\")` never ran. It made a coroutine object, and an object counts as true, which is why `if late:` was always true for a generator. The only sign is the warning, and it names the function:\n\n**`RuntimeWarning: coroutine 'in_stock' was never awaited`**\n\nRead it as: *somebody called `in_stock` and forgot the `await`.* The file, the line number and the line under it show where; your path will differ. The mend is `if await in_stock(\"tea\"):`, and then it prints `No tea left.`\n\nThe same slip shows up in other ways. A call that stands alone, such as `send_mail(name)`, does nothing, with the same warning. If you keep what such a call gives back, printing it shows `<coroutine object ...>`, and adding a number to it stops with `TypeError`."
+    },
+    {
+      "id": "s-three-sales",
+      "title": "Three sales, one total",
+      "md": "In *Waiting for many things at once* a total came out wrong because several threads changed one name. This program has one thread. Each sale asks a slow server for its price and adds it to `total`. The three prices are 30, 60 and 45.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "python",
+          "code": "import asyncio\n\nPRICES = {\"tea\": 30, \"rice\": 60, \"soap\": 45}\ntotal = 0\n\n\nasync def price(name):\n    await asyncio.sleep(0.5)\n    return PRICES[name]\n\n\nasync def add(name):\n    global total\n    total += await price(name)\n\n\nasync def main():\n    await asyncio.gather(add(\"tea\"), add(\"rice\"), add(\"soap\"))\n    print(total, \"in total\")\n\n\nasyncio.run(main())",
+          "caption_md": "kiosk/atotal.py"
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-aio-total",
+        "form": "pick",
+        "prompt_md": "Which sales are in the total when it is printed?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "All three: `135 in total`",
+              "why_md": "For that, each sale would have to read `total` after the one before had written it.",
+              "misconception": "mc-async-no-race"
+            },
+            {
+              "id": "b",
+              "md": "Only the soap: `45 in total`",
+              "why_md": "Yes. All three read 0 before any of them wrote.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "Only the tea: `30 in total`",
+              "why_md": "Every sale does write. The last write stays, and the last sale to write is not the first one in the list."
+            },
+            {
+              "id": "d",
+              "md": "None: it stops with `UnboundLocalError`",
+              "why_md": "`global total` is there."
+            }
+          ]
+        },
+        "explain_md": "Follow one line: what is read before the wait, and what is written after it."
+      },
+      "guess": true,
+      "after_md": "```text\n45 in total\n```\n\n`total += await price(name)` hides the same trap as in *Waiting for many things at once*: Python reads `total` first, **then** waits, then adds and writes. At the `await` the loop lets the next sale begin, and it reads the same 0.\n\nOne thing helps you here. With threads the change-over could come anywhere. Here it can come **only at an `await`**, so you can find the trouble by reading: *something read before an `await` and written after it*. And it goes wrong in the same way every time: 45 in all 20 runs here.\n\nSo wait first, and read afterwards:\n\n```python\np = await price(name)\ntotal += p\n```\n\nNow no `await` stands between reading `total` and writing it, and it prints `135 in total`. Better still, drop the shared name and add the prices in one place:\n\n```python\ntotal = sum(await asyncio.gather(price(\"tea\"), price(\"rice\"), price(\"soap\")))\n```"
+    },
+    {
+      "id": "s-stranger",
+      "title": "A program you didn’t write",
+      "md": "This is how to read one. Four questions, in this order:\n\n1. Which functions are `async def`? Only those can pause.\n2. What is started together? Look for `gather` or `create_task`. An `await` on its own takes turns.\n3. Inside each, where are the `await`s? Only there can another one go on. A slow call with no `await` stops everybody.\n4. Is every call to an async function awaited, or handed to something that runs it (`gather`, `asyncio.run`, `create_task`)? If not, it never runs, and you get the `never awaited` warning.\n\nLibrary pages also use `async with` and `async for`. They are a `with` and a `for` whose steps may pause, so there are `await`s inside them that you don’t see written.\n\nNow read this one. `checkout` and `step` are both async, and only one thing here is gathered.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "python",
+          "code": "import asyncio\nimport time\n\n\nasync def step(name, seconds):\n    print(name, \"starts\")\n    await asyncio.sleep(seconds)\n    print(name, \"ends\")\n\n\nasync def checkout():\n    await step(\"pay\", 0.3)\n    await step(\"pack\", 0.3)\n\n\nasync def main():\n    start = time.perf_counter()\n    await asyncio.gather(checkout(), step(\"mail\", 0.4))\n    print(f\"{time.perf_counter() - start:.1f} seconds\")\n\n\nasyncio.run(main())",
+          "caption_md": "kiosk/stranger.py"
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-aio-stranger",
+        "form": "pick",
+        "prompt_md": "What does it print?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "`pay starts`, `mail starts`, `pay ends`, `pack starts`, `mail ends`, `pack ends`, then `0.6 seconds`",
+              "why_md": "Yes. Two jobs side by side; inside `checkout`, one step after the other.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "`pay starts`, `pay ends`, `pack starts`, `pack ends`, `mail starts`, `mail ends`, then `1.0 seconds`",
+              "why_md": "`gather` started `checkout` and `mail` together, so `mail` does not wait for `checkout`.",
+              "misconception": "mc-async-one-after-another"
+            },
+            {
+              "id": "c",
+              "md": "`pay starts`, `pack starts`, `mail starts`, `pay ends`, `pack ends`, `mail ends`, then `0.4 seconds`",
+              "why_md": "Inside `checkout` the two `await`s take turns: `pack` can’t start until `pay` has ended.",
+              "misconception": "mc-async-await-overlaps"
+            }
+          ]
+        },
+        "explain_md": "`gather` starts two jobs. An `await` on its own line finishes before the next line begins."
+      },
+      "guess": true,
+      "after_md": "```text\npay starts\nmail starts\npay ends\npack starts\nmail ends\npack ends\n0.6 seconds\n```\n\n`checkout` takes 0.3 + 0.3, `mail` takes 0.4, and they overlap, so the whole run lasts as long as the longer one: about 0.6 seconds. Those four questions are what you take with you when you open somebody’s code."
+    }
+  ],
+  "recap": {
+    "ask": "Somebody’s async program is slow, or a step is missing. What do you look for?",
+    "points": [
+      "`async def` makes a coroutine: nothing runs until it is awaited or gathered. The warning `never awaited` means that an `await` is missing.",
+      "Waits overlap only when several are started (`gather`) and each really awaits. An `await` in a loop takes turns.",
+      "A blocking call, such as `urlopen` or `time.sleep`, stops every coroutine; `asyncio.to_thread` moves it to a thread."
+    ],
+    "pitfall": "A value read before an `await` and written after it can overwrite another coroutine’s work."
+  },
+  "deeper": [
+    {
+      "title": "Starting a job at once: `create_task`",
+      "md": "`asyncio.create_task(price(1))` starts a coroutine without waiting for it; you `await` the task later. Two tasks made first and awaited one after the other took 0.5 seconds here, not 1. In other people’s code, look for it beside `gather`."
+    },
+    {
+      "title": "`gather(*jobs)`",
+      "md": "With a list of coroutines you will often see `await asyncio.gather(*jobs)`. The `*` hands over the items one by one, as if you had typed them out (*Flexible arguments: *args and **kwargs*)."
+    },
+    {
+      "title": "An `await` that does not pause",
+      "md": "Awaiting a coroutine that has nothing to wait for does not hand over. Two coroutines that only print, gathered, ran one after the other from start to end. An `await` is a **chance** to hand over, used only when something really has to wait."
+    },
+    {
+      "title": "Where this is used",
+      "md": "Web frameworks built on async, and async libraries for web requests and databases, expect you to `await` their functions. For many thousands of waits at once, one thread and many coroutines cost less than a thread each."
+    }
+  ],
+  "glossary": [
+    {
+      "term": "asyncio",
+      "md": "The part of the standard library that runs coroutines."
+    },
+    {
+      "term": "coroutine",
+      "md": "What calling an `async def` function gives you; it runs when awaited."
+    },
+    {
+      "term": "await",
+      "md": "Run a coroutine and wait for it to finish; the event loop can let another go on meanwhile."
+    },
+    {
+      "term": "event loop",
+      "md": "The part of `asyncio` that picks which coroutine goes on."
+    },
+    {
+      "term": "gather",
+      "md": "`asyncio.gather` runs several coroutines and gives their values in the order you wrote them."
+    }
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-async-call-runs",
+      "statement": "Calling an async function runs it.",
+      "tags": [
+        "kc-async-def-returns-coroutine"
+      ]
+    },
+    {
+      "id": "mc-async-word-makes-fast",
+      "statement": "`async def` alone makes slow calls overlap.",
+      "tags": [
+        "kc-await-suspends"
+      ]
+    },
+    {
+      "id": "mc-async-await-overlaps",
+      "statement": "`await` runs things side by side.",
+      "tags": [
+        "kc-gather-concurrent"
+      ]
+    },
+    {
+      "id": "mc-async-one-after-another",
+      "statement": "Gathered coroutines still run one after the other.",
+      "tags": [
+        "kc-gather-concurrent"
+      ]
+    },
+    {
+      "id": "mc-async-no-race",
+      "statement": "With one thread, shared data cannot be overwritten.",
+      "tags": [
+        "kc-await-suspends"
+      ]
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-aio-faster",
+      "beat": "b-lesson",
+      "question": "Is async faster than threads?",
+      "match": [
+        "faster than threads",
+        "is async faster",
+        "async or threads",
+        "better than threads"
+      ],
+      "answer_md": "For a handful of waits, about the same: both let the waits overlap. A coroutine costs less than a thread, which matters when there are thousands of them. With `urllib`, a thread pool is the simpler program.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Who waits for whom",
+        "md": "A thread pool gives each wait a thread. `asyncio` keeps one thread and switches at each `await`.",
+        "verify": {
+          "id": "q-br-aio-faster",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-await-suspends"
+          ],
+          "prompt_md": "A coroutine calls `time.sleep(1)`. Can another coroutine go on during that second?",
+          "options": [
+            {
+              "id": "a",
+              "md": "No",
+              "correct": true,
+              "why_md": "There is no `await`, so the one thread stays held."
+            },
+            {
+              "id": "b",
+              "md": "Yes",
+              "correct": false,
+              "why_md": "Only an `await` hands over."
+            },
+            {
+              "id": "c",
+              "md": "Only after half of it",
+              "correct": false,
+              "why_md": "Nothing splits a `time.sleep`."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-aio-never-awaited",
+      "beat": "b-lesson",
+      "question": "What does “coroutine was never awaited” mean?",
+      "match": [
+        "never awaited",
+        "runtimewarning",
+        "coroutine warning"
+      ],
+      "answer_md": "An async function was called and nothing ran the coroutine it made. Find that call and put `await` in front of it, or give it to `gather`.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "One missing word",
+        "md": "`send(x)` makes a coroutine and drops it. `await send(x)` runs it.",
+        "verify": {
+          "id": "q-br-aio-awaited",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-async-def-returns-coroutine"
+          ],
+          "prompt_md": "Inside an async function, which line runs `save()`?",
+          "options": [
+            {
+              "id": "a",
+              "md": "`await save()`",
+              "correct": true,
+              "why_md": "`await` runs the coroutine."
+            },
+            {
+              "id": "b",
+              "md": "`save()`",
+              "correct": false,
+              "why_md": "This only makes a coroutine."
+            },
+            {
+              "id": "c",
+              "md": "`done = save()`",
+              "correct": false,
+              "why_md": "The coroutine is kept, not run."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [],
+  "exit_ticket": [
+    "py-asyncio-basics/ex-aio-loop-time",
+    "py-asyncio-basics/ex-aio-value",
+    "py-asyncio-basics/ex-aio-word"
+  ],
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "build",
+    "note": "teach-first lesson of py-u20 from design.md with rulings AS-1 to AS-7, built 2026-12-22"
+  },
+  "est_min": 20,
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Reading async code",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Reading async code",
+          "kcs": [
+            "kc-async-def-returns-coroutine",
+            "kc-await-suspends",
+            "kc-gather-concurrent"
+          ],
+          "est_minutes": 17,
+          "blocks": [
+            {
+              "id": "blk-py-asyncio-basics-recall-01",
+              "block": {
+                "type": "turn",
+                "id": "tn-aio-r-gen",
+                "form": "pick",
+                "prompt_md": "From *Generators and yield*: `desk = tickets()` calls a function with `yield` in it. What has run in the body?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "All of it",
+                      "why_md": "A generator function runs nothing when called."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Everything up to the first `yield`",
+                      "why_md": "That happens at the first `next`, not at the call."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Nothing yet",
+                      "why_md": "Yes. The call makes a generator that waits before its first line.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "A call to a generator function only makes a generator."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-aio-r-map",
+                "form": "pick",
+                "prompt_md": "From *Waiting for many things at once*: in `list(pool.map(fetch_price, names))`, the last name is answered first. Where is its price in the list?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Last",
+                      "why_md": "Yes. The list follows the items, not the order of arrival.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "First",
+                      "why_md": "The order of arrival does not change the list."
+                    },
+                    {
+                      "id": "c",
+                      "md": "It depends on the run",
+                      "why_md": "`map` keeps the order of the items every time."
+                    }
+                  ]
+                },
+                "explain_md": "`pool.map` gives the results in the order of the items."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-three-waits-01",
+              "block": {
+                "type": "prose",
+                "title": "Three waits, one program",
+                "md": "For your own small program you now have a thread pool, and it is a good answer. Many libraries and web frameworks are written another way, with `async` and `await`, and one day you will open one. You don’t have to write such programs yet. You need to **read** them: what waits, what happens at the same time, and what only looks as if it does.\n\nHere is a small one. `asyncio.sleep(0.5)` stands for a slow answer from a server. Read it first as you would read any program. Four things in it are new, and they are explained under it."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-three-waits-11",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "import asyncio\nimport time\n\nPRICES = {\"tea\": 30, \"rice\": 60, \"soap\": 45}\n\n\nasync def price(name):\n    print(\"ask\", name)\n    await asyncio.sleep(0.5)  # a slow answer\n    print(\"got\", name)\n    return PRICES[name]\n\n\nasync def main():\n    start = time.perf_counter()\n    prices = await asyncio.gather(price(\"tea\"), price(\"rice\"), price(\"soap\"))\n    print(prices)\n    print(f\"{time.perf_counter() - start:.1f} seconds\")\n\n\nasyncio.run(main())",
+                "caption_md": "kiosk/aprices.py"
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-three-waits-12",
+              "block": {
+                "type": "prose",
+                "md": "- `async def` makes a function that can pause in the middle. Calling it runs nothing yet: as with a generator function, you get an object that is ready to run. That object is called a **coroutine**, so `price(\"tea\")` makes one.\n- `await` runs a coroutine, waits until it has finished, and gives you its value. What `asyncio.sleep(...)` gives you is a coroutine too, so you `await` it.\n- `asyncio.gather(...)` takes several coroutines, runs them, and gives back their values in a list, **in the order you wrote them**.\n- `asyncio.run(main())` starts it all, by running the coroutine that `main()` makes. It is the door from ordinary code into async code.\n\nSo `price(\"tea\")` inside `gather` has not run when `gather` gets it. It is `gather` that runs it.\n\nAnswer first. After that you can run it, if you like: save it as `aprices.py` in your folder `kiosk`. The other programs of this lesson run the same way, under the names shown."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-three-waits-13",
+              "block": {
+                "type": "systems",
+                "title": "Run it",
+                "variants": [
+                  {
+                    "system": "mac-linux",
+                    "md": "In the terminal, in the kiosk window:",
+                    "blocks": [
+                      {
+                        "type": "code",
+                        "lang": "bash",
+                        "code": "python3 aprices.py"
+                      }
+                    ]
+                  },
+                  {
+                    "system": "windows-cmd",
+                    "md": "In Command Prompt, in the kiosk window: If `py` is not found, use `python`.",
+                    "blocks": [
+                      {
+                        "type": "code",
+                        "lang": "text",
+                        "code": "py aprices.py"
+                      }
+                    ]
+                  },
+                  {
+                    "system": "windows-ps",
+                    "md": "In PowerShell, in the kiosk window: If `py` is not found, use `python`.",
+                    "blocks": [
+                      {
+                        "type": "code",
+                        "lang": "text",
+                        "code": "py aprices.py"
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-three-waits-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-aio-order",
+                "form": "pick",
+                "prompt_md": "In what order does it print, and how long does it take?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "`ask tea`, `got tea`, `ask rice`, `got rice`, `ask soap`, `got soap`: about 1.5 seconds",
+                      "why_md": "That is what an ordinary function called three times would do. These can pause.",
+                      "misconception": "mc-async-one-after-another"
+                    },
+                    {
+                      "id": "b",
+                      "md": "`ask tea`, `ask rice`, `ask soap`, then the three `got` lines: about 0.5 seconds",
+                      "why_md": "Yes. All three ask before any has its answer.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "`ask tea`, `ask rice`, `ask soap`, then the three `got` lines: about 1.5 seconds",
+                      "why_md": "For that, the three waits would have to stand in a row, but all three have already started."
+                    }
+                  ]
+                },
+                "explain_md": "What matters is whether the second wait can begin before the first has ended."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-three-waits-04",
+              "block": {
+                "type": "prose",
+                "md": "```text\nask tea\nask rice\nask soap\ngot tea\ngot rice\ngot soap\n[30, 60, 45]\n0.5 seconds\n```\n\nAll three asked before any had an answer, so the three half seconds lie on top of each other, as the waits did in your thread pool. The list still follows the order you wrote: tea, rice, soap."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-real-requests-01",
+              "block": {
+                "type": "prose",
+                "title": "The same shape, with real requests",
+                "md": "Now the same idea on your shop. Below is your `fetch_price` from *Waiting for many things at once* with one word added: `async` in front of `def`. Four of them go to `gather`. `urlopen` is the call you have used all along, and the shop still takes half a second for each answer.\n\nThe shop must be running again: start `slow_shop.py` in the shop window."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-real-requests-11",
+              "block": {
+                "type": "systems",
+                "title": "Start the shop",
+                "variants": [
+                  {
+                    "system": "mac-linux",
+                    "md": "In the shop window, in the folder `shop`:",
+                    "blocks": [
+                      {
+                        "type": "code",
+                        "lang": "bash",
+                        "code": "python3 slow_shop.py"
+                      }
+                    ]
+                  },
+                  {
+                    "system": "windows-cmd",
+                    "md": "In Command Prompt, in the shop window: If `py` is not found, use `python`.",
+                    "blocks": [
+                      {
+                        "type": "code",
+                        "lang": "text",
+                        "code": "py slow_shop.py"
+                      }
+                    ]
+                  },
+                  {
+                    "system": "windows-ps",
+                    "md": "In PowerShell, in the shop window: If `py` is not found, use `python`.",
+                    "blocks": [
+                      {
+                        "type": "code",
+                        "lang": "text",
+                        "code": "py slow_shop.py"
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-real-requests-12",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "import asyncio\nimport json\nimport time\nfrom urllib.request import urlopen\n\n\nasync def fetch_price(name):\n    url = f\"http://127.0.0.1:8123/{name}\"\n    with urlopen(url, timeout=5) as response:\n        return json.load(response)[\"price\"]\n\n\nasync def main():\n    start = time.perf_counter()\n    prices = await asyncio.gather(\n        fetch_price(\"item1\"), fetch_price(\"item2\"),\n        fetch_price(\"item3\"), fetch_price(\"item4\"),\n    )\n    print(prices, f\"{time.perf_counter() - start:.1f} seconds\")\n\n\nasyncio.run(main())",
+                "caption_md": "kiosk/afetch.py"
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-real-requests-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-aio-blockurl",
+                "form": "pick",
+                "prompt_md": "What happens?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "It prints the four prices after about 0.5 seconds",
+                      "why_md": "The first program did, with the same `gather`. This one has `urlopen` where the other had `asyncio.sleep`.",
+                      "misconception": "mc-async-word-makes-fast"
+                    },
+                    {
+                      "id": "b",
+                      "md": "It stops with an error, because `urlopen` is not made for `async`",
+                      "why_md": "Python does not check that. Nothing complains."
+                    },
+                    {
+                      "id": "c",
+                      "md": "It prints the four prices after about 2 seconds",
+                      "why_md": "Yes. The four waits stand in a row.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "Look at each function for the place where it waits, and ask whether anything there says `await`."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-real-requests-04",
+              "block": {
+                "type": "prose",
+                "md": "```text\n[11, 12, 13, 14] 2.0 seconds\n```\n\nRun it and see. No error, no warning, and four waits of half a second, one after the other: the word `async` changed nothing. `gather` is not to blame, because it worked on the three prices. The difference is in how each function waits."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-hand-over-01",
+              "block": {
+                "type": "prose",
+                "title": "Where one can hand over",
+                "md": "These programs use **no pool and one thread**. A part of `asyncio` called the **event loop** picks one coroutine and lets it go on. That coroutine keeps the thread until it ends, or until it reaches an `await` for something that is not ready yet. There it pauses, keeping its place and its variables, as a generator does at `yield`, and the loop lets another one go on. When the answer is there, the loop takes the paused one up again, on the same line.\n\nNothing else takes the thread away from it. Step through your first program, `aprices.py`."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-hand-over-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-hand-over",
+                "kind": "sequence",
+                "title": "Three coroutines, one thread",
+                "alt": "The event loop lets price tea go on until it reaches await, then price rice, then price soap. All three wait at once, and then each is taken up again and finishes.",
+                "start": 1,
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "loop",
+                      "label": "Event loop"
+                    },
+                    {
+                      "id": "tea",
+                      "label": "price tea"
+                    },
+                    {
+                      "id": "rice",
+                      "label": "price rice"
+                    },
+                    {
+                      "id": "soap",
+                      "label": "price soap"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "loop",
+                      "to": "tea",
+                      "label": "go on"
+                    },
+                    {
+                      "from": "tea",
+                      "to": "loop",
+                      "label": "prints ask tea, awaits"
+                    },
+                    {
+                      "from": "loop",
+                      "to": "rice",
+                      "label": "go on"
+                    },
+                    {
+                      "from": "rice",
+                      "to": "loop",
+                      "label": "prints ask rice, awaits"
+                    },
+                    {
+                      "from": "loop",
+                      "to": "soap",
+                      "label": "go on"
+                    },
+                    {
+                      "from": "soap",
+                      "to": "loop",
+                      "label": "prints ask soap, awaits"
+                    },
+                    {
+                      "from": "loop",
+                      "to": "soap",
+                      "kind": "note",
+                      "label": "all three waiting, then all ready: half a second"
+                    },
+                    {
+                      "from": "loop",
+                      "to": "tea",
+                      "label": "go on, got tea"
+                    },
+                    {
+                      "from": "loop",
+                      "to": "rice",
+                      "label": "go on, got rice"
+                    },
+                    {
+                      "from": "loop",
+                      "to": "soap",
+                      "label": "go on, got soap"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-hand-over-12",
+              "block": {
+                "type": "prose",
+                "md": "Now your shop. `urlopen` was not written for this. It has no way to say “I am waiting, carry on”: it waits right there, in the only thread there is. `fetch_price` has no `await` where the loop could step in."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-hand-over-13",
+              "block": {
+                "type": "diagram",
+                "id": "dg-no-hand-over",
+                "kind": "sequence",
+                "title": "No await inside",
+                "alt": "The event loop lets fetch item1 go on, and it keeps the thread until urlopen has its answer. Only then can item2 start.",
+                "start": 1,
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "loop",
+                      "label": "Event loop"
+                    },
+                    {
+                      "id": "a",
+                      "label": "fetch item1"
+                    },
+                    {
+                      "id": "b",
+                      "label": "fetch item2"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "loop",
+                      "to": "a",
+                      "label": "go on"
+                    },
+                    {
+                      "from": "a",
+                      "to": "a",
+                      "kind": "note",
+                      "label": "urlopen waits 0.5 s"
+                    },
+                    {
+                      "from": "a",
+                      "to": "loop",
+                      "label": "done"
+                    },
+                    {
+                      "from": "loop",
+                      "to": "b",
+                      "label": "go on"
+                    },
+                    {
+                      "from": "b",
+                      "to": "b",
+                      "kind": "note",
+                      "label": "urlopen waits 0.5 s"
+                    },
+                    {
+                      "from": "b",
+                      "to": "loop",
+                      "label": "done"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-hand-over-14",
+              "block": {
+                "type": "prose",
+                "md": "Put the two programs next to each other, half a second at a time. For `afetch.py`, three of its four requests are enough to see the shape."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-hand-over-15",
+              "block": {
+                "type": "compare",
+                "title": "aprices.py: who is waiting, and when",
+                "columns": [
+                  "call",
+                  "1st half second",
+                  "2nd half second",
+                  "3rd half second"
+                ],
+                "rows": [
+                  [
+                    "price(\"tea\")",
+                    "waits",
+                    "",
+                    ""
+                  ],
+                  [
+                    "price(\"rice\")",
+                    "waits",
+                    "",
+                    ""
+                  ],
+                  [
+                    "price(\"soap\")",
+                    "waits",
+                    "",
+                    ""
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-hand-over-16",
+              "block": {
+                "type": "compare",
+                "title": "afetch.py: who is waiting, and when",
+                "columns": [
+                  "call",
+                  "1st half second",
+                  "2nd half second",
+                  "3rd half second"
+                ],
+                "rows": [
+                  [
+                    "fetch_price(\"item1\")",
+                    "waits",
+                    "",
+                    ""
+                  ],
+                  [
+                    "fetch_price(\"item2\")",
+                    "",
+                    "waits",
+                    ""
+                  ],
+                  [
+                    "fetch_price(\"item3\")",
+                    "",
+                    "",
+                    "waits"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-hand-over-17",
+              "block": {
+                "type": "prose",
+                "md": "So here is the sentence to keep. **`async def` lets a function pause. It does not make anything inside it pause.** Waits overlap only where something is really **awaited**. `asyncio.sleep` hands over while it waits. `time.sleep` is like `urlopen`: it holds the thread."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-to-thread-01",
+              "block": {
+                "type": "prose",
+                "title": "Give the waiting to a thread",
+                "md": "You can’t put an `await` inside `urlopen`. But you already know something that lets waits overlap without the function’s help: a thread. `asyncio.to_thread(fetch_price, \"item1\")` hands your ordinary function to another thread and gives you something to `await`. While that thread waits for the shop, the event loop is free to go on.\n\nCopy `afetch.py` to `athread.py` and change only these lines. `fetch_price` is a plain `def` again, and `gather` gets four calls to `to_thread`."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-to-thread-11",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "def fetch_price(name):          # a plain def again; its body stays as it was\n    ...\n\n# inside main:\n    prices = await asyncio.gather(\n        asyncio.to_thread(fetch_price, \"item1\"), asyncio.to_thread(fetch_price, \"item2\"),\n        asyncio.to_thread(fetch_price, \"item3\"), asyncio.to_thread(fetch_price, \"item4\"),\n    )",
+                "caption_md": "kiosk/athread.py: the lines that change"
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-to-thread-12",
+              "block": {
+                "type": "code",
+                "lang": "text",
+                "code": "[11, 12, 13, 14] 0.5 seconds",
+                "caption_md": "what athread.py prints"
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-to-thread-13",
+              "block": {
+                "type": "prose",
+                "md": "Some libraries are made for async: their functions are ones you `await` directly, and they need no `to_thread`. Your `urllib` is not one of them. So the rule for your own programs stays the same: **with `urllib`, use a thread pool.** It is the simpler program. `await` is for when the library or framework you use is async, and `to_thread` for an ordinary function that you must call from inside it."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-await-loop-01",
+              "block": {
+                "type": "prose",
+                "title": "A loop with await",
+                "md": "Here the waits are honest: `asyncio.sleep` hands over. This time there is no `gather`. A `for` loop `await`s each price inside it."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-await-loop-11",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "import asyncio\nimport time\n\nPRICES = {\"tea\": 30, \"rice\": 60, \"soap\": 45}\n\n\nasync def price(name):\n    await asyncio.sleep(0.5)\n    return PRICES[name]\n\n\nasync def main():\n    start = time.perf_counter()\n    prices = []\n    for name in [\"tea\", \"rice\", \"soap\"]:\n        prices.append(await price(name))\n    print(prices, f\"{time.perf_counter() - start:.1f} seconds\")\n\n\nasyncio.run(main())",
+                "caption_md": "kiosk/aloop.py"
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-await-loop-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-aio-oneby",
+                "form": "pick",
+                "prompt_md": "About how long, for three half-second waits?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "1.5 seconds",
+                      "why_md": "Yes. Each price is waited for before the next one is even asked for.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "0.5 seconds, because `await` lets others go on",
+                      "why_md": "There are no others. Nothing else has been started.",
+                      "misconception": "mc-async-await-overlaps"
+                    },
+                    {
+                      "id": "c",
+                      "md": "It prints nothing: a `for` loop can’t `await`",
+                      "why_md": "It can, inside an `async def`."
+                    }
+                  ]
+                },
+                "explain_md": "How many coroutines have been started when the first wait begins? One."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-await-loop-04",
+              "block": {
+                "type": "prose",
+                "md": "```text\n[30, 60, 45] 1.5 seconds\n```\n\n`await` means *run this, and go on when it has finished*. The coroutine for `\"rice\"` is made only after `\"tea\"` is done, so there is nothing to hand over to. `gather` is what starts several before any of them has finished. (`asyncio.create_task` does too; it is under *Go deeper*.)\n\nThat is the first thing to look for in somebody’s code: an `await` in a loop takes turns; `gather` waits side by side."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-is-there-tea-01",
+              "block": {
+                "type": "prose",
+                "title": "Is there any tea?",
+                "md": "A shop program asks a slow server whether an item is in stock. In this run the server’s answer is **no**: `in_stock` returns `False`."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-is-there-tea-11",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "import asyncio\n\n\nasync def in_stock(name):\n    await asyncio.sleep(0.5)\n    return False\n\n\nasync def main():\n    if in_stock(\"tea\"):\n        print(\"Sold one tea.\")\n    else:\n        print(\"No tea left.\")\n\n\nasyncio.run(main())",
+                "caption_md": "kiosk/stock.py"
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-is-there-tea-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-aio-forgot",
+                "form": "pick",
+                "prompt_md": "What does this program tell the customer?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "`No tea left.`",
+                      "why_md": "The `if` does not get `False`. Look at what stands after `if`.",
+                      "misconception": "mc-async-call-runs"
+                    },
+                    {
+                      "id": "b",
+                      "md": "Nothing: it stops with an error before it prints",
+                      "why_md": "Python lets the program carry on. It only warns."
+                    },
+                    {
+                      "id": "c",
+                      "md": "`Sold one tea.`, with a warning above it",
+                      "why_md": "Yes. You sold tea you don’t have.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "Without `await`, the call gives an object instead of the answer."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-is-there-tea-04",
+              "block": {
+                "type": "prose",
+                "md": "```text\n/Users/you/Documents/kiosk/stock.py:10: RuntimeWarning: coroutine 'in_stock' was never awaited\n  if in_stock(\"tea\"):\nRuntimeWarning: Enable tracemalloc to get the object allocation traceback\nSold one tea.\n```\n\nThere is no `await`, so `in_stock(\"tea\")` never ran. It made a coroutine object, and an object counts as true, which is why `if late:` was always true for a generator. The only sign is the warning, and it names the function:\n\n**`RuntimeWarning: coroutine 'in_stock' was never awaited`**\n\nRead it as: *somebody called `in_stock` and forgot the `await`.* The file, the line number and the line under it show where; your path will differ. The mend is `if await in_stock(\"tea\"):`, and then it prints `No tea left.`\n\nThe same slip shows up in other ways. A call that stands alone, such as `send_mail(name)`, does nothing, with the same warning. If you keep what such a call gives back, printing it shows `<coroutine object ...>`, and adding a number to it stops with `TypeError`."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-three-sales-01",
+              "block": {
+                "type": "prose",
+                "title": "Three sales, one total",
+                "md": "In *Waiting for many things at once* a total came out wrong because several threads changed one name. This program has one thread. Each sale asks a slow server for its price and adds it to `total`. The three prices are 30, 60 and 45."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-three-sales-11",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "import asyncio\n\nPRICES = {\"tea\": 30, \"rice\": 60, \"soap\": 45}\ntotal = 0\n\n\nasync def price(name):\n    await asyncio.sleep(0.5)\n    return PRICES[name]\n\n\nasync def add(name):\n    global total\n    total += await price(name)\n\n\nasync def main():\n    await asyncio.gather(add(\"tea\"), add(\"rice\"), add(\"soap\"))\n    print(total, \"in total\")\n\n\nasyncio.run(main())",
+                "caption_md": "kiosk/atotal.py"
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-three-sales-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-aio-total",
+                "form": "pick",
+                "prompt_md": "Which sales are in the total when it is printed?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "All three: `135 in total`",
+                      "why_md": "For that, each sale would have to read `total` after the one before had written it.",
+                      "misconception": "mc-async-no-race"
+                    },
+                    {
+                      "id": "b",
+                      "md": "Only the soap: `45 in total`",
+                      "why_md": "Yes. All three read 0 before any of them wrote.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Only the tea: `30 in total`",
+                      "why_md": "Every sale does write. The last write stays, and the last sale to write is not the first one in the list."
+                    },
+                    {
+                      "id": "d",
+                      "md": "None: it stops with `UnboundLocalError`",
+                      "why_md": "`global total` is there."
+                    }
+                  ]
+                },
+                "explain_md": "Follow one line: what is read before the wait, and what is written after it."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-three-sales-04",
+              "block": {
+                "type": "prose",
+                "md": "```text\n45 in total\n```\n\n`total += await price(name)` hides the same trap as in *Waiting for many things at once*: Python reads `total` first, **then** waits, then adds and writes. At the `await` the loop lets the next sale begin, and it reads the same 0.\n\nOne thing helps you here. With threads the change-over could come anywhere. Here it can come **only at an `await`**, so you can find the trouble by reading: *something read before an `await` and written after it*. And it goes wrong in the same way every time: 45 in all 20 runs here.\n\nSo wait first, and read afterwards:\n\n```python\np = await price(name)\ntotal += p\n```\n\nNow no `await` stands between reading `total` and writing it, and it prints `135 in total`. Better still, drop the shared name and add the prices in one place:\n\n```python\ntotal = sum(await asyncio.gather(price(\"tea\"), price(\"rice\"), price(\"soap\")))\n```"
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-stranger-01",
+              "block": {
+                "type": "prose",
+                "title": "A program you didn’t write",
+                "md": "This is how to read one. Four questions, in this order:\n\n1. Which functions are `async def`? Only those can pause.\n2. What is started together? Look for `gather` or `create_task`. An `await` on its own takes turns.\n3. Inside each, where are the `await`s? Only there can another one go on. A slow call with no `await` stops everybody.\n4. Is every call to an async function awaited, or handed to something that runs it (`gather`, `asyncio.run`, `create_task`)? If not, it never runs, and you get the `never awaited` warning.\n\nLibrary pages also use `async with` and `async for`. They are a `with` and a `for` whose steps may pause, so there are `await`s inside them that you don’t see written.\n\nNow read this one. `checkout` and `step` are both async, and only one thing here is gathered."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-stranger-11",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "import asyncio\nimport time\n\n\nasync def step(name, seconds):\n    print(name, \"starts\")\n    await asyncio.sleep(seconds)\n    print(name, \"ends\")\n\n\nasync def checkout():\n    await step(\"pay\", 0.3)\n    await step(\"pack\", 0.3)\n\n\nasync def main():\n    start = time.perf_counter()\n    await asyncio.gather(checkout(), step(\"mail\", 0.4))\n    print(f\"{time.perf_counter() - start:.1f} seconds\")\n\n\nasyncio.run(main())",
+                "caption_md": "kiosk/stranger.py"
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-stranger-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-aio-stranger",
+                "form": "pick",
+                "prompt_md": "What does it print?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "`pay starts`, `mail starts`, `pay ends`, `pack starts`, `mail ends`, `pack ends`, then `0.6 seconds`",
+                      "why_md": "Yes. Two jobs side by side; inside `checkout`, one step after the other.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "`pay starts`, `pay ends`, `pack starts`, `pack ends`, `mail starts`, `mail ends`, then `1.0 seconds`",
+                      "why_md": "`gather` started `checkout` and `mail` together, so `mail` does not wait for `checkout`.",
+                      "misconception": "mc-async-one-after-another"
+                    },
+                    {
+                      "id": "c",
+                      "md": "`pay starts`, `pack starts`, `mail starts`, `pay ends`, `pack ends`, `mail ends`, then `0.4 seconds`",
+                      "why_md": "Inside `checkout` the two `await`s take turns: `pack` can’t start until `pay` has ended.",
+                      "misconception": "mc-async-await-overlaps"
+                    }
+                  ]
+                },
+                "explain_md": "`gather` starts two jobs. An `await` on its own line finishes before the next line begins."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-stranger-04",
+              "block": {
+                "type": "prose",
+                "md": "```text\npay starts\nmail starts\npay ends\npack starts\nmail ends\npack ends\n0.6 seconds\n```\n\n`checkout` takes 0.3 + 0.3, `mail` takes 0.4, and they overlap, so the whole run lasts as long as the longer one: about 0.6 seconds. Those four questions are what you take with you when you open somebody’s code."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Somebody’s async program is slow, or a step is missing. What do you look for?",
+                "points": [
+                  "`async def` makes a coroutine: nothing runs until it is awaited or gathered. The warning `never awaited` means that an `await` is missing.",
+                  "Waits overlap only when several are started (`gather`) and each really awaits. An `await` in a loop takes turns.",
+                  "A blocking call, such as `urlopen` or `time.sleep`, stops every coroutine; `asyncio.to_thread` moves it to a thread."
+                ],
+                "pitfall": "A value read before an `await` and written after it can overwrite another coroutine’s work."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Starting a job at once: `create_task`",
+                "md": "`asyncio.create_task(price(1))` starts a coroutine without waiting for it; you `await` the task later. Two tasks made first and awaited one after the other took 0.5 seconds here, not 1. In other people’s code, look for it beside `gather`."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "`gather(*jobs)`",
+                "md": "With a list of coroutines you will often see `await asyncio.gather(*jobs)`. The `*` hands over the items one by one, as if you had typed them out (*Flexible arguments: *args and **kwargs*)."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "An `await` that does not pause",
+                "md": "Awaiting a coroutine that has nothing to wait for does not hand over. Two coroutines that only print, gathered, ran one after the other from start to end. An `await` is a **chance** to hand over, used only when something really has to wait."
+              }
+            },
+            {
+              "id": "blk-py-asyncio-basics-deeper4-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Where this is used",
+                "md": "Web frameworks built on async, and async libraries for web requests and databases, expect you to `await` their functions. For many thousands of waits at once, one thread and many coroutines cost less than a thread each."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
