@@ -729,24 +729,29 @@
       "id": "sd-eviction-lru",
       "title": "Eviction policies and building an LRU cache",
       "size": "standard",
-      "est_min": 28,
+      "est_min": 59,
       "section": "scaling-caches",
-      "mode_hint": "code",
+      "mode_hint": "prediction",
       "kcs": [
         {
           "id": "kc-eviction-policy",
-          "statement": "An eviction policy decides which entry to remove when the cache is full; it is separate from TTL expiry, which removes entries by age."
+          "statement": "When a cache is full it evicts a copy before it knows what will be asked next; the eviction policy is the rule; it is separate from a TTL, so a copy with TTL left can be evicted, and a dirty write-behind counter is flushed before eviction."
         },
         {
           "id": "kc-lru",
-          "statement": "LRU evicts the entry whose last access is oldest, and supports O(1) get and put using a hash map combined with a doubly linked list or an ordered map."
+          "statement": "LRU evicts the copy whose last read is oldest, in O(1) with a dictionary (hash map) plus a doubly linked list (or an ordered map); its guess, that recently read copies are read again, is broken by a scan-once reader."
         },
         {
           "id": "kc-lfu-fifo",
-          "statement": "LFU evicts the least frequently accessed entry and keeps long-term popular items, while FIFO evicts the oldest inserted entry regardless of how often it is used."
+          "statement": "LFU evicts the least often read copy and keeps old favourites when tastes change; FIFO evicts the oldest stored copy regardless of hits; random makes no guess; on a steady skewed load the four differ only a little, and change separates them."
         }
       ],
-      "serves": [],
+      "serves": [
+        {
+          "outcome": "o4",
+          "reason": "Sizing a cache tier means choosing what it throws out when it is full"
+        }
+      ],
       "requires": [
         {
           "topic": "sd-cache-invalidation-ttl",
@@ -754,20 +759,28 @@
         }
       ],
       "suggests": [
-        "sd-cache-basics"
+        "sd-cache-basics",
+        "sd-cache-aside"
       ],
       "confusable_with": [
+        "sd-hot-keys-thundering-herd",
         "sd-cache-invalidation-ttl"
       ],
       "introduces": [
         "eviction policy",
-        "lru",
-        "lfu"
+        "LRU",
+        "doubly linked list",
+        "dictionary",
+        "O(1)",
+        "LFU",
+        "FIFO",
+        "random",
+        "read around the cache"
       ],
       "uses": [
-        "ttl",
-        "cache hit ratio",
-        "cache miss"
+        "time to live",
+        "hit",
+        "miss"
       ],
       "sources": [
         {
@@ -806,21 +819,21 @@
       "id": "sd-distributed-cache",
       "title": "Distributed and global caches",
       "size": "standard",
-      "est_min": 28,
+      "est_min": 49,
       "section": "scaling-caches",
       "mode_hint": "prediction",
       "kcs": [
         {
           "id": "kc-distributed-cache",
-          "statement": "A distributed cache spreads keys across several cache nodes, usually by hashing the key, so total cache memory and throughput grow with the number of nodes."
+          "statement": "A distributed cache spreads keys across cache nodes, each key on one node found by hashing the key (hash mod N), so total memory and operations grow with the nodes; every app instance computes the same node."
         },
         {
           "id": "kc-modulo-remap",
-          "statement": "With hash(key) mod N placement, going from N to N+1 nodes moves about N/(N+1) of the keys to a different node, causing a burst of cache misses."
+          "statement": "With hash(key) mod N, going from N to N+1 nodes moves about N/(N+1) of the keys (4 in 5 from 4 to 5), so hits fall and extra database queries arrive until moved copies refill; a node stopping is the same event once the pool is renumbered."
         },
         {
           "id": "kc-local-vs-global-cache",
-          "statement": "A per-server local cache is fastest but duplicates data and diverges across servers, while a shared global cache gives every stateless server the same view at the cost of a network hop."
+          "statement": "A per-server local cache is fastest (no trip at all) but keeps one copy per server that fills on its own and differs after a change; a shared global cache gives every server the same copy for one network hop, and its memory and operations grow with nodes."
         }
       ],
       "serves": [
@@ -837,23 +850,26 @@
       ],
       "suggests": [
         "sd-lb-algorithms",
-        "sd-server-memory-estimate"
+        "sd-server-memory-estimate",
+        "sd-eviction-lru"
       ],
       "confusable_with": [
+        "sd-eviction-lru",
+        "sd-hot-keys-thundering-herd",
         "sd-cdn"
       ],
       "introduces": [
+        "cache node",
         "distributed cache",
         "global cache",
-        "cache node"
+        "hash",
+        "mod"
       ],
       "uses": [
-        "application cache",
         "hash-based routing",
-        "horizontal scaling",
-        "stateless service",
-        "cache miss",
-        "memory estimate"
+        "hit",
+        "miss",
+        "time to live"
       ],
       "sources": [
         {
@@ -896,24 +912,29 @@
       "id": "sd-hot-keys-thundering-herd",
       "title": "Hot keys and the thundering herd",
       "size": "standard",
-      "est_min": 28,
+      "est_min": 60,
       "section": "scaling-caches",
       "mode_hint": "quiz",
       "kcs": [
         {
           "id": "kc-hot-key",
-          "statement": "A hot key is a single key receiving a disproportionate share of traffic; because it lives on one cache node, adding nodes does not spread its load, so it is replicated or cached locally on each server."
+          "statement": "A hot key is one key that asks for more than its node can give; because it has one home on one node, adding nodes does not spread its load. A short local copy in each instance takes its reads off the node, at the price of an answer up to that copy's life old."
         },
         {
           "id": "kc-thundering-herd",
-          "statement": "A thundering herd (cache stampede) happens when a popular entry expires or is evicted and many concurrent misses all query the database at once to rebuild it."
+          "statement": "A thundering herd (also cache stampede, dogpile) happens when a popular copy ends, is evicted or is deleted and many readers miss at once, each starting its own rebuild: readers a second times the rebuild's length (2,000 × 0.2 = 400 for book 751). With local copies, only the instance whose own copy ended has readers waiting, and the note inside each instance keeps them to one rebuild."
         },
         {
           "id": "kc-stampede-fixes",
-          "statement": "Request coalescing (one rebuild per key while others wait), TTL jitter (randomised expiry times) and refresh-ahead each prevent stampedes on popular keys."
+          "statement": "Request coalescing (one rebuild for everyone who waits, driven by a note) saves database work but not the wait; the note has its own life of one second, carries a code new for each rebuild, is taken down only by that rebuild, and a failed rebuild leaves a short \"it failed\" in its place. TTL jitter or spreading the ends keeps the same misses and lowers the peak, and does nothing for one hot key. Refresh-ahead renews a copy before its end for no waiters, at 25% more database reads on a hot key, needs the note to keep one refresh in flight, and cannot cover a delete."
         }
       ],
-      "serves": [],
+      "serves": [
+        {
+          "outcome": "o4",
+          "reason": "A cache strategy is justified only if it survives a hot key and a stampede"
+        }
+      ],
       "requires": [
         {
           "topic": "sd-distributed-cache",
@@ -925,22 +946,29 @@
         }
       ],
       "suggests": [
+        "sd-refresh-ahead",
+        "sd-eviction-lru"
+      ],
+      "confusable_with": [
+        "sd-eviction-lru",
         "sd-refresh-ahead"
       ],
-      "confusable_with": [],
       "introduces": [
-        "hot key",
         "thundering herd",
+        "note",
         "request coalescing",
-        "ttl jitter"
+        "refresh-ahead",
+        "hot key",
+        "local copy",
+        "spreading the ends",
+        "TTL jitter"
       ],
       "uses": [
         "distributed cache",
         "cache node",
-        "ttl",
-        "refresh-ahead",
-        "cache miss",
-        "qps"
+        "hit",
+        "miss",
+        "time to live"
       ],
       "sources": [
         {
