@@ -1,438 +1,742 @@
 {
-  "hook": {
-    "md": "A public API's free plan allows 100 requests per minute for each API key. A client's script sends its 101st request 20 seconds into the minute. The service behind the API could answer it, but it should not.\n\nWhat should the client get back?",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-101",
-      "form": "pick",
-      "prompt_md": "What should the client get back for request 101?",
-      "spec": {
-        "options": [
-          {
-            "id": "a",
-            "md": "A normal answer, but slower",
-            "why_md": "That would mean the cap changes nothing. The point of a cap is that requests over it are refused."
-          },
-          {
-            "id": "b",
-            "md": "A rejection with status 429, saying when to retry",
-            "why_md": "A refusal with a clear status and a wait time lets the client slow down.",
-            "correct": true
-          },
-          {
-            "id": "c",
-            "md": "A rejection with status 500, as if the server broke",
-            "why_md": "That would blame the server, and clients may retry at once. The server is fine; this client sent too many."
-          }
-        ]
-      },
-      "explain_md": "The server is healthy, so 500 is wrong. Serving it defeats the cap. Status 429 tells the client it sent too many requests, and a Retry-After header says how long to wait."
-    }
-  },
-  "answer": "**Rate limiting** caps how many requests one client may make in a time window, such as 100 per minute per API key. A request over the cap is rejected with **HTTP 429**, the status meaning Too Many Requests.",
-  "flow": [
+  "schema": "adhy.topic/2",
+  "id": "sd-rate-limiting",
+  "version": 2,
+  "title": "Rate limiting: why and where",
+  "size": "standard",
+  "est_min": 26,
+  "kcs": [
     {
-      "id": "s-request-101-gets-429",
-      "kind": "example",
-      "title": "Request 101 gets a 429",
-      "md": "The gateway counts each client's requests. The `Retry-After` header tells the client how many seconds to wait.\n\n1. Requests 1 to 100 pass through to the service.\n2. Request 101 arrives 20 seconds into the minute. The gateway answers 429 with `Retry-After: 40`. The service never sees it.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-request-101",
-        "kind": "sequence",
-        "title": "Request 101 on a 100-per-minute plan",
-        "alt": "The client sends requests 1 to 100 to the gateway, which forwards them to the service. Request 101 reaches the gateway, which answers 429 with Retry-After 40 and never forwards it to the service.",
-        "spec": {
-          "participants": [
-            {
-              "id": "c",
-              "label": "Client"
-            },
-            {
-              "id": "g",
-              "label": "Gateway",
-              "sub": "counts requests"
-            },
-            {
-              "id": "s",
-              "label": "Service"
-            }
-          ],
-          "messages": [
-            {
-              "from": "c",
-              "to": "g",
-              "label": "requests 1 to 100",
-              "step": 1
-            },
-            {
-              "from": "g",
-              "to": "s",
-              "label": "forward 100 requests",
-              "step": 1
-            },
-            {
-              "from": "c",
-              "to": "g",
-              "label": "request 101",
-              "step": 2
-            },
-            {
-              "from": "g",
-              "to": "c",
-              "kind": "reply",
-              "label": "429 Retry-After 40",
-              "step": 2,
-              "detail": "The service never sees request 101."
-            }
-          ]
-        }
-      }
+      "id": "kc-rate-limit-shared-overload",
+      "version": 1,
+      "statement": "Work out whose calls fail when a service takes more than it can answer, and say what a per-key limit changes about who is refused and how much load there can be."
     },
     {
-      "id": "s-count-per-client-key",
-      "kind": "explain",
-      "title": "The limit counts per client key",
-      "md": "The limiter counts requests per client key: an **API key** (one per customer), a user id (a signed-in person) or an IP address (anonymous traffic). It protects against three things: abuse such as a scraper, accidental overload such as a script stuck in a loop, and runaway cost when each request calls a paid service."
+      "id": "kc-rate-limit-key-place-response",
+      "version": 1,
+      "statement": "Choose what a limit should count and where it should run for a given service, and say what a refused client is told and should do."
     },
     {
-      "id": "s-pick-the-key",
-      "kind": "try",
-      "title": "Pick the key for each case",
-      "md": "Pick the key that identifies who you want to cap.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-sort-keys",
-        "form": "sort",
-        "prompt_md": "Sort each case under the key to limit on.",
-        "spec": {
-          "buckets": [
-            {
-              "id": "key",
-              "label": "API key"
-            },
-            {
-              "id": "user",
-              "label": "User id"
-            },
-            {
-              "id": "ip",
-              "label": "IP address"
-            }
-          ],
-          "items": [
-            {
-              "id": "a",
-              "md": "A paid public API, one key per customer",
-              "bucket": "key",
-              "why_md": "Each customer has its own key, so it names exactly who is calling."
-            },
-            {
-              "id": "b",
-              "md": "A signed-in mobile app",
-              "bucket": "user",
-              "why_md": "Everyone is logged in, so a user id caps each person, even on shared Wi-Fi."
-            },
-            {
-              "id": "c",
-              "md": "A sign-up page open to anyone",
-              "bucket": "ip",
-              "why_md": "Visitors have no account yet. The IP address is the only identity the request carries."
-            },
-            {
-              "id": "d",
-              "md": "A free search endpoint with no accounts",
-              "bucket": "ip",
-              "why_md": "There is no key or user to count, so the caller's IP address is what is left."
-            }
-          ]
-        },
-        "explain_md": "Use the most specific identity the request carries: a key for API customers, a user id once signed in, an IP address only when nothing else exists."
-      }
-    },
-    {
-      "id": "s-limiter-sits-before-logic",
-      "kind": "explain",
-      "title": "The limiter runs before business logic",
-      "md": "The limiter usually runs in the API gateway or middleware, before any business logic. A rejected request then costs one cheap check, not a database query. The gateway sees every request, so one set of rules covers all services.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-limiter-position",
-        "kind": "architecture",
-        "title": "The limiter checks first",
-        "alt": "A user's request reaches the API gateway, which holds the rate limiter. Allowed requests go on to the service, which queries the database. Rejected requests stop at the gateway.",
-        "spec": {
-          "nodes": [
-            {
-              "id": "u",
-              "type": "user",
-              "label": "Client"
-            },
-            {
-              "id": "g",
-              "type": "service",
-              "label": "API gateway",
-              "sub": "rate limiter"
-            },
-            {
-              "id": "s",
-              "type": "service",
-              "label": "Service",
-              "sub": "business logic"
-            },
-            {
-              "id": "d",
-              "type": "db",
-              "label": "Database"
-            }
-          ],
-          "edges": [
-            {
-              "from": "u",
-              "to": "g",
-              "label": "every request"
-            },
-            {
-              "from": "g",
-              "to": "s",
-              "label": "only allowed ones"
-            },
-            {
-              "from": "s",
-              "to": "d",
-              "label": "query"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "s-read-the-429",
-      "kind": "try",
-      "title": "React to a 429",
-      "md": "A client receives a 429 with `Retry-After: 30`.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-after-429",
-        "form": "pick",
-        "prompt_md": "What should a well-behaved client do next?",
-        "spec": {
-          "options": [
-            {
-              "id": "a",
-              "md": "Retry at once, in a loop, until it works",
-              "why_md": "That would add more requests over the cap, so each gets another 429 and the load grows."
-            },
-            {
-              "id": "b",
-              "md": "Wait at least 30 seconds, then retry",
-              "why_md": "The header says when the window allows more requests, so waiting avoids further rejections.",
-              "correct": true
-            },
-            {
-              "id": "c",
-              "md": "Treat it as a server crash and stop for good",
-              "why_md": "A 429 is temporary and blames the client's rate. The server is healthy and will accept requests later."
-            }
-          ]
-        },
-        "explain_md": "`Retry-After: 30` means wait 30 seconds. Retrying at once only earns more 429s."
-      }
+      "id": "kc-rate-limit-budget-copies",
+      "version": 1,
+      "statement": "Check whether a limit's promises fit what a tier has spare, and say what copies of the limiter do to a count and what each way of sharing it costs."
     }
   ],
-  "recap": {
-    "ask": "A client sends request 101 on a 100-per-minute plan. What does it get back, and where was it stopped?",
-    "points": [
-      "Rate limiting caps requests per client key in a time window.",
-      "Over the cap, the answer is HTTP 429, ideally with a Retry-After header.",
-      "The gateway or middleware checks first, so rejected requests stay cheap."
-    ],
-    "pitfall": "Limiting by IP alone punishes everyone behind a shared address, such as an office. Use an API key or user id when you have one."
-  },
-  "deeper": [
-    {
-      "title": "Why IP addresses are a weak key",
-      "md": "Many people can share one public IP address, such as an office or a mobile network behind NAT. Limit by IP and one heavy user can lock out colleagues. One person can also switch IP addresses. That is why an API key or user id is better once the request carries one. IP stays useful for anonymous traffic."
-    },
-    {
-      "title": "Should internal calls be limited?",
-      "md": "Often yes, with higher limits. A bug in one internal service, such as a retry loop, can flood a shared dependency as badly as an outside client. A cap on each caller keeps one faulty service from taking others down. Interview angle: name the key, the limit, where the limiter sits, and the 429 the client sees."
-    }
+  "mode_hint": "quiz",
+  "mode": "quiz",
+  "requires": [],
+  "suggests": [
+    "sd-api-gateway",
+    "sd-http",
+    "sd-ip-addresses",
+    "sd-reverse-proxy",
+    "sd-l4-vs-l7",
+    "sd-bottlenecks",
+    "sd-stateless-services"
   ],
-  "visual_fit": {
-    "kind": "sequence",
-    "why": "The cap only matters as a sequence: requests pass, then request 101 is refused before the service."
-  },
-  "glossary": [
-    {
-      "term": "rate limiting",
-      "md": "Capping how many requests one client may make in a time window, such as 100 per minute."
-    },
-    {
-      "term": "http 429",
-      "md": "The status code 429 Too Many Requests: the client is over its cap. A Retry-After header says how long to wait."
-    }
+  "confusable_with": [],
+  "introduces": [
+    "rate limiting",
+    "rate limit",
+    "rate-limit key",
+    "http 429",
+    "shared count"
+  ],
+  "uses": [
+    "api gateway",
+    "http status code",
+    "http header",
+    "ip address",
+    "qps"
   ],
   "misconceptions": [
     {
-      "id": "mc-rate-limit-500",
-      "statement": "A rate-limited request should be rejected with a 500 status.",
+      "id": "mc-busy-client-gets-errors",
+      "statement": "When a service is overloaded, the busy client is the one that gets the errors.",
       "tags": [
-        "kc-rate-limit-response"
-      ]
-    },
-    {
-      "id": "mc-limit-only-attackers",
-      "statement": "Rate limiting is only for stopping attackers.",
-      "tags": [
-        "kc-rate-limiting-purpose"
+        "kc-rate-limit-shared-overload"
       ]
     },
     {
       "id": "mc-ip-key-always-fine",
-      "statement": "The IP address is always a good key to limit on.",
+      "statement": "The address is always a good key to limit on.",
       "tags": [
-        "kc-rate-limiting-purpose"
+        "kc-rate-limit-key-place-response"
       ]
     },
     {
       "id": "mc-limit-deep-in-service",
-      "statement": "The limiter belongs deep inside each service, after the business logic starts.",
+      "statement": "The limit belongs deep inside each service, after its work has started.",
       "tags": [
-        "kc-rate-limit-response"
+        "kc-rate-limit-key-place-response"
+      ]
+    },
+    {
+      "id": "mc-rate-limit-500",
+      "statement": "A refused call should be answered like a failure of the service, with a 5xx such as 500 or 503.",
+      "tags": [
+        "kc-rate-limit-key-place-response"
+      ]
+    },
+    {
+      "id": "mc-retry-at-once",
+      "statement": "A refused client should send the call again at once.",
+      "tags": [
+        "kc-rate-limit-key-place-response"
+      ]
+    },
+    {
+      "id": "mc-copies-each-100",
+      "statement": "Two copies that each enforce 100 give 100 in total.",
+      "tags": [
+        "kc-rate-limit-budget-copies"
       ]
     }
   ],
-  "anticipated_doubts": [
+  "glossary": [
     {
-      "id": "d-429-vs-503",
-      "beat": "b-lesson",
-      "question": "Why 429 and not 503 or 500?",
-      "match": [
-        "429 or 503",
-        "why 429",
-        "500 or 429",
-        "which status"
-      ],
-      "answer_md": "The status says who has the problem. 429 means this client sent too many requests. 503 means the server cannot serve anyone right now. A rate-limited request is a client problem.",
-      "deeper_md": "Clients and proxies treat these differently. A 429 asks that one client to slow down.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "Whose problem?",
-        "md": "A healthy server turns away one noisy client: 429. An overloaded server turns away everyone: 503. A bug in the server: 500.",
-        "verify": {
-          "id": "q-br-429-vs-503",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-rate-limit-response"
+      "term": "rate limiting",
+      "md": "Counting each caller's calls and refusing the excess at the front, so that one caller going too fast does not fail everyone."
+    },
+    {
+      "term": "rate limit",
+      "md": "The most one key may send in a time, such as 100 calls a minute. Calls beyond it are refused."
+    },
+    {
+      "term": "rate-limit key",
+      "md": "What a call can be traced to and counted by: an API key, a signed-in account or, failing both, the address."
+    },
+    {
+      "term": "http 429",
+      "md": "The status 429 Too Many Requests: this client has sent too many calls in a time. A Retry-After header may say how long to wait."
+    },
+    {
+      "term": "shared count",
+      "md": "One number per key, kept in one store that every gateway copy asks and adds to, so copies do not count alone."
+    }
+  ],
+  "format": "before-pain-after",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-ceiling",
+      "form": "pick",
+      "prompt_md": "A service instance can answer 400 calls a second at most. A team plans to use no more than 70% of that. How many calls a second does a group of eight such instances carry at that plan?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "3,200",
+            "why_md": "That is the whole limit, 8 × 400. The plan stops at 70% of it."
+          },
+          {
+            "id": "b",
+            "md": "2,240",
+            "why_md": "8 × 400 = 3,200, and 70% of that is 2,240.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "280",
+            "why_md": "That is the plan for one instance. There are 8."
+          }
+        ]
+      },
+      "explain_md": "First find what the whole group can answer, then the share the plan allows."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-reading",
+      "form": "pick",
+      "prompt_md": "A front box spends 0.2 ms reading each request (supposed). At 1,000 requests a second, how much of one core's time does the reading take?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "0.2 of a core",
+            "why_md": "1,000 × 0.2 ms = 200 ms of work in every second.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "2 cores",
+            "why_md": "That treats each read as 2 ms. It is 0.2 ms."
+          },
+          {
+            "id": "c",
+            "md": "0.02 of a core",
+            "why_md": "That would be 0.02 ms a read. 1,000 × 0.2 ms is 200 ms a second."
+          }
+        ]
+      },
+      "explain_md": "Work a second is the rate times the time each request takes."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-what-the-100-a-minute-is-for",
+      "title": "What the 100 a minute is for",
+      "sitting": {
+        "title": "The night, the key and the front door",
+        "recap": {
+          "ask": "Whose call is it, and where does the \"no\" get said?",
+          "points": [
+            "A full service turns calls away at random, so one key's excess fails everyone. A limit refuses that key instead.",
+            "Count a key that is costly to multiply, at the gateway, before any service sees the call.",
+            "Refuse with 429 and a Retry-After hint. A client that waits as told costs the gateway nothing."
           ],
-          "prompt_md": "A server is healthy, but one client has used up its quota. Which status fits?",
+          "pitfall": "Believing the busy client is the one that gets the errors, or that an address makes a safe key."
+        }
+      },
+      "md": "Bookbay's card has a line that nobody has explained yet: each client may make 100 requests a minute. In *API gateways* counting that became the gateway's job, and how two copies of it count together was left open. We'll come to that. First the question the line skips: what is the number for?\n\nThe clients are the partner programme. About 800 partner sites each hold an API key and read Bookbay's catalog and reviews, and the team has promised each key 100 requests a minute. A partner's sync script usually opens with about 20 calls sent at once and then settles at about one a second, which is 60 a minute, well inside the promise.\n\nNothing about those partners is wrong. So why does Bookbay need a rule at all? The way to find out is to replay the worst night the programme could have: one script, one bug, and a catalog that has to cope."
+    },
+    {
+      "id": "s-a-script-loops-at-the-evening-peak",
+      "title": "A script loops at the evening peak",
+      "md": "Suppose it is the evening peak and catalog is working as usual. Its six instances can each answer 500 calls a second (supposed), so 3,000 in all. The team plans to use no more than 70% of that, a ceiling of 2,100, and the pages that readers open send it 1,500 a second.\n\nThen one partner's sync script gets a bug and starts to loop. For a full minute it sends catalog 2,000 calls a second, also supposed, and nothing at Bookbay counts them. So 3,500 calls a second now arrive at instances that can answer 3,000. Catalog takes calls as they come. When it has no room for one, it turns it away with an error.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-guess-loop-night",
+        "form": "pick",
+        "prompt_md": "Guess first: there are no marks. During that minute, whose calls get errors?",
+        "spec": {
           "options": [
             {
               "id": "a",
-              "md": "429 Too Many Requests",
-              "correct": true,
-              "why_md": "Right. The client sent too many requests, and the server is fine."
+              "md": "Only the looping partner's calls, because it is the one sending too much",
+              "why_md": "Natural, and fair: the script is the cause. But catalog would have to pick out the script's calls at the moment it is full.",
+              "misconception": "mc-busy-client-gets-errors"
             },
             {
               "id": "b",
-              "md": "503 Service Unavailable",
-              "correct": false,
-              "why_md": "That would say the server cannot serve anyone. Here only this client is over its cap."
+              "md": "Mostly the looping partner's calls, and a reader's call only rarely",
+              "why_md": "Closer, since the script sends most of what arrives. But ask what share of each sender's calls fail.",
+              "misconception": "mc-busy-client-gets-errors"
             },
             {
               "id": "c",
-              "md": "500 Internal Server Error",
-              "correct": false,
-              "why_md": "That would say the server failed. It has not; it refused this client on purpose."
+              "md": "The same share of everyone's calls, the script's and every reader's",
+              "why_md": "Yes: the share is the same for every sender. The reveal shows where it comes from.",
+              "correct": true
+            },
+            {
+              "id": "d",
+              "md": "Nobody's, because the script's 2,000 is well under the 3,000 catalog can answer",
+              "why_md": "The readers send 1,500 as well. 1,500 + 2,000 is 3,500, which is more than 3,000."
             }
           ]
+        },
+        "explain_md": "Whatever you picked, hold on to it: the next number will test it."
+      },
+      "guess": true,
+      "after_md": "Everyone's, in the same share: one call in seven fails, whoever sent it. The natural guess is the partner, because it is the one sending too much, and that would be right if catalog could tell its calls apart. But it takes them as they come, without looking at who sent them, so whatever it has no room for is turned away. 3,500 arrive and 3,000 can be answered, so 500 a second are turned away, which is 500 ÷ 3,500 = 14.3% of every sender's calls. The readers together lose about 214 of their 1,500 each second, the script about 286 of its 2,000. Each is one in seven."
+    },
+    {
+      "id": "s-how-the-minute-added-up",
+      "title": "How the minute added up",
+      "layout": "wide",
+      "md": "Run the night at other loop speeds. Up to 1,500 calls a second from the script nothing fails, because the readers' 1,500 plus the script's 1,500 is what the instances can answer. Past that the share of failing calls climbs: 14.3% at 2,000, a third at 3,000, nearly half at 4,000.\n\nTwo things are worth keeping. The cause is one script and the damage is everyone's: of the 500 calls turned away each second, about 214 were readers' pages that did not load, though those readers did nothing different. A full catalog does not choose whose call to spare, so overload is shared, however it began. A bug is one way in; a scraper does the same.\n\nAnd the errors come late. Replies may slow as catalog fills, but nothing fails until it is full, and then every sender's calls do. Somebody must say the \"no\": to everyone once catalog is full, or earlier, to the one asking too much.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-loop-share",
+          "kind": "chart",
+          "title": "Share of calls that fail, by the loop's rate",
+          "caption_md": "Catalog can answer 3,000 a second and readers send 1,500. Above a loop of 1,500, every sender loses the same share of its calls.",
+          "alt": "A line chart. The share of all calls that fail stays at zero until the looping script reaches 1,500 calls a second, then rises to 14.3 percent at 2,000, 33.3 percent at 3,000 and 45.5 percent at 4,000.",
+          "spec": {
+            "type": "line",
+            "x": {
+              "label": "The script's calls",
+              "unit": "a second",
+              "min": 0,
+              "max": 4000
+            },
+            "y": {
+              "label": "Calls that fail",
+              "unit": "%",
+              "min": 0,
+              "max": 50
+            },
+            "series": [
+              {
+                "label": "Every sender",
+                "points": [
+                  [
+                    0,
+                    0
+                  ],
+                  [
+                    250,
+                    0
+                  ],
+                  [
+                    500,
+                    0
+                  ],
+                  [
+                    750,
+                    0
+                  ],
+                  [
+                    1000,
+                    0
+                  ],
+                  [
+                    1250,
+                    0
+                  ],
+                  [
+                    1500,
+                    0
+                  ],
+                  [
+                    1750,
+                    7.7
+                  ],
+                  [
+                    2000,
+                    14.3
+                  ],
+                  [
+                    2250,
+                    20
+                  ],
+                  [
+                    2500,
+                    25
+                  ],
+                  [
+                    2750,
+                    29.4
+                  ],
+                  [
+                    3000,
+                    33.3
+                  ],
+                  [
+                    3250,
+                    36.8
+                  ],
+                  [
+                    3500,
+                    40
+                  ],
+                  [
+                    3750,
+                    42.9
+                  ],
+                  [
+                    4000,
+                    45.5
+                  ]
+                ]
+              }
+            ],
+            "annotations": [
+              {
+                "series": "Every sender",
+                "x": 2000,
+                "label": "the loop night"
+              },
+              {
+                "series": "Every sender",
+                "x": 1500,
+                "label": "first errors just above"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-a-limit-moves-the-no",
+      "title": "A limit moves the no",
+      "introduces": [
+        "rate limiting",
+        "rate limit"
+      ],
+      "md": "So the team turns the promise into a rule. **Rate limiting** means counting each key's calls and refusing the excess at the front door, before it reaches catalog. The **rate limit** is the most one key may send: at most 100 calls a minute. Replay the night with it. The script still tries 2,000 a second, but only 100 a minute, 1.667 a second on average, get through.\n\nBefore, the \"no\" went to everyone, at random. Now it goes to the one key that asked for too much, and nowhere else.\n\nA limit also gives a bound. Held to at most 100 in any minute, 800 keys can send no more than 80,000 calls in a minute, which is 1,333.3 a second on average. Without a limit there is no such number to size catalog against. Adding instances does not give you one: it increases what catalog can answer, and a loop can still ask for more.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The same minute, without and with a limit",
+          "columns": [
+            "",
+            "No limit",
+            "A limit of 100 a minute"
+          ],
+          "rows": [
+            [
+              "Calls arriving at catalog",
+              "3,500 a second",
+              "1,501.67 a second on average"
+            ],
+            [
+              "Share of a reader's calls that fail",
+              "14.3%",
+              "0%"
+            ],
+            [
+              "Share of the script's calls that fail",
+              "14.3%",
+              "99.9%"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-whose-call-is-it",
+      "title": "Whose call is it?",
+      "introduces": [
+        "rate-limit key"
+      ],
+      "md": "A limit has to count something, and what it counts decides who gets refused. The thing a call can be traced to is its **rate-limit key**, or key for short: an API key, a signed-in account, or, when a call carries neither, the address it came from. A front box sees the address first, which makes counting by address the easy start. But *IP addresses: what the other side sees* showed that an address is a network's shared exit, not a person.\n\nSo the choice has two tests. Does counting this refuse someone who did nothing wrong? And what does it cost an abuser to get another one? The best thing to count is something costly to multiply, such as a partner's API key, which Bookbay issues to a known site. Even a good key multiplies if it is cheap to ask for: ten keys are ten limits' worth. A limit slows an abuser. It does not stop one.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Three things a limit can count",
+          "columns": [
+            "What to count",
+            "Who it wrongly refuses",
+            "Who it lets through"
+          ],
+          "rows": [
+            [
+              "An address",
+              "everyone sharing one, such as an office",
+              "a script that uses many addresses"
+            ],
+            [
+              "A partner's API key",
+              "nobody, if each partner has one",
+              "a partner that obtains ten keys"
+            ],
+            [
+              "A signed-in account",
+              "nobody, if each person has one",
+              "someone who makes many accounts"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-where-the-limit-runs",
+      "title": "Where the limit runs",
+      "layout": "wide",
+      "md": "The limit has to run somewhere on the path. *Forward and reverse proxies* gave three questions for a job at the edge. Is it cheap for the box? Is it the same whichever server answers? Does it take load or risk off the servers? A limit is a cheap count, one rule for all five services, and it keeps the overload away from catalog. Three yeses: the gateway.\n\nSuppose reading and refusing a call costs the gateway 0.2 ms, the figure *Layer 4 vs layer 7 load balancing* supposed for reading a request. The script's 1,998.3 refused calls a second cost 0.40 of a core. Served by catalog at a supposed 2 ms more, 2,000 calls would cost 2,000 × 2.2 ms = 4.4 cores: eleven times as much.\n\nA search that does fifty times the work of a lookup is still one call to the gateway, so a service can keep a second, smaller limit on a costly route.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-where-limit",
+          "kind": "flow",
+          "title": "Where a refused call stops",
+          "caption_md": "Refused calls stop at the gateway and never reach a service. A service can keep a smaller limit of its own on a route it knows is costly.",
+          "alt": "A partner script sends every call to the gateway. The gateway passes calls within the limit to catalog and to a costly route that keeps its own smaller limit, and sends refused calls back to the script.",
+          "spec": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "partner",
+                "label": "Partner script",
+                "sub": "holds a key"
+              },
+              {
+                "id": "gateway",
+                "label": "Gateway",
+                "sub": "counts each key"
+              },
+              {
+                "id": "catalog",
+                "label": "Catalog"
+              },
+              {
+                "id": "search",
+                "label": "A costly route",
+                "sub": "its own smaller limit"
+              }
+            ],
+            "edges": [
+              {
+                "from": "partner",
+                "to": "gateway",
+                "label": "every call"
+              },
+              {
+                "from": "gateway",
+                "to": "catalog",
+                "label": "within the limit"
+              },
+              {
+                "from": "gateway",
+                "to": "search",
+                "label": "costly route"
+              },
+              {
+                "from": "gateway",
+                "to": "partner",
+                "label": "refused calls",
+                "dashed": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-what-a-refused-client-is-told",
+      "title": "What a refused client is told",
+      "introduces": [
+        "http 429"
+      ],
+      "md": "A refusal should not be silent. A client that gets nothing back cannot tell whether Bookbay is down, its own network failed, or it simply went too fast. So the gateway answers at once. Commonly the status is **HTTP 429** Too Many Requests, which, as *HTTP: requests, status codes and the lost reply* put it, says this client is sending too fast. A 503 says the server cannot take requests right now, the kind of error everyone could get on the loop night. The reply may also carry a Retry-After header, how long to wait, in seconds or as a date.\n\nThe client's job is to wait that long and then send one call. The table shows what it costs when clients don't. Some products refuse with another status unless they are set up otherwise, and the headers that report a client's remaining allowance vary from one provider to the next.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "A refusal says wait 30 seconds. What happens in them?",
+          "columns": [
+            "Client",
+            "Calls it sends",
+            "What the gateway reads"
+          ],
+          "rows": [
+            [
+              "Waits as told",
+              "none",
+              "nothing"
+            ],
+            [
+              "Retries every 0.2 s",
+              "150, all refused again",
+              "150 calls, each read and refused"
+            ],
+            [
+              "800 such clients",
+              "4,000 a second",
+              "0.80 of a core, for nothing"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-do-the-promises-fit",
+      "title": "Do the promises fit?",
+      "sitting": {
+        "title": "Keeping the promise",
+        "recap_md": "A full catalog turns calls away without knowing whose, so one looping key failed one call in seven for everyone. A limit refuses that key instead. It counts a key that is costly to multiply, runs at the gateway, and answers 429 with a wait. With limits, the partners' load is at most keys × limit."
+      },
+      "md": "The limit makes the promises countable. It does not make them fit. Bookbay has signed 800 keys at 100 a minute, so they can send 80,000 calls in a minute, 1,333.3 a second on average. The readers use 1,500 of catalog's 2,100, leaving 600 a second spare. The promises are 733.3 more than that.\n\nA team has three honest answers. It can lower the limit, which shrinks the promise. It can add instances, which grows the spare. Or it can overbook: promise more than the spare, and bet that few partners use all of theirs. Suppose 760 of the 800 average 12 calls a minute and the other 40 use all 100: about 219 a second. The limit gives a wrong bet a known size. If every partner used its whole share in the same minute, catalog would get 2,833 a second. Catalog could answer that, but with almost no room left for a burst or a lost instance.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Three ways to close the gap",
+          "columns": [
+            "Lever",
+            "What changes",
+            "The result"
+          ],
+          "rows": [
+            [
+              "Lower the limit",
+              "the promise falls",
+              "at 45 a minute, 800 keys send at most 600 a second"
+            ],
+            [
+              "Add instances",
+              "the spare grows",
+              "readers plus every key is 2,833 a second: 9 instances, not 6"
+            ],
+            [
+              "Overbook, and watch",
+              "nothing yet",
+              "that mix and the readers: 1,719 a second, under the 2,100"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-a-full-promise-to-every-key",
+      "title": "A full promise to every key",
+      "md": "Overbooking is a choice, so look at the choice it replaces. A team that would not overbook would promise each key its full share, so that every key could use all of it in the same minute and catalog would still cope. Then the spare decides how many keys the team can sell.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-keys-full-promise",
+        "form": "number",
+        "prompt_md": "Bookbay decides to promise every key its full 100 a minute, whatever happens. Catalog can spare 600 calls a second. At most how many keys can it sign up?",
+        "spec": {
+          "typed": true,
+          "answer": 360,
+          "unit": "keys",
+          "tolerance": 0,
+          "common_wrong": [
+            {
+              "value": 6,
+              "why_md": "That treats 100 as calls a second. The promise is 100 a minute, which is 1.667 a second."
+            },
+            {
+              "value": 36000,
+              "why_md": "That is the spare in calls a minute. Each key takes 100 of them, so divide."
+            }
+          ]
+        },
+        "explain_md": "Every key could use its whole share in the same minute, so put the spare and the promise in the same time first, then see how many shares fit."
+      },
+      "after_md": "360 keys. Catalog can spare 600 × 60 = 36,000 calls a minute, and each key may use 100 of them, so 36,000 ÷ 100 = 360. Bookbay has signed 800, which is 440 more than a full promise can cover. So overbooking was a decision, not an accident: the team is betting that those 440 keys' worth of calls never arrive together. The limit is what makes that a bet the team can afford: however wrong it is, the partners cannot send more than 1,333.3 a second on average, and catalog can still answer that. A full promise is the safest way to sell. Overbooking sells more keys, and a team that does it watches the real total."
+    },
+    {
+      "id": "s-two-copies-two-counts",
+      "title": "Two copies, two counts",
+      "layout": "wide",
+      "introduces": [
+        "shared count"
+      ],
+      "md": "Now the question left open. The gateway runs as two copies so that one can fail, and a client's calls can land on either. *API gateways* showed the leak: if each copy counts alone, one client can send 60 calls through each in a minute. Each sees 60, under the limit of 100, and together they have let 120 through. With n copies counting alone a client can get n × 100 through, 200 with two and 400 with four. The promise has gone, and the budget was worked out for 100.\n\nThree ways stand out. The most direct is a **shared count**: every copy asks one store to count the call, so there is only one number. It costs one more trip inside the region on every call, a supposed 2 ms, so a call that took 204 ms takes 206, and the store becomes something every call leans on.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Three ways to keep one limit across copies",
+          "columns": [
+            "Way",
+            "What it gets right",
+            "What it costs"
+          ],
+          "rows": [
+            [
+              "One shared count",
+              "the limit holds across copies",
+              "a store to keep up, and a trip on every call"
+            ],
+            [
+              "Split the limit, 50 each",
+              "no extra trip",
+              "a client sending 80 and 20 gets 70; 30 refused too soon"
+            ],
+            [
+              "Send each key to one copy",
+              "each copy's count is the whole count",
+              "a box before them that reads keys; a crash restarts the counts"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-when-the-count-is-out-of-reach",
+      "title": "When the count is out of reach",
+      "md": "A shared count moves the risk, because every call now depends on the store. One box would be a single point of failure, so Bookbay runs the store as two copies that keep the same counts and can lose one and carry on. *Consensus in one idea: Raft and coordination services* covers how copies keep a number in step.\n\nBoth copies of the store can still be out of reach for a minute, and calls keep arriving that nobody can count. What should the gateway do with them? The table shows three answers. Each protects somebody, and none is free.\n\nAny of the three can be right. What goes wrong is having no answer, because then somebody invents one at three in the morning, in the middle of that minute. So the team decides beforehand, and writes it down with its price.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The count is out of reach for a minute",
+          "columns": [
+            "What the gateway does",
+            "Who it protects",
+            "What it costs"
+          ],
+          "rows": [
+            [
+              "Refuses every call",
+              "catalog",
+              "every partner is shut out, about 13,000 calls on an ordinary minute"
+            ],
+            [
+              "Lets every call through",
+              "the partners",
+              "a looping key can send 120,000: the loop night again"
+            ],
+            [
+              "Each gateway copy counts alone, to 50",
+              "both, in part",
+              "a client may be refused too soon; 100 at most while silent"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-say-it-two-copies-and-a-limit",
+      "title": "Say it: two copies and a limit",
+      "md": "Your turn. An interviewer asks about Bookbay. Say your answer as you would aloud, then meet the follow-up.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-say-two-copies",
+        "form": "open",
+        "prompt_md": "\"You limit each partner key to 100 a minute, and your gateway runs as two copies. Does the limit still hold?\" Say what happens, what you would do about it, and what it costs. Answer in a few sentences.",
+        "spec": {
+          "lines": 5,
+          "rubric": [
+            {
+              "id": "copies",
+              "md": "Says each copy counting alone lets a client send 100 through each, so 200 with two: the limit does not hold."
+            },
+            {
+              "id": "fix",
+              "md": "Gives a fix, such as one shared count, and prices it: a trip on every call, and a store to keep up."
+            },
+            {
+              "id": "store",
+              "md": "Says the store runs as more than one copy, so it is not a single point of failure."
+            },
+            {
+              "id": "decide",
+              "md": "Says the team decides beforehand what the gateway does when the count is out of reach, with what each choice risks."
+            }
+          ],
+          "model_md": "Not as it stands. If each copy counts alone, a client can send 100 through each, so two copies can let 200 a minute through. I would use one shared count: every copy asks one store to count the call, so there is a single number. It costs one more trip inside the region on every call, about 2 ms here, and the store becomes something every call leans on, so I would run it as two copies. I would also decide beforehand what the gateway does when it cannot reach the store. Refusing every call keeps catalog safe but shuts out every partner. Letting every call through brings the looping-script night back. Counting alone at half the limit keeps a client to at most 100 while the store is silent and sometimes refuses it too soon. For read-only partner calls I would take that last one.",
+          "pushback": {
+            "md": "Isn't a shared store now a single point of failure on every request?",
+            "model_md": "It would be if it were one box, which is why it runs as two copies and can lose one and carry on. If both are unreachable, that is the decision made beforehand: the gateway does what the team wrote down instead of improvising, here counting alone at half the limit. The price is real, a trip on every call and one more thing to keep up. A team that will not pay it can split the limit or send each key to one copy, which are cheaper and less exact."
+          }
         }
       }
     },
     {
-      "id": "d-retry-after-format",
-      "beat": "b-lesson",
-      "question": "What does a Retry-After value mean?",
-      "match": [
-        "retry-after",
-        "retry after",
-        "how long to wait",
-        "header value"
-      ],
-      "answer_md": "It tells the client how long to wait before trying again. It is usually a number of seconds, so `Retry-After: 40` means wait 40 seconds.",
-      "deeper_md": "A date is also allowed in place of the seconds.",
-      "bridge": {
-        "kind": "rewind",
-        "title": "Reading the header",
-        "md": "The response says 429 and `Retry-After: 40`. The limit window has 40 seconds left, so the client waits 40 seconds, then sends again.",
-        "verify": {
-          "id": "q-br-retry-after",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-rate-limit-response"
-          ],
-          "prompt_md": "A 429 response carries `Retry-After: 40`. What should the client do?",
-          "options": [
-            {
-              "id": "a",
-              "md": "Wait about 40 seconds before retrying",
-              "correct": true,
-              "why_md": "Right. The header says when new requests will be accepted."
-            },
-            {
-              "id": "b",
-              "md": "Retry 40 times immediately",
-              "correct": false,
-              "why_md": "That would send 40 more requests over the cap, each rejected again."
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "d-limiter-in-service",
-      "beat": "b-lesson",
-      "question": "Why not put the limiter inside each service?",
-      "match": [
-        "inside each service",
-        "in the service",
-        "why gateway",
-        "each service"
-      ],
-      "answer_md": "You could, but every service would repeat the same code and run it after the request is already accepted. At the gateway, one check covers every service and rejects early.",
-      "deeper_md": "Services can still keep their own limits for expensive operations.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "One check or many",
-        "md": "At the gateway, one limiter sees all traffic and stops over-cap requests before any service works. Inside services, each repeats the check after the request arrived.",
-        "verify": {
-          "id": "q-br-limiter-where",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-rate-limit-response"
-          ],
-          "prompt_md": "Why is the gateway a good place for the limiter?",
-          "options": [
-            {
-              "id": "a",
-              "md": "It sees every request first and rejects cheaply, before business logic",
-              "correct": true,
-              "why_md": "Right. One check covers all services and over-cap requests never reach them."
-            },
-            {
-              "id": "b",
-              "md": "Services cannot count requests at all",
-              "correct": false,
-              "why_md": "That would make service limits impossible. They can count; the gateway is just earlier and in one place."
-            }
-          ]
-        }
-      }
+      "id": "s-what-you-hold-now",
+      "title": "What you hold now",
+      "md": "You can now tell the story of Bookbay's bad night and what the team decided after it. A full catalog turns calls away without knowing whose, so one key's excess fails everyone. A limit refuses that key instead: counted per key, at the gateway before any service, and answered with a 429 and a wait. A limit also bounds the load at keys × limit, so the team can check it against what catalog has spare, choose to overbook, and say what two gateway copies do to the count.\n\nThat is the thread: protect, bound the load, size from the bound. *Assembling the request path for millions of users* follows it, sizing each tier of Bookbay's path from what reaches it. If you want more, *The token bucket algorithm* and *Fixed window, sliding window and leaky bucket* show how a box counts \"a minute\", and *Rate limiting across many servers* goes further into the shared count."
     }
+  ],
+  "recap": {
+    "ask": "A client sends far more than its share. What happens without a limit, and what changes with one?",
+    "points": [
+      "Without a limit a full service fails every caller's calls alike. With one, the key asking too much is refused.",
+      "Count a key that is costly to multiply, at the gateway. Refuse with 429 and a wait.",
+      "A limit bounds the load at keys × limit, so it can be sized. Copies counting alone break the bound."
+    ],
+    "pitfall": "Counting by address, or believing two gateway copies that each enforce 100 give 100 in total."
+  },
+  "deeper": [
+    {
+      "title": "A scraper, in hours",
+      "md": "A scraper walking all 200,000 books at 100 a minute needs 2,000 minutes, 33.3 hours. With no limit, at one instance's supposed 500 calls a second it needs 400 seconds, 6.7 minutes: the limit buys a factor of 300. But keys multiply. With 10 keys the walk takes 200 minutes, 3.33 hours, and with 100 keys 20 minutes. A limit slows an abuser, and what stops one is controlling how many keys a partner can hold, and watching what each key reads. A bug, an abuser and a costly call are three ways in to the same shared failure; the limit does not need to know which it is facing."
+    },
+    {
+      "title": "Real gateways and what they call it",
+      "md": "Many API gateways can limit calls per key out of the box: one major cloud gateway documents usage plans that tie API keys to throttling and quotas, and answers 429 when a limit is passed. Some products refuse with another status unless configured: nginx's request-limiting module documents 503 as its default and lets a team change it. Stripe has described four kinds of limiter it runs: a request rate limiter, a concurrent-requests limiter, and two load shedders that protect important traffic. Names and settings differ, so check your own."
+    },
+    {
+      "title": "Costly calls, and limits inside",
+      "md": "A gateway counts calls, not work. A service that knows a route is costly can count it as several calls, or limit how many such calls run at once. And limits are not only for outside callers: an internal service stuck in a retry loop can flood a shared dependency as badly as a partner can, so internal callers often get limits too, set higher."
+    },
+    {
+      "title": "A quota is a different promise",
+      "md": "\"10,000 calls a day, resetting at midnight\" is a quota. As a rate it is only 0.12 calls a second, which says nothing useful. A quota is a count that resets, and a client can be told when (\"resets in 3 hours\"). Bookbay's 100 a minute is a rate promise: it protects catalog from a burst, which a daily quota would not."
+    },
+    {
+      "title": "Saying it in an interview",
+      "md": "\"A full service turns calls away without knowing whose they are, so one client's excess fails everyone. A limit per key, at the gateway, refuses that client instead, with a 429 and a Retry-After, and it bounds the load at keys times limit, which is what I size against. With two gateway copies I need one shared count, which costs a trip on every call and a store that must stay up; I decide beforehand what the gateway does if it cannot reach it.\" The push: \"Why not just add servers?\" \"Servers answer a load, they do not bound it.\""
+    }
+  ],
+  "exit_ticket": [
+    "sd-rate-limiting/exit-1",
+    "sd-rate-limiting/exit-2",
+    "sd-rate-limiting/exit-3",
+    "sd-rate-limiting/exit-4",
+    "sd-rate-limiting/exit-5"
   ],
   "depth_threads": [
     {
@@ -441,42 +745,345 @@
       "title": "How a limiter counts requests",
       "level": 2,
       "status": "stub"
-    }
-  ],
-  "schema": "adhy.topic/2",
-  "id": "sd-rate-limiting",
-  "version": 1,
-  "title": "Rate limiting: why and where",
-  "size": "standard",
-  "est_min": 20,
-  "kcs": [
-    {
-      "id": "kc-rate-limiting-purpose",
-      "version": 1,
-      "statement": "Rate limiting caps how many requests a client (identified by user, API key or IP) may make per time window, protecting backends from abuse, accidental overload and runaway cost."
     },
     {
-      "id": "kc-rate-limit-response",
-      "version": 1,
-      "statement": "A rate-limited HTTP request is rejected with status 429 Too Many Requests, ideally with a Retry-After header, and the limiter usually runs in the API gateway or middleware before business logic."
+      "id": "dt-rl-shared-count",
+      "kind": "mechanism",
+      "title": "Keeping a shared count correct under many copies",
+      "level": 2,
+      "status": "stub"
     }
   ],
-  "mode_hint": "quiz",
-  "requires": [],
-  "suggests": [
-    "sd-api-gateway"
-  ],
-  "confusable_with": [],
-  "introduces": [
-    "rate limiting",
-    "http 429"
-  ],
-  "uses": [
-    "api gateway",
-    "http status code",
-    "http header",
-    "ip address",
-    "qps"
+  "anticipated_doubts": [
+    {
+      "id": "d-429-or-503",
+      "beat": "b-lesson",
+      "question": "Why 429 and not 503?",
+      "match": [
+        "429 or 503",
+        "which status",
+        "why not 500",
+        "429 vs 503"
+      ],
+      "answer_md": "429 says this client has gone past its own limit, so it should slow down. 503 says the server cannot cope, whoever asks, so the answer is to wait for a quieter moment. Sending the right one tells the client what to do and tells your team where to look. A 500 would say the server broke, and it did not.",
+      "deeper_md": "A shop that says \"you have had your share today\" is 429. A shop that says \"we are closed\" is 503.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Whose problem it is",
+        "md": "A 429 is about one client's own count. A 503 is about the whole server, whoever is asking.",
+        "verify": {
+          "id": "q-br-429-503",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-rate-limit-key-place-response"
+          ],
+          "prompt_md": "A 429 reply tells a client that:",
+          "options": [
+            {
+              "id": "a",
+              "md": "it has gone past its own limit",
+              "correct": true,
+              "why_md": "Right: a 429 is about this client's count, not the server's load."
+            },
+            {
+              "id": "b",
+              "md": "the server cannot take any request from anyone",
+              "correct": false,
+              "why_md": "That is a 503, which says the server cannot cope, whoever asks."
+            },
+            {
+              "id": "c",
+              "md": "the server broke while handling its request",
+              "correct": false,
+              "why_md": "That would be a 500. A refusal because of a limit is not a failure of the server."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-more-than-limit",
+      "beat": "b-lesson",
+      "question": "What if a good partner needs more than 100 a minute?",
+      "match": [
+        "more than the limit",
+        "raise the limit",
+        "bigger partner",
+        "higher limit"
+      ],
+      "answer_md": "The limit is a number the team chooses for each key, so a partner can be given a higher one. Check it against the budget first: every extra call a second you promise is spare you must have. Some teams sell plans with different limits.",
+      "deeper_md": "Think of it as a seat count. You can sell a bigger table, as long as the room has the space.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "A higher limit is a bigger promise",
+        "md": "A limit is a promise per key, so raising it raises what all the keys together could send.",
+        "verify": {
+          "id": "q-br-higher-limit",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-rate-limit-budget-copies"
+          ],
+          "prompt_md": "Before giving a big partner a higher limit, a team should:",
+          "options": [
+            {
+              "id": "a",
+              "md": "check the promises still fit what is spare",
+              "correct": true,
+              "why_md": "Right: a higher limit is a bigger promise, and the spare has to cover it."
+            },
+            {
+              "id": "b",
+              "md": "remove the limit for that partner, since it is trusted",
+              "correct": false,
+              "why_md": "Without a limit, a bug in that partner's script can send any amount."
+            },
+            {
+              "id": "c",
+              "md": "lower every other partner's limit so the total stays the same",
+              "correct": false,
+              "why_md": "That breaks the other partners' promise, which the team may have fixed."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-add-servers-instead",
+      "beat": "b-lesson",
+      "question": "Why not just add more servers instead of a limit?",
+      "match": [
+        "more servers",
+        "scale up instead",
+        "just add instances",
+        "add servers"
+      ],
+      "answer_md": "More instances raise what the service can answer. They do not bound what callers send. A bug can send ten times what a team planned for, and the next one a hundred. A limit turns \"any amount\" into a number a team can buy for.",
+      "deeper_md": "A bigger bucket does not stop a tap that is left running. A limit is the valve on the tap.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Raising capacity and bounding load",
+        "md": "Instances change what the service can answer. A limit changes what a key can send.",
+        "verify": {
+          "id": "q-br-instances-limit",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-rate-limit-shared-overload"
+          ],
+          "prompt_md": "Which one bounds how much a single key can send?",
+          "options": [
+            {
+              "id": "a",
+              "md": "a limit on that key",
+              "correct": true,
+              "why_md": "Right: the limit is what caps a key's calls, whatever the service can answer."
+            },
+            {
+              "id": "b",
+              "md": "more instances behind the gateway",
+              "correct": false,
+              "why_md": "Instances raise what the service can answer. A key can still send more than they cope with."
+            },
+            {
+              "id": "c",
+              "md": "a faster database behind the service",
+              "correct": false,
+              "why_md": "That speeds up answers. It does not cap what a caller sends."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-stop-an-attack",
+      "beat": "b-lesson",
+      "question": "Does a limit stop an attack?",
+      "match": [
+        "ddos",
+        "attacker",
+        "security",
+        "stop an attack"
+      ],
+      "answer_md": "It slows a client that holds one key. A flood from thousands of addresses or keys needs other defences, covered in *Security overview: authn, authz, encryption, abuse*. A limit is mostly about fairness and capacity.",
+      "deeper_md": "A turnstile stops one person rushing in. It does not stop a crowd that arrives through a hundred gates.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "One key, or many",
+        "md": "A limit counts one key. A crowd that uses a hundred keys, or addresses, is a hundred small counts.",
+        "verify": {
+          "id": "q-br-attack",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-rate-limit-key-place-response"
+          ],
+          "prompt_md": "A limit on each key most directly slows:",
+          "options": [
+            {
+              "id": "a",
+              "md": "one script sending far too much",
+              "correct": true,
+              "why_md": "Right: the limit refuses that key's excess, whatever the cause."
+            },
+            {
+              "id": "b",
+              "md": "a flood spread over thousands of different addresses",
+              "correct": false,
+              "why_md": "Each address stays under its own limit, so the flood needs other defences."
+            },
+            {
+              "id": "c",
+              "md": "every client that is slow to answer the service",
+              "correct": false,
+              "why_md": "A limit counts calls sent. It says nothing about how fast a client answers."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-what-a-minute-means",
+      "beat": "b-lesson",
+      "question": "What does \"a minute\" mean: does the count reset on the clock?",
+      "match": [
+        "resets",
+        "per minute",
+        "window",
+        "what is a minute"
+      ],
+      "answer_md": "Here the limit is only a promise: at most 100 in a minute. How a box counts so the promise holds, including a script's opening 20 calls, is the subject of two optional lessons, *The token bucket algorithm* and *Fixed window, sliding window and leaky bucket*. The averages a second in this lesson spread a minute's calls evenly. Inside the minute they can bunch up, and those lessons deal with that.",
+      "deeper_md": "Just read it as \"no more than 100 in any minute\" for now.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "An average and a minute",
+        "md": "100 a minute is 1.667 a second on average. In any one second the calls can come in a bunch.",
+        "verify": {
+          "id": "q-br-minute",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-rate-limit-budget-copies"
+          ],
+          "prompt_md": "In this lesson, \"1.667 a second\" for a limit of 100 a minute is:",
+          "options": [
+            {
+              "id": "a",
+              "md": "an average over the minute",
+              "correct": true,
+              "why_md": "Right: 100 ÷ 60. Real calls can bunch up inside the minute."
+            },
+            {
+              "id": "b",
+              "md": "the most any single second may carry",
+              "correct": false,
+              "why_md": "It is an average. A bunch of calls can make one second busier."
+            },
+            {
+              "id": "c",
+              "md": "the number of calls a key must send each second",
+              "correct": false,
+              "why_md": "A limit says at most. It does not say a key must send that many."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-no-key",
+      "beat": "b-lesson",
+      "question": "What about calls with no key?",
+      "match": [
+        "no key",
+        "anonymous",
+        "unauthenticated",
+        "without a key"
+      ],
+      "answer_md": "Count the address instead, or refuse calls with no key to this API. An address is a weak key, so if you count it, keep its limit loose enough that a shared office is not locked out.",
+      "deeper_md": "No key means the address is all you have. Use it gently.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "The key you have",
+        "md": "A call carries an API key, an account, or neither. Count the strongest one it carries.",
+        "verify": {
+          "id": "q-br-no-key",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-rate-limit-key-place-response"
+          ],
+          "prompt_md": "A call carries no key and no account. What can a limit count?",
+          "options": [
+            {
+              "id": "a",
+              "md": "the address, kept loose",
+              "correct": true,
+              "why_md": "Right: the address is all there is, and it is weak, so keep its limit loose."
+            },
+            {
+              "id": "b",
+              "md": "nothing, because a limit needs a key",
+              "correct": false,
+              "why_md": "A limit can count the address when nothing else is there."
+            },
+            {
+              "id": "c",
+              "md": "the service the call goes to, tightly",
+              "correct": false,
+              "why_md": "That puts every caller in one count, so one caller can use it up."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-shared-store",
+      "beat": "b-lesson",
+      "question": "What is a shared store?",
+      "match": [
+        "redis",
+        "shared store",
+        "where the count lives",
+        "the store"
+      ],
+      "answer_md": "A small, fast database that every gateway copy can read and write. It is the kind of shared store *Stateless services and where session state goes* used for session state, here holding one count per key.",
+      "deeper_md": "One notebook that both clerks write in, instead of one each.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "One number, two readers",
+        "md": "Copies that each keep their own count have two numbers. A store they both use holds one.",
+        "verify": {
+          "id": "q-br-store",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-rate-limit-budget-copies"
+          ],
+          "prompt_md": "What does a shared store give two gateway copies?",
+          "options": [
+            {
+              "id": "a",
+              "md": "one count that both copies share",
+              "correct": true,
+              "why_md": "Right: with a single number, neither copy counts alone."
+            },
+            {
+              "id": "b",
+              "md": "a separate count for each copy, kept safe",
+              "correct": false,
+              "why_md": "That would be the problem again: two numbers for one key."
+            },
+            {
+              "id": "c",
+              "md": "a faster way to read each request's path",
+              "correct": false,
+              "why_md": "Reading requests is the gateway's job. The store only holds the counts."
+            }
+          ]
+        }
+      }
+    }
   ],
   "problem_ideas": [
     "Choose the client key to limit on for a public API, a logged-in web app and a login endpoint",
@@ -500,16 +1107,11 @@
       "entry": "api-fundamentals/rate-limiting"
     }
   ],
-  "mode": "quiz",
-  "exit_ticket": [
-    "sd-rate-limiting/exit-1",
-    "sd-rate-limiting/exit-2",
-    "sd-rate-limiting/exit-3"
-  ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-rate-limiting"
+    "origin": "static",
+    "job": "sd-u7-build-sd-rate-limiting",
+    "note": "Rebuilt as a screen lesson from design.md with lead-rulings-design.md (RL-1 to RL-6 and the DeepSeek read), sd-u7-protect-assemble, teach-first, 2026-12-16. The old topic was a v1 lesson with a hook, no screens and 17 items."
   },
   "parts": [
     {
@@ -520,296 +1122,657 @@
           "id": "b-lesson",
           "title": "Rate limiting: why and where",
           "kcs": [
-            "kc-rate-limiting-purpose",
-            "kc-rate-limit-response"
+            "kc-rate-limit-shared-overload",
+            "kc-rate-limit-key-place-response",
+            "kc-rate-limit-budget-copies"
           ],
-          "est_minutes": 17,
+          "est_minutes": 23,
           "blocks": [
             {
-              "id": "blk-sd-rate-limiting-hook-01",
-              "block": {
-                "type": "prose",
-                "md": "A public API's free plan allows 100 requests per minute for each API key. A client's script sends its 101st request 20 seconds into the minute. The service behind the API could answer it, but it should not.\n\nWhat should the client get back?"
-              }
-            },
-            {
-              "id": "blk-sd-rate-limiting-hook-02",
+              "id": "blk-sd-rate-limiting-recall-01",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-101",
+                "id": "tn-recall-ceiling",
                 "form": "pick",
-                "prompt_md": "What should the client get back for request 101?",
+                "prompt_md": "A service instance can answer 400 calls a second at most. A team plans to use no more than 70% of that. How many calls a second does a group of eight such instances carry at that plan?",
                 "spec": {
                   "options": [
                     {
                       "id": "a",
-                      "md": "A normal answer, but slower",
-                      "why_md": "That would mean the cap changes nothing. The point of a cap is that requests over it are refused."
+                      "md": "3,200",
+                      "why_md": "That is the whole limit, 8 × 400. The plan stops at 70% of it."
                     },
                     {
                       "id": "b",
-                      "md": "A rejection with status 429, saying when to retry",
-                      "why_md": "A refusal with a clear status and a wait time lets the client slow down.",
+                      "md": "2,240",
+                      "why_md": "8 × 400 = 3,200, and 70% of that is 2,240.",
                       "correct": true
                     },
                     {
                       "id": "c",
-                      "md": "A rejection with status 500, as if the server broke",
-                      "why_md": "That would blame the server, and clients may retry at once. The server is fine; this client sent too many."
+                      "md": "280",
+                      "why_md": "That is the plan for one instance. There are 8."
                     }
                   ]
                 },
-                "explain_md": "The server is healthy, so 500 is wrong. Serving it defeats the cap. Status 429 tells the client it sent too many requests, and a Retry-After header says how long to wait."
+                "explain_md": "First find what the whole group can answer, then the share the plan allows."
               }
             },
             {
-              "id": "blk-sd-rate-limiting-hook-03",
+              "id": "blk-sd-rate-limiting-recall-02",
               "block": {
-                "type": "prose",
-                "md": "**Rate limiting** caps how many requests one client may make in a time window, such as 100 per minute per API key. A request over the cap is rejected with **HTTP 429**, the status meaning Too Many Requests."
-              }
-            },
-            {
-              "id": "blk-sd-rate-limiting-request-101-gets-429-01",
-              "block": {
-                "type": "prose",
-                "title": "Request 101 gets a 429",
-                "md": "The gateway counts each client's requests. The `Retry-After` header tells the client how many seconds to wait.\n\n1. Requests 1 to 100 pass through to the service.\n2. Request 101 arrives 20 seconds into the minute. The gateway answers 429 with `Retry-After: 40`. The service never sees it."
-              }
-            },
-            {
-              "id": "blk-sd-rate-limiting-request-101-gets-429-02",
-              "block": {
-                "type": "diagram",
-                "id": "dg-request-101",
-                "kind": "sequence",
-                "title": "Request 101 on a 100-per-minute plan",
-                "alt": "The client sends requests 1 to 100 to the gateway, which forwards them to the service. Request 101 reaches the gateway, which answers 429 with Retry-After 40 and never forwards it to the service.",
+                "type": "turn",
+                "id": "tn-recall-reading",
+                "form": "pick",
+                "prompt_md": "A front box spends 0.2 ms reading each request (supposed). At 1,000 requests a second, how much of one core's time does the reading take?",
                 "spec": {
-                  "participants": [
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "0.2 of a core",
+                      "why_md": "1,000 × 0.2 ms = 200 ms of work in every second.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "2 cores",
+                      "why_md": "That treats each read as 2 ms. It is 0.2 ms."
+                    },
                     {
                       "id": "c",
-                      "label": "Client"
+                      "md": "0.02 of a core",
+                      "why_md": "That would be 0.02 ms a read. 1,000 × 0.2 ms is 200 ms a second."
+                    }
+                  ]
+                },
+                "explain_md": "Work a second is the rate times the time each request takes."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-what-the-100-a-minute-is-for-01",
+              "block": {
+                "type": "prose",
+                "title": "What the 100 a minute is for",
+                "md": "Bookbay's card has a line that nobody has explained yet: each client may make 100 requests a minute. In *API gateways* counting that became the gateway's job, and how two copies of it count together was left open. We'll come to that. First the question the line skips: what is the number for?\n\nThe clients are the partner programme. About 800 partner sites each hold an API key and read Bookbay's catalog and reviews, and the team has promised each key 100 requests a minute. A partner's sync script usually opens with about 20 calls sent at once and then settles at about one a second, which is 60 a minute, well inside the promise.\n\nNothing about those partners is wrong. So why does Bookbay need a rule at all? The way to find out is to replay the worst night the programme could have: one script, one bug, and a catalog that has to cope."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-a-script-loops-at-the-evening-peak-01",
+              "block": {
+                "type": "prose",
+                "title": "A script loops at the evening peak",
+                "md": "Suppose it is the evening peak and catalog is working as usual. Its six instances can each answer 500 calls a second (supposed), so 3,000 in all. The team plans to use no more than 70% of that, a ceiling of 2,100, and the pages that readers open send it 1,500 a second.\n\nThen one partner's sync script gets a bug and starts to loop. For a full minute it sends catalog 2,000 calls a second, also supposed, and nothing at Bookbay counts them. So 3,500 calls a second now arrive at instances that can answer 3,000. Catalog takes calls as they come. When it has no room for one, it turns it away with an error."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-a-script-loops-at-the-evening-peak-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-loop-night",
+                "form": "pick",
+                "prompt_md": "Guess first: there are no marks. During that minute, whose calls get errors?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Only the looping partner's calls, because it is the one sending too much",
+                      "why_md": "Natural, and fair: the script is the cause. But catalog would have to pick out the script's calls at the moment it is full.",
+                      "misconception": "mc-busy-client-gets-errors"
                     },
                     {
-                      "id": "g",
-                      "label": "Gateway",
-                      "sub": "counts requests"
+                      "id": "b",
+                      "md": "Mostly the looping partner's calls, and a reader's call only rarely",
+                      "why_md": "Closer, since the script sends most of what arrives. But ask what share of each sender's calls fail.",
+                      "misconception": "mc-busy-client-gets-errors"
                     },
                     {
-                      "id": "s",
-                      "label": "Service"
+                      "id": "c",
+                      "md": "The same share of everyone's calls, the script's and every reader's",
+                      "why_md": "Yes: the share is the same for every sender. The reveal shows where it comes from.",
+                      "correct": true
+                    },
+                    {
+                      "id": "d",
+                      "md": "Nobody's, because the script's 2,000 is well under the 3,000 catalog can answer",
+                      "why_md": "The readers send 1,500 as well. 1,500 + 2,000 is 3,500, which is more than 3,000."
+                    }
+                  ]
+                },
+                "explain_md": "Whatever you picked, hold on to it: the next number will test it."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-a-script-loops-at-the-evening-peak-04",
+              "block": {
+                "type": "prose",
+                "md": "Everyone's, in the same share: one call in seven fails, whoever sent it. The natural guess is the partner, because it is the one sending too much, and that would be right if catalog could tell its calls apart. But it takes them as they come, without looking at who sent them, so whatever it has no room for is turned away. 3,500 arrive and 3,000 can be answered, so 500 a second are turned away, which is 500 ÷ 3,500 = 14.3% of every sender's calls. The readers together lose about 214 of their 1,500 each second, the script about 286 of its 2,000. Each is one in seven."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-how-the-minute-added-up-01",
+              "block": {
+                "type": "prose",
+                "title": "How the minute added up",
+                "md": "Run the night at other loop speeds. Up to 1,500 calls a second from the script nothing fails, because the readers' 1,500 plus the script's 1,500 is what the instances can answer. Past that the share of failing calls climbs: 14.3% at 2,000, a third at 3,000, nearly half at 4,000.\n\nTwo things are worth keeping. The cause is one script and the damage is everyone's: of the 500 calls turned away each second, about 214 were readers' pages that did not load, though those readers did nothing different. A full catalog does not choose whose call to spare, so overload is shared, however it began. A bug is one way in; a scraper does the same.\n\nAnd the errors come late. Replies may slow as catalog fills, but nothing fails until it is full, and then every sender's calls do. Somebody must say the \"no\": to everyone once catalog is full, or earlier, to the one asking too much."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-how-the-minute-added-up-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-loop-share",
+                "kind": "chart",
+                "title": "Share of calls that fail, by the loop's rate",
+                "caption_md": "Catalog can answer 3,000 a second and readers send 1,500. Above a loop of 1,500, every sender loses the same share of its calls.",
+                "alt": "A line chart. The share of all calls that fail stays at zero until the looping script reaches 1,500 calls a second, then rises to 14.3 percent at 2,000, 33.3 percent at 3,000 and 45.5 percent at 4,000.",
+                "spec": {
+                  "type": "line",
+                  "x": {
+                    "label": "The script's calls",
+                    "unit": "a second",
+                    "min": 0,
+                    "max": 4000
+                  },
+                  "y": {
+                    "label": "Calls that fail",
+                    "unit": "%",
+                    "min": 0,
+                    "max": 50
+                  },
+                  "series": [
+                    {
+                      "label": "Every sender",
+                      "points": [
+                        [
+                          0,
+                          0
+                        ],
+                        [
+                          250,
+                          0
+                        ],
+                        [
+                          500,
+                          0
+                        ],
+                        [
+                          750,
+                          0
+                        ],
+                        [
+                          1000,
+                          0
+                        ],
+                        [
+                          1250,
+                          0
+                        ],
+                        [
+                          1500,
+                          0
+                        ],
+                        [
+                          1750,
+                          7.7
+                        ],
+                        [
+                          2000,
+                          14.3
+                        ],
+                        [
+                          2250,
+                          20
+                        ],
+                        [
+                          2500,
+                          25
+                        ],
+                        [
+                          2750,
+                          29.4
+                        ],
+                        [
+                          3000,
+                          33.3
+                        ],
+                        [
+                          3250,
+                          36.8
+                        ],
+                        [
+                          3500,
+                          40
+                        ],
+                        [
+                          3750,
+                          42.9
+                        ],
+                        [
+                          4000,
+                          45.5
+                        ]
+                      ]
                     }
                   ],
-                  "messages": [
+                  "annotations": [
                     {
-                      "from": "c",
-                      "to": "g",
-                      "label": "requests 1 to 100",
-                      "step": 1
+                      "series": "Every sender",
+                      "x": 2000,
+                      "label": "the loop night"
                     },
                     {
-                      "from": "g",
-                      "to": "s",
-                      "label": "forward 100 requests",
-                      "step": 1
-                    },
-                    {
-                      "from": "c",
-                      "to": "g",
-                      "label": "request 101",
-                      "step": 2
-                    },
-                    {
-                      "from": "g",
-                      "to": "c",
-                      "kind": "reply",
-                      "label": "429 Retry-After 40",
-                      "step": 2,
-                      "detail": "The service never sees request 101."
+                      "series": "Every sender",
+                      "x": 1500,
+                      "label": "first errors just above"
                     }
                   ]
                 }
               }
             },
             {
-              "id": "blk-sd-rate-limiting-count-per-client-key-01",
+              "id": "blk-sd-rate-limiting-a-limit-moves-the-no-01",
               "block": {
                 "type": "prose",
-                "title": "The limit counts per client key",
-                "md": "The limiter counts requests per client key: an **API key** (one per customer), a user id (a signed-in person) or an IP address (anonymous traffic). It protects against three things: abuse such as a scraper, accidental overload such as a script stuck in a loop, and runaway cost when each request calls a paid service."
+                "title": "A limit moves the no",
+                "md": "So the team turns the promise into a rule. **Rate limiting** means counting each key's calls and refusing the excess at the front door, before it reaches catalog. The **rate limit** is the most one key may send: at most 100 calls a minute. Replay the night with it. The script still tries 2,000 a second, but only 100 a minute, 1.667 a second on average, get through.\n\nBefore, the \"no\" went to everyone, at random. Now it goes to the one key that asked for too much, and nowhere else.\n\nA limit also gives a bound. Held to at most 100 in any minute, 800 keys can send no more than 80,000 calls in a minute, which is 1,333.3 a second on average. Without a limit there is no such number to size catalog against. Adding instances does not give you one: it increases what catalog can answer, and a loop can still ask for more."
               }
             },
             {
-              "id": "blk-sd-rate-limiting-pick-the-key-01",
+              "id": "blk-sd-rate-limiting-a-limit-moves-the-no-11",
               "block": {
-                "type": "prose",
-                "title": "Pick the key for each case",
-                "md": "Pick the key that identifies who you want to cap."
-              }
-            },
-            {
-              "id": "blk-sd-rate-limiting-pick-the-key-03",
-              "block": {
-                "type": "turn",
-                "id": "tn-sort-keys",
-                "form": "sort",
-                "prompt_md": "Sort each case under the key to limit on.",
-                "spec": {
-                  "buckets": [
-                    {
-                      "id": "key",
-                      "label": "API key"
-                    },
-                    {
-                      "id": "user",
-                      "label": "User id"
-                    },
-                    {
-                      "id": "ip",
-                      "label": "IP address"
-                    }
+                "type": "compare",
+                "title": "The same minute, without and with a limit",
+                "columns": [
+                  "",
+                  "No limit",
+                  "A limit of 100 a minute"
+                ],
+                "rows": [
+                  [
+                    "Calls arriving at catalog",
+                    "3,500 a second",
+                    "1,501.67 a second on average"
                   ],
-                  "items": [
-                    {
-                      "id": "a",
-                      "md": "A paid public API, one key per customer",
-                      "bucket": "key",
-                      "why_md": "Each customer has its own key, so it names exactly who is calling."
-                    },
-                    {
-                      "id": "b",
-                      "md": "A signed-in mobile app",
-                      "bucket": "user",
-                      "why_md": "Everyone is logged in, so a user id caps each person, even on shared Wi-Fi."
-                    },
-                    {
-                      "id": "c",
-                      "md": "A sign-up page open to anyone",
-                      "bucket": "ip",
-                      "why_md": "Visitors have no account yet. The IP address is the only identity the request carries."
-                    },
-                    {
-                      "id": "d",
-                      "md": "A free search endpoint with no accounts",
-                      "bucket": "ip",
-                      "why_md": "There is no key or user to count, so the caller's IP address is what is left."
-                    }
+                  [
+                    "Share of a reader's calls that fail",
+                    "14.3%",
+                    "0%"
+                  ],
+                  [
+                    "Share of the script's calls that fail",
+                    "14.3%",
+                    "99.9%"
                   ]
-                },
-                "explain_md": "Use the most specific identity the request carries: a key for API customers, a user id once signed in, an IP address only when nothing else exists."
+                ]
               }
             },
             {
-              "id": "blk-sd-rate-limiting-limiter-sits-before-logic-01",
+              "id": "blk-sd-rate-limiting-whose-call-is-it-01",
               "block": {
                 "type": "prose",
-                "title": "The limiter runs before business logic",
-                "md": "The limiter usually runs in the API gateway or middleware, before any business logic. A rejected request then costs one cheap check, not a database query. The gateway sees every request, so one set of rules covers all services."
+                "title": "Whose call is it?",
+                "md": "A limit has to count something, and what it counts decides who gets refused. The thing a call can be traced to is its **rate-limit key**, or key for short: an API key, a signed-in account, or, when a call carries neither, the address it came from. A front box sees the address first, which makes counting by address the easy start. But *IP addresses: what the other side sees* showed that an address is a network's shared exit, not a person.\n\nSo the choice has two tests. Does counting this refuse someone who did nothing wrong? And what does it cost an abuser to get another one? The best thing to count is something costly to multiply, such as a partner's API key, which Bookbay issues to a known site. Even a good key multiplies if it is cheap to ask for: ten keys are ten limits' worth. A limit slows an abuser. It does not stop one."
               }
             },
             {
-              "id": "blk-sd-rate-limiting-limiter-sits-before-logic-02",
+              "id": "blk-sd-rate-limiting-whose-call-is-it-11",
+              "block": {
+                "type": "compare",
+                "title": "Three things a limit can count",
+                "columns": [
+                  "What to count",
+                  "Who it wrongly refuses",
+                  "Who it lets through"
+                ],
+                "rows": [
+                  [
+                    "An address",
+                    "everyone sharing one, such as an office",
+                    "a script that uses many addresses"
+                  ],
+                  [
+                    "A partner's API key",
+                    "nobody, if each partner has one",
+                    "a partner that obtains ten keys"
+                  ],
+                  [
+                    "A signed-in account",
+                    "nobody, if each person has one",
+                    "someone who makes many accounts"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-where-the-limit-runs-01",
+              "block": {
+                "type": "prose",
+                "title": "Where the limit runs",
+                "md": "The limit has to run somewhere on the path. *Forward and reverse proxies* gave three questions for a job at the edge. Is it cheap for the box? Is it the same whichever server answers? Does it take load or risk off the servers? A limit is a cheap count, one rule for all five services, and it keeps the overload away from catalog. Three yeses: the gateway.\n\nSuppose reading and refusing a call costs the gateway 0.2 ms, the figure *Layer 4 vs layer 7 load balancing* supposed for reading a request. The script's 1,998.3 refused calls a second cost 0.40 of a core. Served by catalog at a supposed 2 ms more, 2,000 calls would cost 2,000 × 2.2 ms = 4.4 cores: eleven times as much.\n\nA search that does fifty times the work of a lookup is still one call to the gateway, so a service can keep a second, smaller limit on a costly route."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-where-the-limit-runs-11",
               "block": {
                 "type": "diagram",
-                "id": "dg-limiter-position",
-                "kind": "architecture",
-                "title": "The limiter checks first",
-                "alt": "A user's request reaches the API gateway, which holds the rate limiter. Allowed requests go on to the service, which queries the database. Rejected requests stop at the gateway.",
+                "id": "dg-where-limit",
+                "kind": "flow",
+                "title": "Where a refused call stops",
+                "caption_md": "Refused calls stop at the gateway and never reach a service. A service can keep a smaller limit of its own on a route it knows is costly.",
+                "alt": "A partner script sends every call to the gateway. The gateway passes calls within the limit to catalog and to a costly route that keeps its own smaller limit, and sends refused calls back to the script.",
                 "spec": {
+                  "direction": "LR",
                   "nodes": [
                     {
-                      "id": "u",
-                      "type": "user",
-                      "label": "Client"
+                      "id": "partner",
+                      "label": "Partner script",
+                      "sub": "holds a key"
                     },
                     {
-                      "id": "g",
-                      "type": "service",
-                      "label": "API gateway",
-                      "sub": "rate limiter"
+                      "id": "gateway",
+                      "label": "Gateway",
+                      "sub": "counts each key"
                     },
                     {
-                      "id": "s",
-                      "type": "service",
-                      "label": "Service",
-                      "sub": "business logic"
+                      "id": "catalog",
+                      "label": "Catalog"
                     },
                     {
-                      "id": "d",
-                      "type": "db",
-                      "label": "Database"
+                      "id": "search",
+                      "label": "A costly route",
+                      "sub": "its own smaller limit"
                     }
                   ],
                   "edges": [
                     {
-                      "from": "u",
-                      "to": "g",
-                      "label": "every request"
+                      "from": "partner",
+                      "to": "gateway",
+                      "label": "every call"
                     },
                     {
-                      "from": "g",
-                      "to": "s",
-                      "label": "only allowed ones"
+                      "from": "gateway",
+                      "to": "catalog",
+                      "label": "within the limit"
                     },
                     {
-                      "from": "s",
-                      "to": "d",
-                      "label": "query"
+                      "from": "gateway",
+                      "to": "search",
+                      "label": "costly route"
+                    },
+                    {
+                      "from": "gateway",
+                      "to": "partner",
+                      "label": "refused calls",
+                      "dashed": true
                     }
                   ]
                 }
               }
             },
             {
-              "id": "blk-sd-rate-limiting-read-the-429-01",
+              "id": "blk-sd-rate-limiting-what-a-refused-client-is-told-01",
               "block": {
                 "type": "prose",
-                "title": "React to a 429",
-                "md": "A client receives a 429 with `Retry-After: 30`."
+                "title": "What a refused client is told",
+                "md": "A refusal should not be silent. A client that gets nothing back cannot tell whether Bookbay is down, its own network failed, or it simply went too fast. So the gateway answers at once. Commonly the status is **HTTP 429** Too Many Requests, which, as *HTTP: requests, status codes and the lost reply* put it, says this client is sending too fast. A 503 says the server cannot take requests right now, the kind of error everyone could get on the loop night. The reply may also carry a Retry-After header, how long to wait, in seconds or as a date.\n\nThe client's job is to wait that long and then send one call. The table shows what it costs when clients don't. Some products refuse with another status unless they are set up otherwise, and the headers that report a client's remaining allowance vary from one provider to the next."
               }
             },
             {
-              "id": "blk-sd-rate-limiting-read-the-429-03",
+              "id": "blk-sd-rate-limiting-what-a-refused-client-is-told-11",
+              "block": {
+                "type": "compare",
+                "title": "A refusal says wait 30 seconds. What happens in them?",
+                "columns": [
+                  "Client",
+                  "Calls it sends",
+                  "What the gateway reads"
+                ],
+                "rows": [
+                  [
+                    "Waits as told",
+                    "none",
+                    "nothing"
+                  ],
+                  [
+                    "Retries every 0.2 s",
+                    "150, all refused again",
+                    "150 calls, each read and refused"
+                  ],
+                  [
+                    "800 such clients",
+                    "4,000 a second",
+                    "0.80 of a core, for nothing"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-what-the-100-a-minute-is-for-08",
+              "block": {
+                "type": "remember",
+                "ask": "Whose call is it, and where does the \"no\" get said?",
+                "points": [
+                  "A full service turns calls away at random, so one key's excess fails everyone. A limit refuses that key instead.",
+                  "Count a key that is costly to multiply, at the gateway, before any service sees the call.",
+                  "Refuse with 429 and a Retry-After hint. A client that waits as told costs the gateway nothing."
+                ],
+                "pitfall": "Believing the busy client is the one that gets the errors, or that an address makes a safe key."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-do-the-promises-fit-01",
+              "block": {
+                "type": "prose",
+                "title": "Do the promises fit?",
+                "md": "The limit makes the promises countable. It does not make them fit. Bookbay has signed 800 keys at 100 a minute, so they can send 80,000 calls in a minute, 1,333.3 a second on average. The readers use 1,500 of catalog's 2,100, leaving 600 a second spare. The promises are 733.3 more than that.\n\nA team has three honest answers. It can lower the limit, which shrinks the promise. It can add instances, which grows the spare. Or it can overbook: promise more than the spare, and bet that few partners use all of theirs. Suppose 760 of the 800 average 12 calls a minute and the other 40 use all 100: about 219 a second. The limit gives a wrong bet a known size. If every partner used its whole share in the same minute, catalog would get 2,833 a second. Catalog could answer that, but with almost no room left for a burst or a lost instance."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-do-the-promises-fit-11",
+              "block": {
+                "type": "compare",
+                "title": "Three ways to close the gap",
+                "columns": [
+                  "Lever",
+                  "What changes",
+                  "The result"
+                ],
+                "rows": [
+                  [
+                    "Lower the limit",
+                    "the promise falls",
+                    "at 45 a minute, 800 keys send at most 600 a second"
+                  ],
+                  [
+                    "Add instances",
+                    "the spare grows",
+                    "readers plus every key is 2,833 a second: 9 instances, not 6"
+                  ],
+                  [
+                    "Overbook, and watch",
+                    "nothing yet",
+                    "that mix and the readers: 1,719 a second, under the 2,100"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-a-full-promise-to-every-key-01",
+              "block": {
+                "type": "prose",
+                "title": "A full promise to every key",
+                "md": "Overbooking is a choice, so look at the choice it replaces. A team that would not overbook would promise each key its full share, so that every key could use all of it in the same minute and catalog would still cope. Then the spare decides how many keys the team can sell."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-a-full-promise-to-every-key-03",
               "block": {
                 "type": "turn",
-                "id": "tn-after-429",
-                "form": "pick",
-                "prompt_md": "What should a well-behaved client do next?",
+                "id": "tn-keys-full-promise",
+                "form": "number",
+                "prompt_md": "Bookbay decides to promise every key its full 100 a minute, whatever happens. Catalog can spare 600 calls a second. At most how many keys can it sign up?",
                 "spec": {
-                  "options": [
+                  "typed": true,
+                  "answer": 360,
+                  "unit": "keys",
+                  "tolerance": 0,
+                  "common_wrong": [
                     {
-                      "id": "a",
-                      "md": "Retry at once, in a loop, until it works",
-                      "why_md": "That would add more requests over the cap, so each gets another 429 and the load grows."
+                      "value": 6,
+                      "why_md": "That treats 100 as calls a second. The promise is 100 a minute, which is 1.667 a second."
                     },
                     {
-                      "id": "b",
-                      "md": "Wait at least 30 seconds, then retry",
-                      "why_md": "The header says when the window allows more requests, so waiting avoids further rejections.",
-                      "correct": true
-                    },
-                    {
-                      "id": "c",
-                      "md": "Treat it as a server crash and stop for good",
-                      "why_md": "A 429 is temporary and blames the client's rate. The server is healthy and will accept requests later."
+                      "value": 36000,
+                      "why_md": "That is the spare in calls a minute. Each key takes 100 of them, so divide."
                     }
                   ]
                 },
-                "explain_md": "`Retry-After: 30` means wait 30 seconds. Retrying at once only earns more 429s."
+                "explain_md": "Every key could use its whole share in the same minute, so put the spare and the promise in the same time first, then see how many shares fit."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-a-full-promise-to-every-key-04",
+              "block": {
+                "type": "prose",
+                "md": "360 keys. Catalog can spare 600 × 60 = 36,000 calls a minute, and each key may use 100 of them, so 36,000 ÷ 100 = 360. Bookbay has signed 800, which is 440 more than a full promise can cover. So overbooking was a decision, not an accident: the team is betting that those 440 keys' worth of calls never arrive together. The limit is what makes that a bet the team can afford: however wrong it is, the partners cannot send more than 1,333.3 a second on average, and catalog can still answer that. A full promise is the safest way to sell. Overbooking sells more keys, and a team that does it watches the real total."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-two-copies-two-counts-01",
+              "block": {
+                "type": "prose",
+                "title": "Two copies, two counts",
+                "md": "Now the question left open. The gateway runs as two copies so that one can fail, and a client's calls can land on either. *API gateways* showed the leak: if each copy counts alone, one client can send 60 calls through each in a minute. Each sees 60, under the limit of 100, and together they have let 120 through. With n copies counting alone a client can get n × 100 through, 200 with two and 400 with four. The promise has gone, and the budget was worked out for 100.\n\nThree ways stand out. The most direct is a **shared count**: every copy asks one store to count the call, so there is only one number. It costs one more trip inside the region on every call, a supposed 2 ms, so a call that took 204 ms takes 206, and the store becomes something every call leans on."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-two-copies-two-counts-11",
+              "block": {
+                "type": "compare",
+                "title": "Three ways to keep one limit across copies",
+                "columns": [
+                  "Way",
+                  "What it gets right",
+                  "What it costs"
+                ],
+                "rows": [
+                  [
+                    "One shared count",
+                    "the limit holds across copies",
+                    "a store to keep up, and a trip on every call"
+                  ],
+                  [
+                    "Split the limit, 50 each",
+                    "no extra trip",
+                    "a client sending 80 and 20 gets 70; 30 refused too soon"
+                  ],
+                  [
+                    "Send each key to one copy",
+                    "each copy's count is the whole count",
+                    "a box before them that reads keys; a crash restarts the counts"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-when-the-count-is-out-of-reach-01",
+              "block": {
+                "type": "prose",
+                "title": "When the count is out of reach",
+                "md": "A shared count moves the risk, because every call now depends on the store. One box would be a single point of failure, so Bookbay runs the store as two copies that keep the same counts and can lose one and carry on. *Consensus in one idea: Raft and coordination services* covers how copies keep a number in step.\n\nBoth copies of the store can still be out of reach for a minute, and calls keep arriving that nobody can count. What should the gateway do with them? The table shows three answers. Each protects somebody, and none is free.\n\nAny of the three can be right. What goes wrong is having no answer, because then somebody invents one at three in the morning, in the middle of that minute. So the team decides beforehand, and writes it down with its price."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-when-the-count-is-out-of-reach-11",
+              "block": {
+                "type": "compare",
+                "title": "The count is out of reach for a minute",
+                "columns": [
+                  "What the gateway does",
+                  "Who it protects",
+                  "What it costs"
+                ],
+                "rows": [
+                  [
+                    "Refuses every call",
+                    "catalog",
+                    "every partner is shut out, about 13,000 calls on an ordinary minute"
+                  ],
+                  [
+                    "Lets every call through",
+                    "the partners",
+                    "a looping key can send 120,000: the loop night again"
+                  ],
+                  [
+                    "Each gateway copy counts alone, to 50",
+                    "both, in part",
+                    "a client may be refused too soon; 100 at most while silent"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-say-it-two-copies-and-a-limit-01",
+              "block": {
+                "type": "prose",
+                "title": "Say it: two copies and a limit",
+                "md": "Your turn. An interviewer asks about Bookbay. Say your answer as you would aloud, then meet the follow-up."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-say-it-two-copies-and-a-limit-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-say-two-copies",
+                "form": "open",
+                "prompt_md": "\"You limit each partner key to 100 a minute, and your gateway runs as two copies. Does the limit still hold?\" Say what happens, what you would do about it, and what it costs. Answer in a few sentences.",
+                "spec": {
+                  "lines": 5,
+                  "rubric": [
+                    {
+                      "id": "copies",
+                      "md": "Says each copy counting alone lets a client send 100 through each, so 200 with two: the limit does not hold."
+                    },
+                    {
+                      "id": "fix",
+                      "md": "Gives a fix, such as one shared count, and prices it: a trip on every call, and a store to keep up."
+                    },
+                    {
+                      "id": "store",
+                      "md": "Says the store runs as more than one copy, so it is not a single point of failure."
+                    },
+                    {
+                      "id": "decide",
+                      "md": "Says the team decides beforehand what the gateway does when the count is out of reach, with what each choice risks."
+                    }
+                  ],
+                  "model_md": "Not as it stands. If each copy counts alone, a client can send 100 through each, so two copies can let 200 a minute through. I would use one shared count: every copy asks one store to count the call, so there is a single number. It costs one more trip inside the region on every call, about 2 ms here, and the store becomes something every call leans on, so I would run it as two copies. I would also decide beforehand what the gateway does when it cannot reach the store. Refusing every call keeps catalog safe but shuts out every partner. Letting every call through brings the looping-script night back. Counting alone at half the limit keeps a client to at most 100 while the store is silent and sometimes refuses it too soon. For read-only partner calls I would take that last one.",
+                  "pushback": {
+                    "md": "Isn't a shared store now a single point of failure on every request?",
+                    "model_md": "It would be if it were one box, which is why it runs as two copies and can lose one and carry on. If both are unreachable, that is the decision made beforehand: the gateway does what the team wrote down instead of improvising, here counting alone at half the limit. The price is real, a trip on every call and one more thing to keep up. A team that will not pay it can split the limit or send each key to one copy, which are cheaper and less exact."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-what-you-hold-now-01",
+              "block": {
+                "type": "prose",
+                "title": "What you hold now",
+                "md": "You can now tell the story of Bookbay's bad night and what the team decided after it. A full catalog turns calls away without knowing whose, so one key's excess fails everyone. A limit refuses that key instead: counted per key, at the gateway before any service, and answered with a 429 and a wait. A limit also bounds the load at keys × limit, so the team can check it against what catalog has spare, choose to overbook, and say what two gateway copies do to the count.\n\nThat is the thread: protect, bound the load, size from the bound. *Assembling the request path for millions of users* follows it, sizing each tier of Bookbay's path from what reaches it. If you want more, *The token bucket algorithm* and *Fixed window, sliding window and leaky bucket* show how a box counts \"a minute\", and *Rate limiting across many servers* goes further into the shared count."
               }
             },
             {
               "id": "blk-sd-rate-limiting-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "A client sends request 101 on a 100-per-minute plan. What does it get back, and where was it stopped?",
+                "ask": "A client sends far more than its share. What happens without a limit, and what changes with one?",
                 "points": [
-                  "Rate limiting caps requests per client key in a time window.",
-                  "Over the cap, the answer is HTTP 429, ideally with a Retry-After header.",
-                  "The gateway or middleware checks first, so rejected requests stay cheap."
+                  "Without a limit a full service fails every caller's calls alike. With one, the key asking too much is refused.",
+                  "Count a key that is costly to multiply, at the gateway. Refuse with 429 and a wait.",
+                  "A limit bounds the load at keys × limit, so it can be sized. Copies counting alone break the bound."
                 ],
-                "pitfall": "Limiting by IP alone punishes everyone behind a shared address, such as an office. Use an API key or user id when you have one."
+                "pitfall": "Counting by address, or believing two gateway copies that each enforce 100 give 100 in total."
               }
             },
             {
@@ -817,8 +1780,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Why IP addresses are a weak key",
-                "md": "Many people can share one public IP address, such as an office or a mobile network behind NAT. Limit by IP and one heavy user can lock out colleagues. One person can also switch IP addresses. That is why an API key or user id is better once the request carries one. IP stays useful for anonymous traffic."
+                "title": "A scraper, in hours",
+                "md": "A scraper walking all 200,000 books at 100 a minute needs 2,000 minutes, 33.3 hours. With no limit, at one instance's supposed 500 calls a second it needs 400 seconds, 6.7 minutes: the limit buys a factor of 300. But keys multiply. With 10 keys the walk takes 200 minutes, 3.33 hours, and with 100 keys 20 minutes. A limit slows an abuser, and what stops one is controlling how many keys a partner can hold, and watching what each key reads. A bug, an abuser and a costly call are three ways in to the same shared failure; the limit does not need to know which it is facing."
               }
             },
             {
@@ -826,8 +1789,35 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Should internal calls be limited?",
-                "md": "Often yes, with higher limits. A bug in one internal service, such as a retry loop, can flood a shared dependency as badly as an outside client. A cap on each caller keeps one faulty service from taking others down. Interview angle: name the key, the limit, where the limiter sits, and the 429 the client sees."
+                "title": "Real gateways and what they call it",
+                "md": "Many API gateways can limit calls per key out of the box: one major cloud gateway documents usage plans that tie API keys to throttling and quotas, and answers 429 when a limit is passed. Some products refuse with another status unless configured: nginx's request-limiting module documents 503 as its default and lets a team change it. Stripe has described four kinds of limiter it runs: a request rate limiter, a concurrent-requests limiter, and two load shedders that protect important traffic. Names and settings differ, so check your own."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Costly calls, and limits inside",
+                "md": "A gateway counts calls, not work. A service that knows a route is costly can count it as several calls, or limit how many such calls run at once. And limits are not only for outside callers: an internal service stuck in a retry loop can flood a shared dependency as badly as a partner can, so internal callers often get limits too, set higher."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-deeper4-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "A quota is a different promise",
+                "md": "\"10,000 calls a day, resetting at midnight\" is a quota. As a rate it is only 0.12 calls a second, which says nothing useful. A quota is a count that resets, and a client can be told when (\"resets in 3 hours\"). Bookbay's 100 a minute is a rate promise: it protects catalog from a burst, which a daily quota would not."
+              }
+            },
+            {
+              "id": "blk-sd-rate-limiting-deeper5-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Saying it in an interview",
+                "md": "\"A full service turns calls away without knowing whose they are, so one client's excess fails everyone. A limit per key, at the gateway, refuses that client instead, with a 429 and a Retry-After, and it bounds the load at keys times limit, which is what I size against. With two gateway copies I need one shared count, which costs a trip on every call and a store that must stay up; I decide beforehand what the gateway does if it cannot reach it.\" The push: \"Why not just add servers?\" \"Servers answer a load, they do not bound it.\""
               }
             }
           ]

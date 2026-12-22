@@ -1,401 +1,1066 @@
 {
-  "hook": {
-    "md": "A photo app peaks at 50,000 requests per second. 80% of them fetch images and other static files, and a CDN (a network of servers near users) answers 95% of those. The rest are API calls. How many requests per second reach your own servers?",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-origin",
-      "form": "number",
-      "prompt_md": "How many requests per second reach your own servers?",
-      "spec": {
-        "min": 0,
-        "max": 50000,
-        "step": 500,
-        "unit": "requests/s",
-        "start": 25000,
-        "answer": 12000,
-        "tolerance": 500
-      },
-      "explain_md": "Static: 50,000 × 0.8 = 40,000, and 5% of those miss the CDN: 2,000. API calls: 50,000 × 0.2 = 10,000. Together 12,000."
-    }
-  },
-  "answer": "The **scaling path** is the order in which a web app adds parts as it grows: one server, then a separate database, load balancer, CDN, caching and ways to spread the database, each added when a measured bottleneck demands it.",
-  "flow": [
+  "schema": "adhy.topic/2",
+  "id": "sd-scale-to-millions",
+  "version": 2,
+  "title": "Assembling the request path for millions of users",
+  "size": "standard",
+  "est_min": 34,
+  "kcs": [
     {
-      "id": "s-request-path-splits",
-      "kind": "example",
-      "title": "One page load splits into two paths",
-      "md": "A browser loads a photo page on the scaled app.\n\n1. It looks up the address of each hostname with DNS.\n2. It fetches images and scripts from the CDN.\n3. It sends API calls to a load balancer or API gateway, where rate limits apply.\n4. Stateless app servers answer them.\n5. The app servers read and write the database.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-request-path",
-        "kind": "architecture",
-        "title": "The scaled request path",
-        "alt": "A browser first asks DNS for addresses. It then fetches static assets from the CDN, and sends API calls to a load balancer or gateway, which passes them to app servers that use a database.",
-        "spec": {
-          "nodes": [
-            {
-              "id": "u",
-              "type": "client",
-              "label": "Browser"
-            },
-            {
-              "id": "dns",
-              "type": "dns",
-              "label": "DNS"
-            },
-            {
-              "id": "cdn",
-              "type": "cdn",
-              "label": "CDN"
-            },
-            {
-              "id": "lb",
-              "type": "lb",
-              "label": "Gateway or load balancer",
-              "sub": "rate limits, TLS"
-            },
-            {
-              "id": "app",
-              "type": "server",
-              "label": "App servers",
-              "sub": "stateless"
-            },
-            {
-              "id": "db",
-              "type": "db",
-              "label": "Database"
-            }
-          ],
-          "edges": [
-            {
-              "from": "u",
-              "to": "dns",
-              "label": "look up",
-              "step": 1
-            },
-            {
-              "from": "u",
-              "to": "cdn",
-              "label": "assets",
-              "step": 2
-            },
-            {
-              "from": "u",
-              "to": "lb",
-              "label": "API calls",
-              "step": 3
-            },
-            {
-              "from": "lb",
-              "to": "app",
-              "step": 4
-            },
-            {
-              "from": "app",
-              "to": "db",
-              "step": 5
-            }
-          ]
-        }
-      }
+      "id": "kc-next-box-from-gauges",
+      "version": 1,
+      "statement": "From a system's readings at its peak and its growth, say which gauge reaches its ceiling first and when, and what to add for it, if anything, with what that brings and costs."
     },
     {
-      "id": "s-size-each-tier",
-      "kind": "worked",
-      "title": "Size each tier for its own traffic",
-      "md": "Take the hook's numbers. Origin servers are the ones behind the CDN. Each handles 2,000 requests per second, but you keep 30% headroom.",
-      "block": {
-        "type": "worked_example",
-        "title": "What reaches the origin",
-        "problem_md": "Peak is 50,000 requests/s, 80% static, 95% CDN hit ratio. How many origin servers?",
-        "steps": [
-          {
-            "md": "Static requests: 50,000 × 0.8 = 40,000. The CDN misses 5%: **2,000** reach the origin.",
-            "why_md": "Only misses pass the CDN, so multiply by the miss share, not the hit share."
-          },
-          {
-            "md": "API calls: 50,000 × 0.2 = **10,000**. The CDN does not serve these, so all of them reach the origin."
-          },
-          {
-            "md": "Origin load: 10,000 + 2,000 = **12,000 requests/s**. With 30% headroom, one server safely takes 2,000 × 0.7 = 1,400."
-          }
-        ],
-        "answer_md": "The origin sees 12,000 requests per second, and one server safely takes 1,400."
-      },
-      "turn": {
-        "type": "turn",
-        "id": "tn-origin-servers",
-        "form": "fill",
-        "prompt_md": "Finish it.",
-        "spec": {
-          "text": "12,000 ÷ 1,400 is about 8.6, so you need {{1}} origin servers.",
-          "blanks": [
-            {
-              "id": "1",
-              "answer": "9",
-              "options": [
-                "6",
-                "8",
-                "9"
-              ]
-            }
-          ]
-        },
-        "explain_md": "12,000 ÷ 1,400 = 8.57, and you round up: 9. Without headroom it would be 6. Leaving out the 2,000 misses gives 8."
-      }
+      "id": "kc-tier-load",
+      "version": 2,
+      "statement": "Size one box of a request path from the traffic that reaches it, counting what earlier boxes answer and the most that limited partners can send."
     },
     {
-      "id": "s-add-steps-when-measured",
-      "kind": "explain",
-      "title": "Add each step when a number demands it",
-      "md": "Start with one server. Move to the next step only when a measurement shows the current setup is the bottleneck. A design that shards at 500 QPS solves a problem it does not have yet.",
-      "block": {
-        "type": "compare",
-        "title": "The scaling path",
-        "columns": [
-          "Step",
-          "What it does",
-          "Add it when"
-        ],
-        "rows": [
-          [
-            "Separate database",
-            "Moves data to its own machine",
-            "App and database fight over one machine"
-          ],
-          [
-            "Load balancer, more servers",
-            "Spreads requests over stateless servers",
-            "One server cannot take peak QPS"
-          ],
-          [
-            "CDN",
-            "Serves static files near users",
-            "Static files dominate load or users are far"
-          ],
-          [
-            "Cache",
-            "Keeps recent answers in memory",
-            "Same reads repeat and the database is slow"
-          ],
-          [
-            "Read replicas",
-            "Extra database copies serve reads",
-            "Reads outgrow one database"
-          ],
-          [
-            "Sharding",
-            "Splits data across several databases",
-            "Writes or data size outgrow one database"
-          ]
-        ]
-      }
-    },
-    {
-      "id": "s-pick-next-step",
-      "kind": "try",
-      "title": "Choose the next step",
-      "md": "Your one app server sits at 90% CPU at peak. The database, on its own machine, sits at 10%. Users are mostly nearby.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-next-step",
-        "form": "pick",
-        "prompt_md": "Which step do you take next?",
-        "spec": {
-          "options": [
-            {
-              "id": "a",
-              "md": "Add a load balancer and more stateless app servers",
-              "why_md": "The measured bottleneck is the app tier, and stateless servers can be added behind a load balancer.",
-              "correct": true
-            },
-            {
-              "id": "b",
-              "md": "Shard the database",
-              "why_md": "That would mean the database is the problem, but it is at 10%. Sharding adds complexity for no gain.",
-              "misconception": "mc-shard-first"
-            },
-            {
-              "id": "c",
-              "md": "Add read replicas",
-              "why_md": "That would relieve a busy database. This one is nearly idle, so the app server stays the bottleneck."
-            }
-          ]
-        },
-        "explain_md": "Add the step that relieves the measured bottleneck. The app server is at 90% and the database at 10%, so the app tier needs more servers."
-      }
+      "id": "kc-what-fills-next",
+      "version": 1,
+      "statement": "After a change, say which gauges it left alone, how far the system now gets, and why some parts can simply be copied and others cannot."
     }
   ],
-  "recap": {
-    "ask": "A request arrives at your app. Which tier does it meet first, and what decides how many servers that tier needs?",
-    "points": [
-      "Assets come from the CDN. API calls pass a load balancer or gateway, with rate limits, to stateless servers.",
-      "Size each tier for the traffic that reaches it: origin QPS is API calls plus asset misses.",
-      "Add each scaling step only when a measured bottleneck demands it."
-    ],
-    "pitfall": "Sizing servers for all 50,000 requests per second. The CDN answers most of them, so the origin sees 12,000.",
-    "formula": "origin QPS = peak QPS × (API share + static share × (1 − hit ratio))"
-  },
-  "deeper": [
-    {
-      "title": "How to say this in an interview",
-      "md": "Start with the simplest design that meets today's numbers, and say so. Then ask which resource runs out first at the target load: CPU, memory, disk or network. Name the step that relieves that resource and the number that would trigger it. Interviewers listen for this chain: a measured limit, a step, a trade-off. Jumping to sharding or many services without a number looks like pattern matching. Trace one request end to end and say what each tier sees."
-    },
-    {
-      "title": "Why headroom and rounding up",
-      "md": "A server run at 100% of its tested capacity has no room for a traffic spike or a failed neighbour. Keeping 30% headroom is a rough rule of thumb, not a standard. You also round server counts up, because 8.57 servers cannot exist. A common extra step is to keep the count high enough that losing one server still leaves enough capacity."
-    }
+  "mode_hint": "quiz",
+  "mode": "quiz",
+  "requires": [
+    "sd-cdn",
+    "sd-stateless-services",
+    "sd-api-gateway",
+    "sd-bottlenecks",
+    "sd-rate-limiting"
   ],
-  "visual_fit": {
-    "kind": "architecture",
-    "why": "The path is a set of parts and who talks to whom: a picture shows assets and API calls taking different routes."
-  },
-  "glossary": [
-    {
-      "term": "scaling path",
-      "md": "The usual order in which a web app adds parts as it grows, each added when a measured bottleneck demands it."
-    }
+  "suggests": [
+    "sd-load-balancers"
+  ],
+  "confusable_with": [],
+  "introduces": [
+    "gauge",
+    "runway"
+  ],
+  "uses": [
+    "cdn",
+    "hit",
+    "load balancer",
+    "api gateway",
+    "rate limiting",
+    "stateless service",
+    "bottleneck"
   ],
   "misconceptions": [
     {
+      "id": "mc-box-buys-full-relief",
+      "statement": "A box that makes a gauge twenty times lighter buys twenty times the growth.",
+      "tags": [
+        "kc-what-fills-next"
+      ]
+    },
+    {
+      "id": "mc-fixed-order",
+      "statement": "Growing sites add boxes in a fixed order: a CDN, then app servers, then work on the database.",
+      "tags": [
+        "kc-next-box-from-gauges"
+      ]
+    },
+    {
+      "id": "mc-under-limit-nothing",
+      "statement": "While every reading is under its limit there is nothing to prepare.",
+      "tags": [
+        "kc-next-box-from-gauges"
+      ]
+    },
+    {
+      "id": "mc-copy-the-machine",
+      "statement": "Copy the whole machine and you have two.",
+      "tags": [
+        "kc-what-fills-next"
+      ]
+    },
+    {
       "id": "mc-all-traffic-hits-origin",
-      "statement": "Every request in the peak count reaches the origin servers.",
+      "statement": "Every request in the peak count reaches the app servers.",
+      "tags": [
+        "kc-tier-load"
+      ]
+    },
+    {
+      "id": "mc-more-servers-fix-all",
+      "statement": "More app servers help whatever is slow.",
+      "tags": [
+        "kc-what-fills-next"
+      ]
+    },
+    {
+      "id": "mc-measured-partners",
+      "statement": "Partners' calls can be left out of a box's sizing, or planned at the total they sent before.",
       "tags": [
         "kc-tier-load"
       ]
     },
     {
       "id": "mc-shard-first",
-      "statement": "A design that must scale should start by sharding the database.",
+      "statement": "A design that must scale should start by splitting the database.",
       "tags": [
-        "kc-scaling-path"
+        "kc-next-box-from-gauges"
       ]
     }
   ],
-  "anticipated_doubts": [
+  "glossary": [
     {
-      "id": "d-gateway-vs-lb",
-      "beat": "b-lesson",
-      "question": "Is an API gateway the same as a load balancer?",
-      "match": [
-        "gateway vs load balancer",
-        "same as a load balancer",
-        "api gateway",
-        "difference between gateway"
-      ],
-      "answer_md": "No. A load balancer spreads traffic over servers. An API gateway sits at the front of an API and applies rules such as rate limits. Some products do both jobs.",
-      "deeper_md": "In a diagram you may draw them as one box. Say which job each performs.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "Two jobs at the front door",
-        "md": "Load balancer: picks a healthy server for each request. Gateway: checks rules, such as rate limits, then forwards the request.",
-        "verify": {
-          "id": "q-br-gateway-vs-lb",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-request-path-order"
-          ],
-          "prompt_md": "Which job is the API gateway's, not the load balancer's?",
-          "options": [
-            {
-              "id": "a",
-              "md": "Applying rate limits to API calls",
-              "correct": true,
-              "why_md": "Right. Rate limits are a rule applied at the front of an API."
-            },
-            {
-              "id": "b",
-              "md": "Spreading requests over servers",
-              "correct": false,
-              "why_md": "That is the load balancer's core job."
-            }
-          ]
-        }
-      }
+      "term": "gauge",
+      "md": "One limit of a machine, with its own reading at the busiest second, such as the link that carries bytes out, the calls an app answers, or the queries a database answers."
     },
     {
-      "id": "d-misses-reach-origin",
-      "beat": "b-lesson",
-      "question": "Why do CDN misses still count towards the origin?",
-      "match": [
-        "cdn miss",
-        "misses reach origin",
-        "asset misses",
-        "why count misses"
-      ],
-      "answer_md": "A miss means the CDN has no copy, so it asks the origin once. Those requests are small next to the total, but the origin still serves them.",
-      "deeper_md": "At a 95% hit ratio, 5% of 40,000 asset requests is 2,000 per second.",
-      "bridge": {
-        "kind": "worked-example",
-        "title": "Counting misses",
-        "md": "10,000 asset requests per second at a 90% hit ratio: 10,000 × 0.10 = 1,000 reach the origin.",
-        "verify": {
-          "id": "q-br-misses-origin",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-tier-load"
-          ],
-          "prompt_md": "10,000 static requests per second hit a CDN with a 90% hit ratio. How many reach the origin?",
-          "options": [
-            {
-              "id": "a",
-              "md": "1,000",
-              "correct": true,
-              "why_md": "Right. 10% miss, and 10,000 × 0.10 = 1,000."
-            },
-            {
-              "id": "b",
-              "md": "9,000",
-              "correct": false,
-              "why_md": "That is the number the CDN answers, not the number it passes on."
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "d-why-not-all-steps",
-      "beat": "b-lesson",
-      "question": "Why not build the full path from the start?",
-      "match": [
-        "build everything",
-        "full path from the start",
-        "over-engineer",
-        "why not all"
-      ],
-      "answer_md": "Each part adds cost and moving pieces to run. Without a measured need you pay for them and gain nothing. Add a step when a number shows the current one is limiting you.",
-      "deeper_md": "You can still design for the next step, such as keeping servers stateless, without building it.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "Early or when needed",
-        "md": "At 500 QPS one server and one database handle the load. Sharding at that point adds work with no benefit.",
-        "verify": {
-          "id": "q-br-why-not-all",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-scaling-path"
-          ],
-          "prompt_md": "What should trigger adding the next step on the scaling path?",
-          "options": [
-            {
-              "id": "a",
-              "md": "A measured bottleneck in the current setup",
-              "correct": true,
-              "why_md": "Right. A number shows which resource runs out."
-            },
-            {
-              "id": "b",
-              "md": "The app having more than a few users",
-              "correct": false,
-              "why_md": "User count alone does not show a limit; a measurement does."
-            }
-          ]
-        }
-      }
+      "term": "runway",
+      "md": "How many users a system can have before one of its gauges reaches the ceiling the team plans to, such as 70% of the limit."
     }
+  ],
+  "format": "design-walkthrough",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-misses",
+      "form": "pick",
+      "prompt_md": "A shop's CDN answers 90% of 4,000 picture requests a second from its own copies. How many a second does the shop's own machine still have to answer?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "None at all",
+            "why_md": "It has the originals. Whatever the CDN has no copy of, it asks the shop for."
+          },
+          {
+            "id": "b",
+            "md": "About 3,600 a second",
+            "why_md": "Those are the ones the CDN answers. The shop gets the rest."
+          },
+          {
+            "id": "c",
+            "md": "About 400 a second",
+            "why_md": "Yes. One in ten has no copy yet, and those come home.",
+            "correct": true
+          }
+        ]
+      },
+      "explain_md": "Ask which requests the CDN has no copy for, and where those go."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-two-servers",
+      "form": "pick",
+      "prompt_md": "A site goes from one app server to two. Each server keeps its readers' sign-ins in its own memory. What will a reader notice?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Some clicks treat them as signed out",
+            "why_md": "Yes. The other server has never heard of them.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "Every page now takes twice as long",
+            "why_md": "Each click still goes to one server. It's what that server knows that matters."
+          },
+          {
+            "id": "c",
+            "md": "Nothing, because both servers run the same code",
+            "why_md": "The code is the same. What each one remembers is not."
+          }
+        ]
+      },
+      "explain_md": "Think about what each server holds that the other does not."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-the-path-you-would-draw-today",
+      "title": "The path you would draw today",
+      "sitting": {
+        "title": "One machine and its three gauges",
+        "recap": {
+          "ask": "A machine is growing. How do you find the first thing to add, and how far will it get you?",
+          "points": [
+            "Work out each gauge's runway: the users at which it reaches the ceiling. The shortest one decides.",
+            "Add what takes load off that gauge, and say what it costs.",
+            "Then read every gauge again. A box takes you only as far as the next one."
+          ],
+          "pitfall": "Adding a box because it comes next on a list, before any gauge asks for it."
+        }
+      },
+      "md": "*Rate limiting: why and where* ended on a thread: protect, bound the load, size from the bound. This lesson follows it along the whole of Bookbay's path, which by now you could draw: a CDN, a gateway, balancers, servers that remember nobody. The harder question, and the one an interviewer asks next, is why each box is there, and why not sooner.\n\nSo we'll go back to one machine with forty thousand users and let the shop grow to today's four million. At each stop a number will say that something is full. We add one thing, say what it costs, and look at all the numbers again.\n\nFirst put down the path you would draw today. Give it a minute and don't tidy it. Nobody marks it, and it comes back at the end, when you can hold it against the numbers.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-first-path",
+        "form": "open",
+        "prompt_md": "On paper or here, write Bookbay's path at four million users as arrows: from, to, and what each carries. Beside each box put the number that asked for it, or a question mark if you have none.",
+        "spec": {
+          "lines": 5,
+          "rubric": [
+            {
+              "id": "arrows",
+              "md": "Each arrow starts at the box that asks, and says what it carries."
+            },
+            {
+              "id": "two-routes",
+              "md": "Covers and API calls leave the browser on separate arrows."
+            },
+            {
+              "id": "numbers",
+              "md": "Every box has a number or a question mark beside it. Question marks are fine here."
+            }
+          ],
+          "model_md": "Here is one honest first try. Browser → CDN: covers, 28.8 Gbps at the peak. CDN → Cover files: the covers it lacks (?). Browser → Gateway: API calls (?). Gateway → App servers: the same calls (?). App servers → Shared store: sign-ins (?). App servers → Database: queries (?). One box has a number and five don't. That is how a drawing made from memory usually looks: sound boxes, and no way to say how many of each, or since when. Keep yours as it is. The numbers are coming."
+        },
+        "carry": "Your first path"
+      }
+    },
+    {
+      "id": "s-one-machine-forty-thousand-users",
+      "title": "One machine, forty thousand users",
+      "introduces": [
+        "gauge"
+      ],
+      "md": "Suppose Bookbay once had forty thousand users, a hundredth of today's, and one machine did everything: the covers, the shop's code and the database. If it stopped, the shop stopped, and at that size the team could live with that.\n\nOne machine has several limits, each with its own reading at the busiest second. Call them its **gauges**. The link carries bytes out, nearly all of them covers: 15 pages a second, 12 covers on each. The app answers calls: two for each page, and a supposed 7.2 from the rest of the app and from partners. The database answers one query a call. (Handing out a stored picture is light work, so covers count on the link only.)\n\nThe team plans to use at most 70% of any limit, its ceiling. The fullest gauge stands at 0.288, so the right number of boxes to add is none. Each would be one more thing to pay for and look after.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The busiest second at 40,000 users (calls a page, queries a call and all limits are supposed)",
+          "columns": [
+            "Gauge",
+            "What arrives",
+            "Its limit",
+            "Share of the limit"
+          ],
+          "rows": [
+            [
+              "Link",
+              "180 covers, 0.288 Gbps",
+              "1 Gbps",
+              "0.288"
+            ],
+            [
+              "App",
+              "37.2 calls a second",
+              "500 a second",
+              "0.074"
+            ],
+            [
+              "Database",
+              "37.2 queries a second",
+              "5,000 a second",
+              "0.007"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-how-many-users-until-it-fills",
+      "title": "How many users until it fills?",
+      "introduces": [
+        "runway"
+      ],
+      "md": "A reading tells you about tonight. To plan, you want to know how many users the shop can have before that gauge reaches 70%. Call that its **runway**. In this lesson everything grows in step: twice the users, twice the covers, twice the calls. So the link, at 0.288 with 40,000 users, reaches 0.7 at 40,000 × 0.7 ÷ 0.288, about 97,000 users.\n\nWhat then? More machines would bring more links, but at four million users the covers alone are 28.8 Gbps: 28.8 ÷ 0.7 = 41.1, so 42 links. So look at what fills the gauge, and take that away. Suppose a CDN answers 95% of the cover requests, as in *Content delivery networks*. The link then carries only the misses, a twentieth of what it did.\n\nThe price: another company between you and your readers, old covers that linger after a change, and every cover back at once if the CDN fails."
+    },
+    {
+      "id": "s-the-same-machine-with-a-cdn",
+      "title": "The same machine, with a CDN",
+      "guess": true,
+      "md": "Here is the dashboard again: the same machine and the same forty thousand users, now with the CDN in front of the covers. Without it, this machine would have reached its first ceiling at about 97,000 users.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The busiest second at 40,000 users, with the CDN",
+          "columns": [
+            "Gauge",
+            "What arrives",
+            "Its limit"
+          ],
+          "rows": [
+            [
+              "Link",
+              "0.0144 Gbps of misses",
+              "1 Gbps"
+            ],
+            [
+              "App",
+              "37.2 calls a second",
+              "500 a second"
+            ],
+            [
+              "Database",
+              "37.2 queries a second",
+              "5,000 a second"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-guess-after-cdn",
+        "form": "pick",
+        "prompt_md": "Guess first: there are no marks. The link now carries a twentieth of what it did. The team still plans to 70% of every limit. About how many users can this one machine serve before it needs something new?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "About 97,000",
+              "why_md": "That was the link's ceiling before the CDN. It now has far more room."
+            },
+            {
+              "id": "b",
+              "md": "About 376,000",
+              "why_md": "Yes. You looked past the link to what fills next.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "About 1.9 million",
+              "why_md": "Right for the link. Now ask what the other two gauges read at 1.9 million users.",
+              "misconception": "mc-box-buys-full-relief"
+            },
+            {
+              "id": "d",
+              "md": "About 3.8 million",
+              "why_md": "That is how far the database gets. Something else fills sooner."
+            }
+          ]
+        },
+        "explain_md": "The shortest runway is the one that counts."
+      },
+      "after_md": "About 376,000. The natural answer is 1.9 million: a twentieth of the load, so twenty times the users. That is right for the link. But the CDN took covers, and covers were never the app's work. Every call still arrives at this machine. At 40,000 users that is 37.2 a second, and the plan allows 500 × 0.7 = 350, so the app reaches its ceiling at 40,000 × 350 ÷ 37.2, about 376,000 users. The CDN made the link twenty times lighter and bought the shop not quite four times the users. A box relieves the gauge it was added for, and takes you only as far as the next one."
+    },
+    {
+      "id": "s-three-runways-before-and-after",
+      "title": "Three runways, before and after",
+      "layout": "wide",
+      "md": "Three gauges, three runways. The CDN stretched the link's from 97,000 users to 1.9 million and left the other two exactly where they were.\n\nSo here is a way of working you can say out loud. Read every gauge. Find the shortest runway. Add the thing that takes load off that gauge, and say what it costs. Then read them all again, because the answer has changed. \"The link fills at 97,000 users, and covers fill it, so they go to a CDN. That puts another company in the path. Next is the app, at 376,000.\"\n\nYou may have met this as a list to learn by heart: CDN, load balancer, cache, split the database. But that list is the runways of somebody else's shop. A forum with no pictures hardly uses its link. If it starts with a CDN because the list does, its shortest runway is exactly as short as before.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-three-runways",
+          "kind": "chart",
+          "title": "How far each gauge gets before 70%",
+          "caption_md": "The shortest bar decides. Before the CDN it is the link's; afterwards it is the app's.",
+          "alt": "A bar chart of the users at which each gauge reaches its ceiling. On one machine the link gets to about 97 thousand, the app to 376 thousand and the database to 3.8 million. With the CDN the link gets to 1.9 million and the other two do not change.",
+          "spec": {
+            "type": "bar",
+            "x": {
+              "label": "Gauge",
+              "categories": [
+                "Link",
+                "App",
+                "Database"
+              ]
+            },
+            "y": {
+              "label": "Users it can serve",
+              "unit": "users"
+            },
+            "series": [
+              {
+                "label": "One machine",
+                "values": [
+                  97000,
+                  376000,
+                  3760000
+                ]
+              },
+              {
+                "label": "With the CDN",
+                "values": [
+                  1940000,
+                  376000,
+                  3760000
+                ]
+              }
+            ],
+            "annotations": [
+              {
+                "series": "One machine",
+                "x": "Link"
+              },
+              {
+                "series": "With the CDN",
+                "x": "Link"
+              },
+              {
+                "series": "With the CDN",
+                "x": "App"
+              },
+              {
+                "series": "With the CDN",
+                "x": "Database"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-a-second-server-does-not-come-alone",
+      "title": "A second server does not come alone",
+      "layout": "wide",
+      "sitting": {
+        "title": "From two servers to four million users",
+        "recap": {
+          "ask": "How do you know how much one box has to carry?",
+          "points": [
+            "Size each box from what the box before it lets through, never from the number at the front door.",
+            "A second server helps only once everything the first one remembers has moved where both can reach it.",
+            "Some boxes answer no gauge: a gateway ends a repeated job, a limit puts a bound on partners."
+          ],
+          "pitfall": "Believing a gauge you have relieved stays relieved. One cover in twenty still comes home."
+        },
+        "recap_md": "One machine, three gauges: the link, the app and the database. Covers filled the link at 97,000 users, so they went to a CDN, and the link now carries only misses. The app is next, at 376,000 users. One app server can answer 500 calls a second, and the team plans to use 350."
+      },
+      "md": "At four hundred thousand users the app gets 372 calls a second against a planned 350. A bigger machine would do for a while (*Vertical vs horizontal scaling*). But Bookbay expects ten times the readers, and one machine that fails still stops the shop. So it adds a second.\n\nThe tempting way is to copy the whole machine. Then there are two databases, and a reader who orders on one finds no order on the other. Only a part that remembers nothing can be copied freely.\n\nSo everything the first server remembers has to move to where both can reach it: sign-ins to a shared store (*Stateless services and where session state goes*), orders and books to a database machine, cover files to another, which keeps the old 1 Gbps link. And something has to share out the calls: two balancers in front, in case one fails.\n\nOne gauge asked for one server. Look how much came with it.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-two-servers",
+          "kind": "architecture",
+          "title": "Bookbay at 400,000 users",
+          "caption_md": "The two app servers remember nothing. Sign-ins are in the shared store, records in the database, and covers in a box of their own.",
+          "alt": "A browser asks a CDN for covers and the CDN asks the cover files for those it lacks. The browser sends calls to two balancers, which pass each to one of two app servers. The app servers ask a shared store who the reader is, and ask one database.",
+          "spec": {
+            "nodes": [
+              {
+                "id": "br",
+                "type": "client",
+                "label": "Browser"
+              },
+              {
+                "id": "cdn",
+                "type": "cdn",
+                "label": "CDN"
+              },
+              {
+                "id": "files",
+                "type": "store",
+                "label": "Cover files",
+                "sub": "1 Gbps link"
+              },
+              {
+                "id": "lb",
+                "type": "lb",
+                "label": "Balancers ×2"
+              },
+              {
+                "id": "app",
+                "type": "server",
+                "label": "App servers ×2",
+                "sub": "remember nothing"
+              },
+              {
+                "id": "ses",
+                "type": "store",
+                "label": "Shared store",
+                "sub": "sign-ins"
+              },
+              {
+                "id": "db",
+                "type": "db",
+                "label": "Database"
+              }
+            ],
+            "edges": [
+              {
+                "from": "br",
+                "to": "cdn",
+                "label": "covers"
+              },
+              {
+                "from": "cdn",
+                "to": "files",
+                "label": "covers it lacks"
+              },
+              {
+                "from": "br",
+                "to": "lb",
+                "label": "calls"
+              },
+              {
+                "from": "lb",
+                "to": "app",
+                "label": "one server each"
+              },
+              {
+                "from": "app",
+                "to": "ses",
+                "label": "who is this?"
+              },
+              {
+                "from": "app",
+                "to": "db",
+                "label": "one query a call"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-two-million-users",
+      "title": "Two million users",
+      "md": "The third server was much easier than the second. Nothing had to move, and the balancers got one more name on their list. So whenever the calls ask for another, the team adds one, and at two million users there are six.\n\nHere is the busiest second of an ordinary evening at that size, in raw readings, as a dashboard would give them to you. Work out for yourself how full each one is. The team still plans to use at most 70% of any limit.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The busiest second at 2,000,000 users",
+          "columns": [
+            "Gauge",
+            "What arrives",
+            "Its limit"
+          ],
+          "rows": [
+            [
+              "The cover files' link",
+              "0.72 Gbps of covers the CDN lacked",
+              "1 Gbps"
+            ],
+            [
+              "Each of the six app servers",
+              "about 310 calls a second",
+              "500 a second"
+            ],
+            [
+              "The database",
+              "about 1,859 queries a second",
+              "5,000 a second"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-two-million",
+        "form": "pick",
+        "prompt_md": "Readers keep arriving. Which one change does this dashboard ask for now?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "A seventh app server, so that each one has fewer calls to answer",
+              "why_md": "They stand at 310 of 500, which is 0.62. A seventh would make that 0.53, and nothing asks for it yet.",
+              "misconception": "mc-more-servers-fix-all"
+            },
+            {
+              "id": "b",
+              "md": "A second database, because every call ends in a query there",
+              "why_md": "It gets 1,859 of a possible 5,000, which is 0.37. It has the most room of the three.",
+              "misconception": "mc-shard-first"
+            },
+            {
+              "id": "c",
+              "md": "A bigger link for the machine that keeps the cover files",
+              "why_md": "0.72 of 1 Gbps is just past the 70% the team plans to. The other two are inside it.",
+              "correct": true
+            },
+            {
+              "id": "d",
+              "md": "Nothing yet, because every reading is below its limit",
+              "why_md": "They are all below their limits. But the team plans to 70%, and one has passed that.",
+              "misconception": "mc-under-limit-nothing"
+            }
+          ]
+        }
+      },
+      "after_md": "A bigger link for the cover files: 0.72 of it is in use, and the plan stops at 0.7. The app servers are at 0.62 and the database at 0.37.\n\nIt's odd to meet the covers again, when the CDN had dealt with them. But it answers nineteen in twenty, and the twentieth comes home. With enough readers, one in twenty is a lot of covers. A gauge you have relieved can fill again, so read all of them every time.\n\nSo the covers move to a file store with a 10 Gbps link (supposed), and 0.72 Gbps is 0.072 of it. The price is a move, a bigger bill, and a link that is nearly empty for now."
+    },
+    {
+      "id": "s-two-boxes-no-gauge-asked-for",
+      "title": "Two things no gauge asked for",
+      "md": "Not everything answers a gauge. As its code grew, Bookbay split into five services, and each had to check who was calling. A gateway took over that check, in two copies, each able to carry every call (*API gateways*). Nothing was full. One job was being done five times. The price: every call now leans on the gateway.\n\nThe limit on partners has another reason. Bookbay's own readers grow steadily. A partner's script can loop without warning, and one loop can send a supposed 2,000 calls a second: six more app servers' worth. With 100 calls a minute allowed on each key, the gateway holds it to 1.667 a second on average. The price: a busy partner is sometimes refused.\n\nIt also puts a bound on all 800 keys together: 80,000 calls a minute, 1,333 a second on average. Today they send 219 (supposed). So you size for 219, and you know the worst it could become."
+    },
+    {
+      "id": "s-where-21719-requests-go",
+      "title": "Where 21,719 requests go",
+      "layout": "wide",
+      "md": "Now the full evening: four million users, 1,500 pages a second. Browsers send 18,000 cover requests. They also send 3,500 calls: two a page on average (supposed), which is 3,000, and 500 from the rest of the app. Partners send 219 more. That makes 21,719 requests a second, a number to frighten a meeting with. No box ever sees it.\n\nFollow them in. The CDN takes all 18,000 cover requests and asks the file store for the 900 it lacks, 1.44 Gbps, which is 0.144 of the store's link. The covers end there. The calls go to the gateway, 3,719 of them. Reading one takes a supposed 0.2 ms, so all of them take about three quarters of one core, which either copy could do alone. The app servers get what the gateway passes on, and the database gets one query for each.\n\nSo every box has its own number: whatever the box before it let through.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-full-path",
+          "kind": "architecture",
+          "title": "Bookbay's busiest second, 4,000,000 users",
+          "caption_md": "Each arrow carries what the box before it let through. The services' own balancers, between the gateway and the app servers, are left out to keep the picture readable.",
+          "alt": "Browsers send 18,000 cover requests a second to a CDN, which asks the file store for 900. Browsers send 3,500 calls a second and partner sites 219 to a gateway of two copies. The gateway passes 3,719 calls a second to the app servers, which use a shared store for sign-ins and send 3,719 queries a second to the database.",
+          "spec": {
+            "nodes": [
+              {
+                "id": "br",
+                "type": "client",
+                "label": "Browsers"
+              },
+              {
+                "id": "pt",
+                "type": "external",
+                "label": "Partner sites"
+              },
+              {
+                "id": "cdn",
+                "type": "cdn",
+                "label": "CDN"
+              },
+              {
+                "id": "files",
+                "type": "store",
+                "label": "File store",
+                "sub": "10 Gbps link"
+              },
+              {
+                "id": "gw",
+                "type": "server",
+                "label": "Gateway ×2",
+                "sub": "checks, counts partners"
+              },
+              {
+                "id": "app",
+                "type": "server",
+                "label": "App servers",
+                "sub": "five services together"
+              },
+              {
+                "id": "ses",
+                "type": "store",
+                "label": "Shared store"
+              },
+              {
+                "id": "db",
+                "type": "db",
+                "label": "Database"
+              }
+            ],
+            "edges": [
+              {
+                "from": "br",
+                "to": "cdn",
+                "label": "18,000 covers/s"
+              },
+              {
+                "from": "cdn",
+                "to": "files",
+                "label": "900 covers/s"
+              },
+              {
+                "from": "br",
+                "to": "gw",
+                "label": "3,500 calls/s"
+              },
+              {
+                "from": "pt",
+                "to": "gw",
+                "label": "219 calls/s"
+              },
+              {
+                "from": "gw",
+                "to": "app",
+                "label": "3,719 calls/s"
+              },
+              {
+                "from": "app",
+                "to": "ses",
+                "label": "sign-ins"
+              },
+              {
+                "from": "app",
+                "to": "db",
+                "label": "3,719 queries/s"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-how-many-app-servers",
+      "title": "How many app servers?",
+      "md": "Size the app servers for that evening yourself. One app server can answer at most 500 calls a second, and the team plans to use 70% of that. The five services are counted together here, as one group.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-app-servers",
+        "form": "number",
+        "prompt_md": "At the busiest second, 21,719 requests leave browsers and partner sites. How many app servers does Bookbay need?",
+        "spec": {
+          "typed": true,
+          "answer": 11,
+          "unit": "app servers",
+          "tolerance": 0,
+          "common_wrong": [
+            {
+              "value": 63,
+              "why_md": "That divides all 21,719. Which of those requests ever reach an app server?"
+            },
+            {
+              "value": 10,
+              "why_md": "The calls need 10.6 servers' worth, and ten is less than that. A count of machines rounds up."
+            },
+            {
+              "value": 8,
+              "why_md": "That fills every server to its limit of 500. The team plans to 70% of it."
+            },
+            {
+              "value": 44,
+              "why_md": "That sends the covers to the app servers too, and fills each one to its limit."
+            }
+          ]
+        },
+        "explain_md": "Start from the arrow that points at this box."
+      },
+      "after_md": "11 app servers. Only the calls arrive there, 3,719 a second. Each server is planned at 500 × 0.7 = 350, and 3,719 ÷ 350 = 10.6, so 11.\n\nIf you got 63, you divided the number at the front door, and Bookbay would be paying for 52 servers to wait for covers that never come. The mistake to remember: size a box from what reaches it.\n\nAnd if one of the eleven dies? Ten are left with 372 calls each, over the plan and well under the limit of 500. So the evening goes on. That room is what the other 30% is for. A team that wants to stay inside the plan even then buys a twelfth."
+    },
+    {
+      "id": "s-the-gauge-nothing-has-touched",
+      "title": "The gauge nothing has touched",
+      "layout": "wide",
+      "sitting": {
+        "title": "What still fills up",
+        "recap_md": "At four million users each box is sized from what reaches it: the CDN takes the covers, the file store the 900 a second it lacks, and 11 app servers the 3,719 calls. Each call becomes one query to a database that can answer 5,000 a second. The plan for every box stops at 70%."
+      },
+      "md": "Here is the whole climb in one picture. The covers' link fills, gets relief and drops, twice. The app servers do the same, once for each server added. The database's line only goes up. No box in this lesson took a single query off it, so it grew with the readers, to 3,719 a second tonight: 0.74 of its 5,000. It passed the plan at about 3.76 million users.\n\nThat is no emergency. Past the plan is not past the limit, and tonight every query gets its answer. But its runway is used up.\n\nWhy not do what worked for the app servers? They could be copied because they remember nothing. Remembering is the database's whole job. If two databases each sell the last copy of a book, somebody has to decide who gets it, and keeping them in agreement is real work. A bigger machine buys time, and is often a sensible first step. It is still one machine.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-the-climb",
+          "kind": "chart",
+          "title": "How full each gauge is as Bookbay grows",
+          "caption_md": "Every drop is something the team added. The database's line has no drop in it.",
+          "alt": "A line chart from zero to four million users. The covers' link climbs to 0.7 at about a tenth of a million users, drops when the CDN arrives, climbs to 0.72 at two million and drops again with a bigger link. Each app server's line is a saw-tooth that never passes 0.7. The database's line climbs steadily, passes 0.7 at about 3.76 million users and ends at 0.744.",
+          "spec": {
+            "type": "line",
+            "x": {
+              "label": "Users",
+              "unit": "million",
+              "min": 0,
+              "max": 4
+            },
+            "y": {
+              "label": "Share of its limit",
+              "unit": "of the limit",
+              "min": 0,
+              "max": 1
+            },
+            "series": [
+              {
+                "label": "Covers' link",
+                "points": [
+                  [
+                    0,
+                    0
+                  ],
+                  [
+                    0.097,
+                    0.7
+                  ],
+                  [
+                    0.097,
+                    0.035
+                  ],
+                  [
+                    2,
+                    0.72
+                  ],
+                  [
+                    2,
+                    0.072
+                  ],
+                  [
+                    4,
+                    0.144
+                  ]
+                ]
+              },
+              {
+                "label": "Each app server",
+                "points": [
+                  [
+                    0,
+                    0
+                  ],
+                  [
+                    0.376,
+                    0.7
+                  ],
+                  [
+                    0.376,
+                    0.35
+                  ],
+                  [
+                    0.753,
+                    0.7
+                  ],
+                  [
+                    0.753,
+                    0.467
+                  ],
+                  [
+                    1.129,
+                    0.7
+                  ],
+                  [
+                    1.129,
+                    0.525
+                  ],
+                  [
+                    1.506,
+                    0.7
+                  ],
+                  [
+                    1.506,
+                    0.56
+                  ],
+                  [
+                    1.882,
+                    0.7
+                  ],
+                  [
+                    1.882,
+                    0.583
+                  ],
+                  [
+                    2.259,
+                    0.7
+                  ],
+                  [
+                    2.259,
+                    0.6
+                  ],
+                  [
+                    2.635,
+                    0.7
+                  ],
+                  [
+                    2.635,
+                    0.612
+                  ],
+                  [
+                    3.012,
+                    0.7
+                  ],
+                  [
+                    3.012,
+                    0.622
+                  ],
+                  [
+                    3.388,
+                    0.7
+                  ],
+                  [
+                    3.388,
+                    0.63
+                  ],
+                  [
+                    3.765,
+                    0.7
+                  ],
+                  [
+                    3.765,
+                    0.636
+                  ],
+                  [
+                    4,
+                    0.676
+                  ]
+                ]
+              },
+              {
+                "label": "Database",
+                "points": [
+                  [
+                    0,
+                    0
+                  ],
+                  [
+                    4,
+                    0.744
+                  ]
+                ]
+              },
+              {
+                "label": "The plan, 70%",
+                "points": [
+                  [
+                    0,
+                    0.7
+                  ],
+                  [
+                    4,
+                    0.7
+                  ]
+                ]
+              }
+            ],
+            "annotations": [
+              {
+                "x": 0.097,
+                "y": 0.7,
+                "label": "the CDN"
+              },
+              {
+                "x": 2,
+                "y": 0.72,
+                "label": "a bigger link"
+              },
+              {
+                "series": "Database",
+                "x": "end",
+                "label": "tonight"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-say-it-one-machine-to-millions",
+      "title": "Say it: from one machine to four million",
+      "md": "Your turn. The interviewer has the same numbers you do, and stops you whenever a box arrives without one. Say it as you would aloud, then meet the follow-up. A price here is whatever a box costs you: money, work, a new risk, or another company in the path.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-say-the-climb",
+        "form": "open",
+        "prompt_md": "\"Take Bookbay from one machine to four million users. What do you add, in what order, and which number makes you add it? Then tell me what is left to worry about.\" Give a price for at least two of the things you add.",
+        "spec": {
+          "lines": 8,
+          "rubric": [
+            {
+              "id": "start",
+              "md": "Starts from one machine and adds nothing until a gauge nears its ceiling."
+            },
+            {
+              "id": "first-boxes",
+              "md": "Adds the CDN because covers fill the link, then app servers because calls fill the app, each with its number."
+            },
+            {
+              "id": "brings",
+              "md": "Says what the second server brings: balancers, and sign-ins, files and records moved where both can reach them."
+            },
+            {
+              "id": "size",
+              "md": "Sizes the app servers from the calls that reach them: 11 from 3,719, not 63 from 21,719."
+            },
+            {
+              "id": "left",
+              "md": "Ends at the database, past its plan and inside its limit. Gives a price, in money or not, for two boxes."
+            }
+          ],
+          "model_md": "I'd start with one machine, because at forty thousand users nothing is near its ceiling. The link fills first, at about 97,000 users, and covers are what fill it, so they go to a CDN. That puts another company in the path, and old covers linger after a change. Next the app fills, at about 376,000. The second server costs more than a server: I need balancers, and sign-ins, files and records have to move where both can reach them. After that I add one whenever the calls ask. Near two million, the CDN's misses fill the old link, so covers get a file store with a bigger one. A gateway takes the token check, and a limit on each key puts a bound on partners. At four million, 3,719 calls a second reach the app servers, so 11. What's left is the database: past its plan, inside its limit, and nothing I added touches it.",
+          "pushback": {
+            "md": "I can get you twenty more app servers on Monday. Would that settle it?",
+            "model_md": "No, because the app servers aren't what is full. Eleven of them take 338 calls each against a plan of 350. With thirty-one they'd take 120 each, and the database would still get 3,719 queries a second, because queries come from readers and not from servers. I'd accept one of the twenty: with twelve, losing one leaves the rest inside the plan. For the database I'd first find out what those queries are, and how many only read. While we work on that, I'd get a price for a bigger database machine to buy some time."
+          }
+        }
+      }
+    },
+    {
+      "id": "s-your-first-path-beside-the-numbers",
+      "title": "Your first path, beside the numbers",
+      "layout": "wide",
+      "md": "Here is the path you wrote at the start, or take out the paper. Beside it is the path the numbers built. Go down the table and stop at each row that differs from yours.\n\nIf a row is missing from yours, which gauge would have told you? If you have a box the table doesn't, it may still be right. A box needs a number, or a reason like the gateway's. Find the one that asks for yours, and if you can't, leave the box out until something does. And wherever you wrote a question mark, try to fill it in now.\n\nThen look at the last row. It has a number and no box. That relief takes months to build, so it has to start while there's still room below the limit.",
+      "blocks": [
+        {
+          "type": "carried",
+          "title": "Your first path",
+          "turns": [
+            "tn-first-path"
+          ]
+        },
+        {
+          "type": "compare",
+          "title": "The path the numbers built",
+          "columns": [
+            "When",
+            "What asked for it",
+            "What was added",
+            "What it costs"
+          ],
+          "rows": [
+            [
+              "97,000 users",
+              "covers filled the link",
+              "a CDN",
+              "another company in the path; old covers linger"
+            ],
+            [
+              "376,000 users",
+              "calls filled the app",
+              "app servers, balancers in front",
+              "sign-ins, files and records had to move out"
+            ],
+            [
+              "1.9 million users",
+              "the CDN's misses filled the old link",
+              "a file store, 10 Gbps link",
+              "a move, and a bigger bill"
+            ],
+            [
+              "After the split into services",
+              "five services repeated one check",
+              "a gateway, two copies",
+              "every call now leans on it"
+            ],
+            [
+              "Before a script loops",
+              "one key could send any amount",
+              "a limit on each partner key",
+              "a busy partner is sometimes refused"
+            ],
+            [
+              "3.76 million users",
+              "queries filled the database",
+              "nothing yet",
+              "the second half of this course"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-what-the-first-half-built",
+      "title": "What the first half built",
+      "md": "That is the end of the first half of this course. It began with a browser looking for an address. Now you can take a shop from one machine to four million users and say, at every box, what asked for it, what it costs and how far it gets you. Drawing boxes was never the hard part. Knowing when not to add one was.\n\nOne gauge is still climbing, and the second half starts from it. There are three things to try, and each gets its own lessons. Keep common answers somewhere quick, so the database isn't asked again. Let copies of it share the reading. Or split the records, so that no single machine holds them all. *Cache hits, misses and hit ratio* opens the first.\n\nBefore that, the capstone hands you Bookbay with bigger plans and a new dashboard. The numbers are different, so read every gauge before you add anything."
+    }
+  ],
+  "recap": {
+    "ask": "You're asked to take one machine to millions of users. How do you decide each step?",
+    "points": [
+      "Find the shortest runway, relieve that gauge, name the price, then read every gauge again.",
+      "Size each box from what the box before it lets through.",
+      "Parts that remember nothing can be copied. The database remembers, so it is what is left."
+    ],
+    "pitfall": "Sizing every box from the front-door number, or adding app servers when something else is full."
+  },
+  "deeper": [
+    {
+      "title": "What if covers counted as calls too?",
+      "md": "We counted covers on the link only. An interviewer may say that the machine has to answer those requests as well. Then at 40,000 users it gets 180 covers and 37.2 calls, about 217 requests a second, 0.43 of its 500. Now the app fills before the link, at about 64,000 users. The first box is still the CDN, because covers are most of those requests too. So the reason changed and the box didn't. Say what you count before you give a ratio, and be ready to count it the other way."
+    },
+    {
+      "title": "Sizing service by service",
+      "md": "Eleven app servers is the answer for five services counted as one group. Counted apart, each service rounds up on its own. Catalog gets the 1,500 calls from pages and the 219 from partners, 1,719 a second, which is 5 instances at 350. Bookbay runs catalog on six instances, one to spare. If the other four shared the remaining 2,000 evenly, each would get 500 and need 2, so 8 more. That is 13 by this sum and not 11, because there are five roundings where there was one. With catalog's spare copy it is 14. Small services often run two copies for another reason, so that one can fail."
+    },
+    {
+      "title": "If every partner used its whole limit",
+      "md": "Then partners send 1,333 calls a second on average over that minute, and the app servers get 4,833. That is 14 servers. The database gets the same 4,833, which is 0.97 of its limit: far past the plan and still just inside. So the limit does its work. The worst minute partners can cause is one you can write down beforehand, and Bookbay would get through it with very little room."
+    },
+    {
+      "title": "When one region is not enough",
+      "md": "Everything here runs in one region. Two things can ask for a second one, and neither is a gauge on this dashboard. Readers far away wait for every API call to cross an ocean, and no CDN can answer those for them. And a fault that takes the region takes the shop. A second region means a second copy of the records, and the two have to be kept in agreement with an ocean between them. That is why a design reaches for it late."
+    },
+    {
+      "title": "Saying it when you are interrupted",
+      "md": "Each step fits in four short parts: what is full, at how many users, what you add, what it costs. \"The link is full at 97,000 users, so covers go to a CDN, and then another company is in the path.\" If you're stopped with \"where does 500 come from?\", say so plainly: \"I supposed it. On a real machine I'd test it. If it's 1,000, the second server comes at twice the users. With other limits the order itself could change.\" An answer that says which number it hangs on is stronger than one that sounds certain."
+    }
+  ],
+  "exit_ticket": [
+    "sd-scale-to-millions/exit-1",
+    "sd-scale-to-millions/exit-2",
+    "sd-scale-to-millions/exit-3",
+    "sd-scale-to-millions/exit-4",
+    "sd-scale-to-millions/exit-5"
   ],
   "depth_threads": [
     {
@@ -413,63 +1078,340 @@
       "status": "stub"
     }
   ],
-  "schema": "adhy.topic/2",
-  "id": "sd-scale-to-millions",
-  "version": 1,
-  "title": "Assembling the request path for millions of users",
-  "size": "standard",
-  "est_min": 28,
-  "kcs": [
+  "anticipated_doubts": [
     {
-      "id": "kc-scaling-path",
-      "version": 1,
-      "statement": "A typical web app scales in steps, each taken only when a measured bottleneck demands it: single server, then a separate database, then a load balancer over several stateless app servers, then a CDN for static assets, then caching, read replicas and sharding."
+      "id": "d-build-it-all-now",
+      "beat": "b-lesson",
+      "question": "Why not build all of it at the start?",
+      "match": [
+        "build it all now",
+        "do it once",
+        "why wait",
+        "why not sooner"
+      ],
+      "answer_md": "Every box has to be paid for, set up, watched and understood from its first day, and at forty thousand users it would have almost nothing to do. You would also be guessing which box you'll need, and the guess is often wrong. One habit is worth having early because it costs so little: don't let an app server remember anything. It makes the second server far easier.",
+      "deeper_md": "You don't buy a bus for a family of three because you might have visitors one day.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "A box needs a reason",
+        "md": "A box that no gauge and no promise asks for still costs money and attention from its first day.",
+        "verify": {
+          "id": "q-br-build-now",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-next-box-from-gauges"
+          ],
+          "prompt_md": "A team adds a box that nothing on its dashboard asks for. What has it bought?",
+          "options": [
+            {
+              "id": "a",
+              "md": "a bill and one more box to watch",
+              "correct": true,
+              "why_md": "Right: it is paid for and looked after from its first day, and nothing was full."
+            },
+            {
+              "id": "b",
+              "md": "room for far more users than the team will reach",
+              "correct": false,
+              "why_md": "A box only relieves the gauge it was added for. If nothing was full, there was nothing to relieve."
+            },
+            {
+              "id": "c",
+              "md": "protection from every failure the site could have",
+              "correct": false,
+              "why_md": "A box protects against what it was built for. This one was built for no gauge or promise at all."
+            }
+          ]
+        }
+      }
     },
     {
-      "id": "kc-request-path-order",
-      "version": 1,
-      "statement": "On a scaled request path, the client resolves DNS, fetches static assets from the CDN, and sends API calls through a load balancer or API gateway, where rate limits apply, to stateless application servers."
+      "id": "d-single-point",
+      "beat": "b-lesson",
+      "question": "Isn't one machine a single point of failure?",
+      "match": [
+        "single point of failure",
+        "what if it dies",
+        "why not two from the start"
+      ],
+      "answer_md": "Yes. If it stops, the shop stops. Whether that matters is a promise, not a gauge. If the card says 99.9% with no single point of failure, the second machine comes at once, however empty the first one is. Bookbay at forty thousand users had no such line, so it waited.",
+      "deeper_md": "Ask two questions of every box: is something full, or did we promise something?",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Full, or promised",
+        "md": "A second machine can be asked for by a reading or by a promise. Ask both questions before adding one.",
+        "verify": {
+          "id": "q-br-promise",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-next-box-from-gauges"
+          ],
+          "prompt_md": "A small site has not promised to stay up when one machine fails, and nothing on it is near its limit. Is one machine wrong?",
+          "options": [
+            {
+              "id": "a",
+              "md": "No, since nothing is full and nothing was promised",
+              "correct": true,
+              "why_md": "Right: a second machine needs a reading or a promise to ask for it."
+            },
+            {
+              "id": "b",
+              "md": "Yes, because one machine is always a single point of failure",
+              "correct": false,
+              "why_md": "It is a single point, but that only matters if the site promised more than that."
+            },
+            {
+              "id": "c",
+              "md": "Yes, because every site needs two machines from its first user",
+              "correct": false,
+              "why_md": "Nothing makes that a rule. A promise or a reading has to ask for the second."
+            }
+          ]
+        }
+      }
     },
     {
-      "id": "kc-tier-load",
-      "version": 1,
-      "statement": "Each tier is sized only for the traffic that reaches it: if 80% of 50,000 peak requests/s are static assets served at a 95% CDN hit ratio, the origin sees 10,000 API QPS plus 2,000 asset misses."
+      "id": "d-why-70",
+      "beat": "b-lesson",
+      "question": "Why 70%?",
+      "match": [
+        "why 70",
+        "ceiling",
+        "why not 100",
+        "why seventy"
+      ],
+      "answer_md": "It is the team's choice, not a law. Work arrives in bursts, and a server near its limit makes calls wait. The room also covers a machine that dies: its calls land on the others. A team with steadier traffic might plan to 80%, and one that must never be slow might plan to 50%. Say your figure aloud and use it everywhere.",
+      "deeper_md": "Leave space at the table for the guest who wasn't expected.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "A plan keeps room",
+        "md": "The limit is what a box can do. The plan is what the team asks of it, so that bursts and a lost machine fit.",
+        "verify": {
+          "id": "q-br-70",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-next-box-from-gauges"
+          ],
+          "prompt_md": "Why does a team plan to a share of a limit, not all of it?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Bursts and a lost machine need room",
+              "correct": true,
+              "why_md": "Right: the spare share is for work that arrives together and for calls a dead machine leaves behind."
+            },
+            {
+              "id": "b",
+              "md": "A machine breaks as soon as it passes 70% of its limit",
+              "correct": false,
+              "why_md": "Nothing happens at 70%. It is a choice the team makes, and it can choose another figure."
+            },
+            {
+              "id": "c",
+              "md": "Seventy percent is a law of how servers work, the same everywhere",
+              "correct": false,
+              "why_md": "It is a team's own figure, and steadier work can use a higher one."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-grows-faster",
+      "beat": "b-lesson",
+      "question": "What if one kind of load grows faster than the users?",
+      "match": [
+        "grows faster",
+        "not in step",
+        "partners grow"
+      ],
+      "answer_md": "Then each gauge needs its own growth. Work out when each one fills from how fast its own load grows, and compare dates instead of users. A gauge that is half empty can still fill first if its load doubles every few months.",
+      "deeper_md": "A small bucket under a fast tap fills before a big one under a slow tap.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Dates, not only users",
+        "md": "When loads grow at different speeds, the runway is a date, not a number of users.",
+        "verify": {
+          "id": "q-br-faster",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-next-box-from-gauges"
+          ],
+          "prompt_md": "One gauge is half full and its load doubles every few months. The others barely grow. Which may fill first?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The half-full one, growing fastest",
+              "correct": true,
+              "why_md": "Right: how fast a load grows can matter more than how full it is today."
+            },
+            {
+              "id": "b",
+              "md": "Whichever is fullest today, always",
+              "correct": false,
+              "why_md": "Today's reading is only half of it. The speed of growth decides when it fills."
+            },
+            {
+              "id": "c",
+              "md": "None of them, since all are under their limits",
+              "correct": false,
+              "why_md": "Under the limit today says nothing about a load that doubles every few months."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-where-balancers",
+      "beat": "b-lesson",
+      "question": "Where are the balancers in the last picture?",
+      "match": [
+        "where are the balancers",
+        "load balancer missing",
+        "gateway vs balancer"
+      ],
+      "answer_md": "Each service still has its own, between the gateway and its app servers. The picture leaves them out so it can be read. The gateway chooses the service, and that service's balancers choose which copy answers.",
+      "deeper_md": "The gateway picks the department. The balancer picks the clerk.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Two choices, two boxes",
+        "md": "One call makes two choices: which service, then which copy of it. Different boxes make them.",
+        "verify": {
+          "id": "q-br-two-choices",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-tier-load"
+          ],
+          "prompt_md": "In Bookbay's path, which box chooses the service and which chooses the copy that answers?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Gateway picks service, balancer picks copy",
+              "correct": true,
+              "why_md": "Right: the gateway reads where a call is going, and the service's balancers pick one copy."
+            },
+            {
+              "id": "b",
+              "md": "Balancer picks service, gateway picks copy",
+              "correct": false,
+              "why_md": "It is the other way round. The gateway knows the services, and each balancer knows one service's copies."
+            },
+            {
+              "id": "c",
+              "md": "The gateway chooses both, and balancers only watch",
+              "correct": false,
+              "why_md": "The balancers choose the copy. The gateway stops at the service."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-no-numbers",
+      "beat": "b-lesson",
+      "question": "What if the interviewer gives me no limits?",
+      "match": [
+        "no numbers given",
+        "what limit do i use",
+        "how do i know 500"
+      ],
+      "answer_md": "Ask once. If the answer is \"you decide\", suppose a round number, say that you are supposing it, and say what would change if it were twice as big. The method is the same whatever the number is, and that is what is being marked.",
+      "deeper_md": "Pick a number, label it, and keep using it.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Suppose it aloud",
+        "md": "An unknown limit is no reason to stop. A labelled supposition keeps the method going.",
+        "verify": {
+          "id": "q-br-suppose",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-next-box-from-gauges"
+          ],
+          "prompt_md": "An interviewer gives no limit for an app server. What is a good first move?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Ask once, then suppose a round number, aloud",
+              "correct": true,
+              "why_md": "Right: a labelled supposition lets the method run, and you can say what a different number would change."
+            },
+            {
+              "id": "b",
+              "md": "Decline to answer until real testing has been done",
+              "correct": false,
+              "why_md": "Nobody can test in an interview. The method is what is being marked."
+            },
+            {
+              "id": "c",
+              "md": "Quote the figure a famous company is said to use",
+              "correct": false,
+              "why_md": "That figure belongs to another company's machines. A supposed round number, said aloud, is honest."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-what-is-a-gauge",
+      "beat": "b-lesson",
+      "question": "What is a gauge on a real system?",
+      "match": [
+        "dashboard",
+        "how do i measure",
+        "metrics",
+        "what is a gauge"
+      ],
+      "answer_md": "Something you can read at the busiest minute: bits a second leaving a link, calls a second and processor use on a server, queries a second and waiting time on a database. Find each one's limit by testing, or from the size you bought. Then divide.",
+      "deeper_md": "It's the needle on the dial. You also have to know where the red part starts.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "A reading needs a limit",
+        "md": "A reading alone says little. Divided by its limit it becomes a share the team can compare with its plan.",
+        "verify": {
+          "id": "q-br-reading",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-next-box-from-gauges"
+          ],
+          "prompt_md": "A database answers 900 queries a second at the peak. What do you need before you can say how full it is?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Its limit, from testing or what was bought",
+              "correct": true,
+              "why_md": "Right: 900 means little until it is divided by what the machine can answer."
+            },
+            {
+              "id": "b",
+              "md": "The number of users on the site that evening",
+              "correct": false,
+              "why_md": "Users help with growth, but how full it is needs the machine's own limit."
+            },
+            {
+              "id": "c",
+              "md": "A second database to compare the reading with",
+              "correct": false,
+              "why_md": "Another machine would have its own limit. This one's limit is what the reading divides by."
+            }
+          ]
+        }
+      }
     }
   ],
-  "mode_hint": "prediction",
-  "requires": [
-    "sd-cdn",
-    "sd-load-balancers",
-    "sd-stateless-services"
-  ],
-  "suggests": [
-    "sd-api-gateway",
-    "sd-rate-limiting"
-  ],
-  "confusable_with": [],
-  "introduces": [
-    "scaling path"
-  ],
-  "uses": [
-    "dns",
-    "cdn",
-    "cdn hit ratio",
-    "load balancer",
-    "api gateway",
-    "rate limiting",
-    "stateless service",
-    "peak qps",
-    "bottleneck",
-    "high-level design",
-    "read-to-write ratio"
-  ],
   "problem_ideas": [
-    "Given 1,000 users today and 10 million in a year, list the scaling steps in order and the signal that triggers each",
-    "Compute origin QPS when 70% of 30,000 peak requests/s are images at a 90% CDN hit ratio",
-    "Draw the full request path for a photo-sharing app and label which tier terminates TLS",
-    "App servers handle 2,000 QPS each and must take the origin load above: how many nodes with 30% headroom?",
-    "A design jumps straight to sharding at 500 QPS: critique it as an interviewer would",
-    "Trace one request end to end and estimate the latency of each hop from known round trip times"
+    "Given readings of a link, an app and a database at 30,000 users and a growth forecast, find which fills first and at how many users",
+    "A CDN takes nine tenths of the load off a link: recompute every gauge's runway and say what fills next",
+    "Size the app servers for a site from the calls that reach them, with a CDN in front and a limit on partner keys",
+    "A team plans a second app server: list what has to move or arrive with it, and what each costs",
+    "Read a dashboard at two million users and decide the one change it asks for, or none",
+    "Take a site from one machine to a million users aloud, with the number that makes you add each box"
   ],
   "sources": [
     {
@@ -481,16 +1423,11 @@
       "entry": "how-to-approach-a-system-design-intervie/step-4-scale-the-design"
     }
   ],
-  "mode": "prediction",
-  "exit_ticket": [
-    "sd-scale-to-millions/exit-1",
-    "sd-scale-to-millions/exit-2",
-    "sd-scale-to-millions/exit-3"
-  ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-scale-to-millions"
+    "origin": "static",
+    "job": "sd-u7-build-sd-scale-to-millions",
+    "note": "Rebuilt as a screen lesson from design.md with lead-rulings-design.md (RL-1 to RL-6 and the DeepSeek read), sd-u7-protect-assemble, teach-first, 2026-12-16. The old topic was a v1 lesson with a hook, no screens and 17 items."
   },
   "parts": [
     {
@@ -501,72 +1438,343 @@
           "id": "b-lesson",
           "title": "Assembling the request path for millions of users",
           "kcs": [
-            "kc-scaling-path",
-            "kc-request-path-order",
-            "kc-tier-load"
+            "kc-next-box-from-gauges",
+            "kc-tier-load",
+            "kc-what-fills-next"
           ],
-          "est_minutes": 25,
+          "est_minutes": 31,
           "blocks": [
             {
-              "id": "blk-sd-scale-to-millions-hook-01",
-              "block": {
-                "type": "prose",
-                "md": "A photo app peaks at 50,000 requests per second. 80% of them fetch images and other static files, and a CDN (a network of servers near users) answers 95% of those. The rest are API calls. How many requests per second reach your own servers?"
-              }
-            },
-            {
-              "id": "blk-sd-scale-to-millions-hook-02",
+              "id": "blk-sd-scale-to-millions-recall-01",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-origin",
-                "form": "number",
-                "prompt_md": "How many requests per second reach your own servers?",
+                "id": "tn-recall-misses",
+                "form": "pick",
+                "prompt_md": "A shop's CDN answers 90% of 4,000 picture requests a second from its own copies. How many a second does the shop's own machine still have to answer?",
                 "spec": {
-                  "min": 0,
-                  "max": 50000,
-                  "step": 500,
-                  "unit": "requests/s",
-                  "start": 25000,
-                  "answer": 12000,
-                  "tolerance": 500
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "None at all",
+                      "why_md": "It has the originals. Whatever the CDN has no copy of, it asks the shop for."
+                    },
+                    {
+                      "id": "b",
+                      "md": "About 3,600 a second",
+                      "why_md": "Those are the ones the CDN answers. The shop gets the rest."
+                    },
+                    {
+                      "id": "c",
+                      "md": "About 400 a second",
+                      "why_md": "Yes. One in ten has no copy yet, and those come home.",
+                      "correct": true
+                    }
+                  ]
                 },
-                "explain_md": "Static: 50,000 × 0.8 = 40,000, and 5% of those miss the CDN: 2,000. API calls: 50,000 × 0.2 = 10,000. Together 12,000."
+                "explain_md": "Ask which requests the CDN has no copy for, and where those go."
               }
             },
             {
-              "id": "blk-sd-scale-to-millions-hook-03",
+              "id": "blk-sd-scale-to-millions-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-two-servers",
+                "form": "pick",
+                "prompt_md": "A site goes from one app server to two. Each server keeps its readers' sign-ins in its own memory. What will a reader notice?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Some clicks treat them as signed out",
+                      "why_md": "Yes. The other server has never heard of them.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Every page now takes twice as long",
+                      "why_md": "Each click still goes to one server. It's what that server knows that matters."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Nothing, because both servers run the same code",
+                      "why_md": "The code is the same. What each one remembers is not."
+                    }
+                  ]
+                },
+                "explain_md": "Think about what each server holds that the other does not."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-the-path-you-would-draw-today-01",
               "block": {
                 "type": "prose",
-                "md": "The **scaling path** is the order in which a web app adds parts as it grows: one server, then a separate database, load balancer, CDN, caching and ways to spread the database, each added when a measured bottleneck demands it."
+                "title": "The path you would draw today",
+                "md": "*Rate limiting: why and where* ended on a thread: protect, bound the load, size from the bound. This lesson follows it along the whole of Bookbay's path, which by now you could draw: a CDN, a gateway, balancers, servers that remember nobody. The harder question, and the one an interviewer asks next, is why each box is there, and why not sooner.\n\nSo we'll go back to one machine with forty thousand users and let the shop grow to today's four million. At each stop a number will say that something is full. We add one thing, say what it costs, and look at all the numbers again.\n\nFirst put down the path you would draw today. Give it a minute and don't tidy it. Nobody marks it, and it comes back at the end, when you can hold it against the numbers."
               }
             },
             {
-              "id": "blk-sd-scale-to-millions-request-path-splits-01",
+              "id": "blk-sd-scale-to-millions-the-path-you-would-draw-today-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-first-path",
+                "form": "open",
+                "prompt_md": "On paper or here, write Bookbay's path at four million users as arrows: from, to, and what each carries. Beside each box put the number that asked for it, or a question mark if you have none.",
+                "spec": {
+                  "lines": 5,
+                  "rubric": [
+                    {
+                      "id": "arrows",
+                      "md": "Each arrow starts at the box that asks, and says what it carries."
+                    },
+                    {
+                      "id": "two-routes",
+                      "md": "Covers and API calls leave the browser on separate arrows."
+                    },
+                    {
+                      "id": "numbers",
+                      "md": "Every box has a number or a question mark beside it. Question marks are fine here."
+                    }
+                  ],
+                  "model_md": "Here is one honest first try. Browser → CDN: covers, 28.8 Gbps at the peak. CDN → Cover files: the covers it lacks (?). Browser → Gateway: API calls (?). Gateway → App servers: the same calls (?). App servers → Shared store: sign-ins (?). App servers → Database: queries (?). One box has a number and five don't. That is how a drawing made from memory usually looks: sound boxes, and no way to say how many of each, or since when. Keep yours as it is. The numbers are coming."
+                },
+                "carry": "Your first path"
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-one-machine-forty-thousand-users-01",
               "block": {
                 "type": "prose",
-                "title": "One page load splits into two paths",
-                "md": "A browser loads a photo page on the scaled app.\n\n1. It looks up the address of each hostname with DNS.\n2. It fetches images and scripts from the CDN.\n3. It sends API calls to a load balancer or API gateway, where rate limits apply.\n4. Stateless app servers answer them.\n5. The app servers read and write the database."
+                "title": "One machine, forty thousand users",
+                "md": "Suppose Bookbay once had forty thousand users, a hundredth of today's, and one machine did everything: the covers, the shop's code and the database. If it stopped, the shop stopped, and at that size the team could live with that.\n\nOne machine has several limits, each with its own reading at the busiest second. Call them its **gauges**. The link carries bytes out, nearly all of them covers: 15 pages a second, 12 covers on each. The app answers calls: two for each page, and a supposed 7.2 from the rest of the app and from partners. The database answers one query a call. (Handing out a stored picture is light work, so covers count on the link only.)\n\nThe team plans to use at most 70% of any limit, its ceiling. The fullest gauge stands at 0.288, so the right number of boxes to add is none. Each would be one more thing to pay for and look after."
               }
             },
             {
-              "id": "blk-sd-scale-to-millions-request-path-splits-02",
+              "id": "blk-sd-scale-to-millions-one-machine-forty-thousand-users-11",
+              "block": {
+                "type": "compare",
+                "title": "The busiest second at 40,000 users (calls a page, queries a call and all limits are supposed)",
+                "columns": [
+                  "Gauge",
+                  "What arrives",
+                  "Its limit",
+                  "Share of the limit"
+                ],
+                "rows": [
+                  [
+                    "Link",
+                    "180 covers, 0.288 Gbps",
+                    "1 Gbps",
+                    "0.288"
+                  ],
+                  [
+                    "App",
+                    "37.2 calls a second",
+                    "500 a second",
+                    "0.074"
+                  ],
+                  [
+                    "Database",
+                    "37.2 queries a second",
+                    "5,000 a second",
+                    "0.007"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-how-many-users-until-it-fills-01",
+              "block": {
+                "type": "prose",
+                "title": "How many users until it fills?",
+                "md": "A reading tells you about tonight. To plan, you want to know how many users the shop can have before that gauge reaches 70%. Call that its **runway**. In this lesson everything grows in step: twice the users, twice the covers, twice the calls. So the link, at 0.288 with 40,000 users, reaches 0.7 at 40,000 × 0.7 ÷ 0.288, about 97,000 users.\n\nWhat then? More machines would bring more links, but at four million users the covers alone are 28.8 Gbps: 28.8 ÷ 0.7 = 41.1, so 42 links. So look at what fills the gauge, and take that away. Suppose a CDN answers 95% of the cover requests, as in *Content delivery networks*. The link then carries only the misses, a twentieth of what it did.\n\nThe price: another company between you and your readers, old covers that linger after a change, and every cover back at once if the CDN fails."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-the-same-machine-with-a-cdn-01",
+              "block": {
+                "type": "prose",
+                "title": "The same machine, with a CDN",
+                "md": "Here is the dashboard again: the same machine and the same forty thousand users, now with the CDN in front of the covers. Without it, this machine would have reached its first ceiling at about 97,000 users."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-the-same-machine-with-a-cdn-11",
+              "block": {
+                "type": "compare",
+                "title": "The busiest second at 40,000 users, with the CDN",
+                "columns": [
+                  "Gauge",
+                  "What arrives",
+                  "Its limit"
+                ],
+                "rows": [
+                  [
+                    "Link",
+                    "0.0144 Gbps of misses",
+                    "1 Gbps"
+                  ],
+                  [
+                    "App",
+                    "37.2 calls a second",
+                    "500 a second"
+                  ],
+                  [
+                    "Database",
+                    "37.2 queries a second",
+                    "5,000 a second"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-the-same-machine-with-a-cdn-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-after-cdn",
+                "form": "pick",
+                "prompt_md": "Guess first: there are no marks. The link now carries a twentieth of what it did. The team still plans to 70% of every limit. About how many users can this one machine serve before it needs something new?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "About 97,000",
+                      "why_md": "That was the link's ceiling before the CDN. It now has far more room."
+                    },
+                    {
+                      "id": "b",
+                      "md": "About 376,000",
+                      "why_md": "Yes. You looked past the link to what fills next.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "About 1.9 million",
+                      "why_md": "Right for the link. Now ask what the other two gauges read at 1.9 million users.",
+                      "misconception": "mc-box-buys-full-relief"
+                    },
+                    {
+                      "id": "d",
+                      "md": "About 3.8 million",
+                      "why_md": "That is how far the database gets. Something else fills sooner."
+                    }
+                  ]
+                },
+                "explain_md": "The shortest runway is the one that counts."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-the-same-machine-with-a-cdn-04",
+              "block": {
+                "type": "prose",
+                "md": "About 376,000. The natural answer is 1.9 million: a twentieth of the load, so twenty times the users. That is right for the link. But the CDN took covers, and covers were never the app's work. Every call still arrives at this machine. At 40,000 users that is 37.2 a second, and the plan allows 500 × 0.7 = 350, so the app reaches its ceiling at 40,000 × 350 ÷ 37.2, about 376,000 users. The CDN made the link twenty times lighter and bought the shop not quite four times the users. A box relieves the gauge it was added for, and takes you only as far as the next one."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-three-runways-before-and-after-01",
+              "block": {
+                "type": "prose",
+                "title": "Three runways, before and after",
+                "md": "Three gauges, three runways. The CDN stretched the link's from 97,000 users to 1.9 million and left the other two exactly where they were.\n\nSo here is a way of working you can say out loud. Read every gauge. Find the shortest runway. Add the thing that takes load off that gauge, and say what it costs. Then read them all again, because the answer has changed. \"The link fills at 97,000 users, and covers fill it, so they go to a CDN. That puts another company in the path. Next is the app, at 376,000.\"\n\nYou may have met this as a list to learn by heart: CDN, load balancer, cache, split the database. But that list is the runways of somebody else's shop. A forum with no pictures hardly uses its link. If it starts with a CDN because the list does, its shortest runway is exactly as short as before."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-three-runways-before-and-after-11",
               "block": {
                 "type": "diagram",
-                "id": "dg-request-path",
+                "id": "dg-three-runways",
+                "kind": "chart",
+                "title": "How far each gauge gets before 70%",
+                "caption_md": "The shortest bar decides. Before the CDN it is the link's; afterwards it is the app's.",
+                "alt": "A bar chart of the users at which each gauge reaches its ceiling. On one machine the link gets to about 97 thousand, the app to 376 thousand and the database to 3.8 million. With the CDN the link gets to 1.9 million and the other two do not change.",
+                "spec": {
+                  "type": "bar",
+                  "x": {
+                    "label": "Gauge",
+                    "categories": [
+                      "Link",
+                      "App",
+                      "Database"
+                    ]
+                  },
+                  "y": {
+                    "label": "Users it can serve",
+                    "unit": "users"
+                  },
+                  "series": [
+                    {
+                      "label": "One machine",
+                      "values": [
+                        97000,
+                        376000,
+                        3760000
+                      ]
+                    },
+                    {
+                      "label": "With the CDN",
+                      "values": [
+                        1940000,
+                        376000,
+                        3760000
+                      ]
+                    }
+                  ],
+                  "annotations": [
+                    {
+                      "series": "One machine",
+                      "x": "Link"
+                    },
+                    {
+                      "series": "With the CDN",
+                      "x": "Link"
+                    },
+                    {
+                      "series": "With the CDN",
+                      "x": "App"
+                    },
+                    {
+                      "series": "With the CDN",
+                      "x": "Database"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-the-path-you-would-draw-today-08",
+              "block": {
+                "type": "remember",
+                "ask": "A machine is growing. How do you find the first thing to add, and how far will it get you?",
+                "points": [
+                  "Work out each gauge's runway: the users at which it reaches the ceiling. The shortest one decides.",
+                  "Add what takes load off that gauge, and say what it costs.",
+                  "Then read every gauge again. A box takes you only as far as the next one."
+                ],
+                "pitfall": "Adding a box because it comes next on a list, before any gauge asks for it."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-a-second-server-does-not-come-alone-01",
+              "block": {
+                "type": "prose",
+                "title": "A second server does not come alone",
+                "md": "At four hundred thousand users the app gets 372 calls a second against a planned 350. A bigger machine would do for a while (*Vertical vs horizontal scaling*). But Bookbay expects ten times the readers, and one machine that fails still stops the shop. So it adds a second.\n\nThe tempting way is to copy the whole machine. Then there are two databases, and a reader who orders on one finds no order on the other. Only a part that remembers nothing can be copied freely.\n\nSo everything the first server remembers has to move to where both can reach it: sign-ins to a shared store (*Stateless services and where session state goes*), orders and books to a database machine, cover files to another, which keeps the old 1 Gbps link. And something has to share out the calls: two balancers in front, in case one fails.\n\nOne gauge asked for one server. Look how much came with it."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-a-second-server-does-not-come-alone-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-two-servers",
                 "kind": "architecture",
-                "title": "The scaled request path",
-                "alt": "A browser first asks DNS for addresses. It then fetches static assets from the CDN, and sends API calls to a load balancer or gateway, which passes them to app servers that use a database.",
+                "title": "Bookbay at 400,000 users",
+                "caption_md": "The two app servers remember nothing. Sign-ins are in the shared store, records in the database, and covers in a box of their own.",
+                "alt": "A browser asks a CDN for covers and the CDN asks the cover files for those it lacks. The browser sends calls to two balancers, which pass each to one of two app servers. The app servers ask a shared store who the reader is, and ask one database.",
                 "spec": {
                   "nodes": [
                     {
-                      "id": "u",
+                      "id": "br",
                       "type": "client",
                       "label": "Browser"
-                    },
-                    {
-                      "id": "dns",
-                      "type": "dns",
-                      "label": "DNS"
                     },
                     {
                       "id": "cdn",
@@ -574,16 +1782,27 @@
                       "label": "CDN"
                     },
                     {
+                      "id": "files",
+                      "type": "store",
+                      "label": "Cover files",
+                      "sub": "1 Gbps link"
+                    },
+                    {
                       "id": "lb",
                       "type": "lb",
-                      "label": "Gateway or load balancer",
-                      "sub": "rate limits, TLS"
+                      "label": "Balancers ×2"
                     },
                     {
                       "id": "app",
                       "type": "server",
-                      "label": "App servers",
-                      "sub": "stateless"
+                      "label": "App servers ×2",
+                      "sub": "remember nothing"
+                    },
+                    {
+                      "id": "ses",
+                      "type": "store",
+                      "label": "Shared store",
+                      "sub": "sign-ins"
                     },
                     {
                       "id": "db",
@@ -593,193 +1812,629 @@
                   ],
                   "edges": [
                     {
-                      "from": "u",
-                      "to": "dns",
-                      "label": "look up",
-                      "step": 1
-                    },
-                    {
-                      "from": "u",
+                      "from": "br",
                       "to": "cdn",
-                      "label": "assets",
-                      "step": 2
+                      "label": "covers"
                     },
                     {
-                      "from": "u",
+                      "from": "cdn",
+                      "to": "files",
+                      "label": "covers it lacks"
+                    },
+                    {
+                      "from": "br",
                       "to": "lb",
-                      "label": "API calls",
-                      "step": 3
+                      "label": "calls"
                     },
                     {
                       "from": "lb",
                       "to": "app",
-                      "step": 4
+                      "label": "one server each"
+                    },
+                    {
+                      "from": "app",
+                      "to": "ses",
+                      "label": "who is this?"
                     },
                     {
                       "from": "app",
                       "to": "db",
-                      "step": 5
+                      "label": "one query a call"
                     }
                   ]
                 }
               }
             },
             {
-              "id": "blk-sd-scale-to-millions-size-each-tier-01",
+              "id": "blk-sd-scale-to-millions-two-million-users-01",
               "block": {
                 "type": "prose",
-                "title": "Size each tier for its own traffic",
-                "md": "Take the hook's numbers. Origin servers are the ones behind the CDN. Each handles 2,000 requests per second, but you keep 30% headroom."
+                "title": "Two million users",
+                "md": "The third server was much easier than the second. Nothing had to move, and the balancers got one more name on their list. So whenever the calls ask for another, the team adds one, and at two million users there are six.\n\nHere is the busiest second of an ordinary evening at that size, in raw readings, as a dashboard would give them to you. Work out for yourself how full each one is. The team still plans to use at most 70% of any limit."
               }
             },
             {
-              "id": "blk-sd-scale-to-millions-size-each-tier-02",
-              "block": {
-                "type": "worked_example",
-                "title": "What reaches the origin",
-                "problem_md": "Peak is 50,000 requests/s, 80% static, 95% CDN hit ratio. How many origin servers?",
-                "steps": [
-                  {
-                    "md": "Static requests: 50,000 × 0.8 = 40,000. The CDN misses 5%: **2,000** reach the origin.",
-                    "why_md": "Only misses pass the CDN, so multiply by the miss share, not the hit share."
-                  },
-                  {
-                    "md": "API calls: 50,000 × 0.2 = **10,000**. The CDN does not serve these, so all of them reach the origin."
-                  },
-                  {
-                    "md": "Origin load: 10,000 + 2,000 = **12,000 requests/s**. With 30% headroom, one server safely takes 2,000 × 0.7 = 1,400."
-                  }
-                ],
-                "answer_md": "The origin sees 12,000 requests per second, and one server safely takes 1,400."
-              }
-            },
-            {
-              "id": "blk-sd-scale-to-millions-size-each-tier-03",
-              "block": {
-                "type": "turn",
-                "id": "tn-origin-servers",
-                "form": "fill",
-                "prompt_md": "Finish it.",
-                "spec": {
-                  "text": "12,000 ÷ 1,400 is about 8.6, so you need {{1}} origin servers.",
-                  "blanks": [
-                    {
-                      "id": "1",
-                      "answer": "9",
-                      "options": [
-                        "6",
-                        "8",
-                        "9"
-                      ]
-                    }
-                  ]
-                },
-                "explain_md": "12,000 ÷ 1,400 = 8.57, and you round up: 9. Without headroom it would be 6. Leaving out the 2,000 misses gives 8."
-              }
-            },
-            {
-              "id": "blk-sd-scale-to-millions-add-steps-when-measured-01",
-              "block": {
-                "type": "prose",
-                "title": "Add each step when a number demands it",
-                "md": "Start with one server. Move to the next step only when a measurement shows the current setup is the bottleneck. A design that shards at 500 QPS solves a problem it does not have yet."
-              }
-            },
-            {
-              "id": "blk-sd-scale-to-millions-add-steps-when-measured-02",
+              "id": "blk-sd-scale-to-millions-two-million-users-11",
               "block": {
                 "type": "compare",
-                "title": "The scaling path",
+                "title": "The busiest second at 2,000,000 users",
                 "columns": [
-                  "Step",
-                  "What it does",
-                  "Add it when"
+                  "Gauge",
+                  "What arrives",
+                  "Its limit"
                 ],
                 "rows": [
                   [
-                    "Separate database",
-                    "Moves data to its own machine",
-                    "App and database fight over one machine"
+                    "The cover files' link",
+                    "0.72 Gbps of covers the CDN lacked",
+                    "1 Gbps"
                   ],
                   [
-                    "Load balancer, more servers",
-                    "Spreads requests over stateless servers",
-                    "One server cannot take peak QPS"
+                    "Each of the six app servers",
+                    "about 310 calls a second",
+                    "500 a second"
                   ],
                   [
-                    "CDN",
-                    "Serves static files near users",
-                    "Static files dominate load or users are far"
-                  ],
-                  [
-                    "Cache",
-                    "Keeps recent answers in memory",
-                    "Same reads repeat and the database is slow"
-                  ],
-                  [
-                    "Read replicas",
-                    "Extra database copies serve reads",
-                    "Reads outgrow one database"
-                  ],
-                  [
-                    "Sharding",
-                    "Splits data across several databases",
-                    "Writes or data size outgrow one database"
+                    "The database",
+                    "about 1,859 queries a second",
+                    "5,000 a second"
                   ]
                 ]
               }
             },
             {
-              "id": "blk-sd-scale-to-millions-pick-next-step-01",
-              "block": {
-                "type": "prose",
-                "title": "Choose the next step",
-                "md": "Your one app server sits at 90% CPU at peak. The database, on its own machine, sits at 10%. Users are mostly nearby."
-              }
-            },
-            {
-              "id": "blk-sd-scale-to-millions-pick-next-step-03",
+              "id": "blk-sd-scale-to-millions-two-million-users-03",
               "block": {
                 "type": "turn",
-                "id": "tn-next-step",
+                "id": "tn-two-million",
                 "form": "pick",
-                "prompt_md": "Which step do you take next?",
+                "prompt_md": "Readers keep arriving. Which one change does this dashboard ask for now?",
                 "spec": {
                   "options": [
                     {
                       "id": "a",
-                      "md": "Add a load balancer and more stateless app servers",
-                      "why_md": "The measured bottleneck is the app tier, and stateless servers can be added behind a load balancer.",
-                      "correct": true
+                      "md": "A seventh app server, so that each one has fewer calls to answer",
+                      "why_md": "They stand at 310 of 500, which is 0.62. A seventh would make that 0.53, and nothing asks for it yet.",
+                      "misconception": "mc-more-servers-fix-all"
                     },
                     {
                       "id": "b",
-                      "md": "Shard the database",
-                      "why_md": "That would mean the database is the problem, but it is at 10%. Sharding adds complexity for no gain.",
+                      "md": "A second database, because every call ends in a query there",
+                      "why_md": "It gets 1,859 of a possible 5,000, which is 0.37. It has the most room of the three.",
                       "misconception": "mc-shard-first"
                     },
                     {
                       "id": "c",
-                      "md": "Add read replicas",
-                      "why_md": "That would relieve a busy database. This one is nearly idle, so the app server stays the bottleneck."
+                      "md": "A bigger link for the machine that keeps the cover files",
+                      "why_md": "0.72 of 1 Gbps is just past the 70% the team plans to. The other two are inside it.",
+                      "correct": true
+                    },
+                    {
+                      "id": "d",
+                      "md": "Nothing yet, because every reading is below its limit",
+                      "why_md": "They are all below their limits. But the team plans to 70%, and one has passed that.",
+                      "misconception": "mc-under-limit-nothing"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-two-million-users-04",
+              "block": {
+                "type": "prose",
+                "md": "A bigger link for the cover files: 0.72 of it is in use, and the plan stops at 0.7. The app servers are at 0.62 and the database at 0.37.\n\nIt's odd to meet the covers again, when the CDN had dealt with them. But it answers nineteen in twenty, and the twentieth comes home. With enough readers, one in twenty is a lot of covers. A gauge you have relieved can fill again, so read all of them every time.\n\nSo the covers move to a file store with a 10 Gbps link (supposed), and 0.72 Gbps is 0.072 of it. The price is a move, a bigger bill, and a link that is nearly empty for now."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-two-boxes-no-gauge-asked-for-01",
+              "block": {
+                "type": "prose",
+                "title": "Two things no gauge asked for",
+                "md": "Not everything answers a gauge. As its code grew, Bookbay split into five services, and each had to check who was calling. A gateway took over that check, in two copies, each able to carry every call (*API gateways*). Nothing was full. One job was being done five times. The price: every call now leans on the gateway.\n\nThe limit on partners has another reason. Bookbay's own readers grow steadily. A partner's script can loop without warning, and one loop can send a supposed 2,000 calls a second: six more app servers' worth. With 100 calls a minute allowed on each key, the gateway holds it to 1.667 a second on average. The price: a busy partner is sometimes refused.\n\nIt also puts a bound on all 800 keys together: 80,000 calls a minute, 1,333 a second on average. Today they send 219 (supposed). So you size for 219, and you know the worst it could become."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-where-21719-requests-go-01",
+              "block": {
+                "type": "prose",
+                "title": "Where 21,719 requests go",
+                "md": "Now the full evening: four million users, 1,500 pages a second. Browsers send 18,000 cover requests. They also send 3,500 calls: two a page on average (supposed), which is 3,000, and 500 from the rest of the app. Partners send 219 more. That makes 21,719 requests a second, a number to frighten a meeting with. No box ever sees it.\n\nFollow them in. The CDN takes all 18,000 cover requests and asks the file store for the 900 it lacks, 1.44 Gbps, which is 0.144 of the store's link. The covers end there. The calls go to the gateway, 3,719 of them. Reading one takes a supposed 0.2 ms, so all of them take about three quarters of one core, which either copy could do alone. The app servers get what the gateway passes on, and the database gets one query for each.\n\nSo every box has its own number: whatever the box before it let through."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-where-21719-requests-go-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-full-path",
+                "kind": "architecture",
+                "title": "Bookbay's busiest second, 4,000,000 users",
+                "caption_md": "Each arrow carries what the box before it let through. The services' own balancers, between the gateway and the app servers, are left out to keep the picture readable.",
+                "alt": "Browsers send 18,000 cover requests a second to a CDN, which asks the file store for 900. Browsers send 3,500 calls a second and partner sites 219 to a gateway of two copies. The gateway passes 3,719 calls a second to the app servers, which use a shared store for sign-ins and send 3,719 queries a second to the database.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "br",
+                      "type": "client",
+                      "label": "Browsers"
+                    },
+                    {
+                      "id": "pt",
+                      "type": "external",
+                      "label": "Partner sites"
+                    },
+                    {
+                      "id": "cdn",
+                      "type": "cdn",
+                      "label": "CDN"
+                    },
+                    {
+                      "id": "files",
+                      "type": "store",
+                      "label": "File store",
+                      "sub": "10 Gbps link"
+                    },
+                    {
+                      "id": "gw",
+                      "type": "server",
+                      "label": "Gateway ×2",
+                      "sub": "checks, counts partners"
+                    },
+                    {
+                      "id": "app",
+                      "type": "server",
+                      "label": "App servers",
+                      "sub": "five services together"
+                    },
+                    {
+                      "id": "ses",
+                      "type": "store",
+                      "label": "Shared store"
+                    },
+                    {
+                      "id": "db",
+                      "type": "db",
+                      "label": "Database"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "br",
+                      "to": "cdn",
+                      "label": "18,000 covers/s"
+                    },
+                    {
+                      "from": "cdn",
+                      "to": "files",
+                      "label": "900 covers/s"
+                    },
+                    {
+                      "from": "br",
+                      "to": "gw",
+                      "label": "3,500 calls/s"
+                    },
+                    {
+                      "from": "pt",
+                      "to": "gw",
+                      "label": "219 calls/s"
+                    },
+                    {
+                      "from": "gw",
+                      "to": "app",
+                      "label": "3,719 calls/s"
+                    },
+                    {
+                      "from": "app",
+                      "to": "ses",
+                      "label": "sign-ins"
+                    },
+                    {
+                      "from": "app",
+                      "to": "db",
+                      "label": "3,719 queries/s"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-how-many-app-servers-01",
+              "block": {
+                "type": "prose",
+                "title": "How many app servers?",
+                "md": "Size the app servers for that evening yourself. One app server can answer at most 500 calls a second, and the team plans to use 70% of that. The five services are counted together here, as one group."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-how-many-app-servers-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-app-servers",
+                "form": "number",
+                "prompt_md": "At the busiest second, 21,719 requests leave browsers and partner sites. How many app servers does Bookbay need?",
+                "spec": {
+                  "typed": true,
+                  "answer": 11,
+                  "unit": "app servers",
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 63,
+                      "why_md": "That divides all 21,719. Which of those requests ever reach an app server?"
+                    },
+                    {
+                      "value": 10,
+                      "why_md": "The calls need 10.6 servers' worth, and ten is less than that. A count of machines rounds up."
+                    },
+                    {
+                      "value": 8,
+                      "why_md": "That fills every server to its limit of 500. The team plans to 70% of it."
+                    },
+                    {
+                      "value": 44,
+                      "why_md": "That sends the covers to the app servers too, and fills each one to its limit."
                     }
                   ]
                 },
-                "explain_md": "Add the step that relieves the measured bottleneck. The app server is at 90% and the database at 10%, so the app tier needs more servers."
+                "explain_md": "Start from the arrow that points at this box."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-how-many-app-servers-04",
+              "block": {
+                "type": "prose",
+                "md": "11 app servers. Only the calls arrive there, 3,719 a second. Each server is planned at 500 × 0.7 = 350, and 3,719 ÷ 350 = 10.6, so 11.\n\nIf you got 63, you divided the number at the front door, and Bookbay would be paying for 52 servers to wait for covers that never come. The mistake to remember: size a box from what reaches it.\n\nAnd if one of the eleven dies? Ten are left with 372 calls each, over the plan and well under the limit of 500. So the evening goes on. That room is what the other 30% is for. A team that wants to stay inside the plan even then buys a twelfth."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-a-second-server-does-not-come-alone-08",
+              "block": {
+                "type": "remember",
+                "ask": "How do you know how much one box has to carry?",
+                "points": [
+                  "Size each box from what the box before it lets through, never from the number at the front door.",
+                  "A second server helps only once everything the first one remembers has moved where both can reach it.",
+                  "Some boxes answer no gauge: a gateway ends a repeated job, a limit puts a bound on partners."
+                ],
+                "pitfall": "Believing a gauge you have relieved stays relieved. One cover in twenty still comes home."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-the-gauge-nothing-has-touched-01",
+              "block": {
+                "type": "prose",
+                "title": "The gauge nothing has touched",
+                "md": "Here is the whole climb in one picture. The covers' link fills, gets relief and drops, twice. The app servers do the same, once for each server added. The database's line only goes up. No box in this lesson took a single query off it, so it grew with the readers, to 3,719 a second tonight: 0.74 of its 5,000. It passed the plan at about 3.76 million users.\n\nThat is no emergency. Past the plan is not past the limit, and tonight every query gets its answer. But its runway is used up.\n\nWhy not do what worked for the app servers? They could be copied because they remember nothing. Remembering is the database's whole job. If two databases each sell the last copy of a book, somebody has to decide who gets it, and keeping them in agreement is real work. A bigger machine buys time, and is often a sensible first step. It is still one machine."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-the-gauge-nothing-has-touched-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-the-climb",
+                "kind": "chart",
+                "title": "How full each gauge is as Bookbay grows",
+                "caption_md": "Every drop is something the team added. The database's line has no drop in it.",
+                "alt": "A line chart from zero to four million users. The covers' link climbs to 0.7 at about a tenth of a million users, drops when the CDN arrives, climbs to 0.72 at two million and drops again with a bigger link. Each app server's line is a saw-tooth that never passes 0.7. The database's line climbs steadily, passes 0.7 at about 3.76 million users and ends at 0.744.",
+                "spec": {
+                  "type": "line",
+                  "x": {
+                    "label": "Users",
+                    "unit": "million",
+                    "min": 0,
+                    "max": 4
+                  },
+                  "y": {
+                    "label": "Share of its limit",
+                    "unit": "of the limit",
+                    "min": 0,
+                    "max": 1
+                  },
+                  "series": [
+                    {
+                      "label": "Covers' link",
+                      "points": [
+                        [
+                          0,
+                          0
+                        ],
+                        [
+                          0.097,
+                          0.7
+                        ],
+                        [
+                          0.097,
+                          0.035
+                        ],
+                        [
+                          2,
+                          0.72
+                        ],
+                        [
+                          2,
+                          0.072
+                        ],
+                        [
+                          4,
+                          0.144
+                        ]
+                      ]
+                    },
+                    {
+                      "label": "Each app server",
+                      "points": [
+                        [
+                          0,
+                          0
+                        ],
+                        [
+                          0.376,
+                          0.7
+                        ],
+                        [
+                          0.376,
+                          0.35
+                        ],
+                        [
+                          0.753,
+                          0.7
+                        ],
+                        [
+                          0.753,
+                          0.467
+                        ],
+                        [
+                          1.129,
+                          0.7
+                        ],
+                        [
+                          1.129,
+                          0.525
+                        ],
+                        [
+                          1.506,
+                          0.7
+                        ],
+                        [
+                          1.506,
+                          0.56
+                        ],
+                        [
+                          1.882,
+                          0.7
+                        ],
+                        [
+                          1.882,
+                          0.583
+                        ],
+                        [
+                          2.259,
+                          0.7
+                        ],
+                        [
+                          2.259,
+                          0.6
+                        ],
+                        [
+                          2.635,
+                          0.7
+                        ],
+                        [
+                          2.635,
+                          0.612
+                        ],
+                        [
+                          3.012,
+                          0.7
+                        ],
+                        [
+                          3.012,
+                          0.622
+                        ],
+                        [
+                          3.388,
+                          0.7
+                        ],
+                        [
+                          3.388,
+                          0.63
+                        ],
+                        [
+                          3.765,
+                          0.7
+                        ],
+                        [
+                          3.765,
+                          0.636
+                        ],
+                        [
+                          4,
+                          0.676
+                        ]
+                      ]
+                    },
+                    {
+                      "label": "Database",
+                      "points": [
+                        [
+                          0,
+                          0
+                        ],
+                        [
+                          4,
+                          0.744
+                        ]
+                      ]
+                    },
+                    {
+                      "label": "The plan, 70%",
+                      "points": [
+                        [
+                          0,
+                          0.7
+                        ],
+                        [
+                          4,
+                          0.7
+                        ]
+                      ]
+                    }
+                  ],
+                  "annotations": [
+                    {
+                      "x": 0.097,
+                      "y": 0.7,
+                      "label": "the CDN"
+                    },
+                    {
+                      "x": 2,
+                      "y": 0.72,
+                      "label": "a bigger link"
+                    },
+                    {
+                      "series": "Database",
+                      "x": "end",
+                      "label": "tonight"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-say-it-one-machine-to-millions-01",
+              "block": {
+                "type": "prose",
+                "title": "Say it: from one machine to four million",
+                "md": "Your turn. The interviewer has the same numbers you do, and stops you whenever a box arrives without one. Say it as you would aloud, then meet the follow-up. A price here is whatever a box costs you: money, work, a new risk, or another company in the path."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-say-it-one-machine-to-millions-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-say-the-climb",
+                "form": "open",
+                "prompt_md": "\"Take Bookbay from one machine to four million users. What do you add, in what order, and which number makes you add it? Then tell me what is left to worry about.\" Give a price for at least two of the things you add.",
+                "spec": {
+                  "lines": 8,
+                  "rubric": [
+                    {
+                      "id": "start",
+                      "md": "Starts from one machine and adds nothing until a gauge nears its ceiling."
+                    },
+                    {
+                      "id": "first-boxes",
+                      "md": "Adds the CDN because covers fill the link, then app servers because calls fill the app, each with its number."
+                    },
+                    {
+                      "id": "brings",
+                      "md": "Says what the second server brings: balancers, and sign-ins, files and records moved where both can reach them."
+                    },
+                    {
+                      "id": "size",
+                      "md": "Sizes the app servers from the calls that reach them: 11 from 3,719, not 63 from 21,719."
+                    },
+                    {
+                      "id": "left",
+                      "md": "Ends at the database, past its plan and inside its limit. Gives a price, in money or not, for two boxes."
+                    }
+                  ],
+                  "model_md": "I'd start with one machine, because at forty thousand users nothing is near its ceiling. The link fills first, at about 97,000 users, and covers are what fill it, so they go to a CDN. That puts another company in the path, and old covers linger after a change. Next the app fills, at about 376,000. The second server costs more than a server: I need balancers, and sign-ins, files and records have to move where both can reach them. After that I add one whenever the calls ask. Near two million, the CDN's misses fill the old link, so covers get a file store with a bigger one. A gateway takes the token check, and a limit on each key puts a bound on partners. At four million, 3,719 calls a second reach the app servers, so 11. What's left is the database: past its plan, inside its limit, and nothing I added touches it.",
+                  "pushback": {
+                    "md": "I can get you twenty more app servers on Monday. Would that settle it?",
+                    "model_md": "No, because the app servers aren't what is full. Eleven of them take 338 calls each against a plan of 350. With thirty-one they'd take 120 each, and the database would still get 3,719 queries a second, because queries come from readers and not from servers. I'd accept one of the twenty: with twelve, losing one leaves the rest inside the plan. For the database I'd first find out what those queries are, and how many only read. While we work on that, I'd get a price for a bigger database machine to buy some time."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-your-first-path-beside-the-numbers-01",
+              "block": {
+                "type": "prose",
+                "title": "Your first path, beside the numbers",
+                "md": "Here is the path you wrote at the start, or take out the paper. Beside it is the path the numbers built. Go down the table and stop at each row that differs from yours.\n\nIf a row is missing from yours, which gauge would have told you? If you have a box the table doesn't, it may still be right. A box needs a number, or a reason like the gateway's. Find the one that asks for yours, and if you can't, leave the box out until something does. And wherever you wrote a question mark, try to fill it in now.\n\nThen look at the last row. It has a number and no box. That relief takes months to build, so it has to start while there's still room below the limit."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-your-first-path-beside-the-numbers-11",
+              "block": {
+                "type": "carried",
+                "title": "Your first path",
+                "turns": [
+                  "tn-first-path"
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-your-first-path-beside-the-numbers-12",
+              "block": {
+                "type": "compare",
+                "title": "The path the numbers built",
+                "columns": [
+                  "When",
+                  "What asked for it",
+                  "What was added",
+                  "What it costs"
+                ],
+                "rows": [
+                  [
+                    "97,000 users",
+                    "covers filled the link",
+                    "a CDN",
+                    "another company in the path; old covers linger"
+                  ],
+                  [
+                    "376,000 users",
+                    "calls filled the app",
+                    "app servers, balancers in front",
+                    "sign-ins, files and records had to move out"
+                  ],
+                  [
+                    "1.9 million users",
+                    "the CDN's misses filled the old link",
+                    "a file store, 10 Gbps link",
+                    "a move, and a bigger bill"
+                  ],
+                  [
+                    "After the split into services",
+                    "five services repeated one check",
+                    "a gateway, two copies",
+                    "every call now leans on it"
+                  ],
+                  [
+                    "Before a script loops",
+                    "one key could send any amount",
+                    "a limit on each partner key",
+                    "a busy partner is sometimes refused"
+                  ],
+                  [
+                    "3.76 million users",
+                    "queries filled the database",
+                    "nothing yet",
+                    "the second half of this course"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-what-the-first-half-built-01",
+              "block": {
+                "type": "prose",
+                "title": "What the first half built",
+                "md": "That is the end of the first half of this course. It began with a browser looking for an address. Now you can take a shop from one machine to four million users and say, at every box, what asked for it, what it costs and how far it gets you. Drawing boxes was never the hard part. Knowing when not to add one was.\n\nOne gauge is still climbing, and the second half starts from it. There are three things to try, and each gets its own lessons. Keep common answers somewhere quick, so the database isn't asked again. Let copies of it share the reading. Or split the records, so that no single machine holds them all. *Cache hits, misses and hit ratio* opens the first.\n\nBefore that, the capstone hands you Bookbay with bigger plans and a new dashboard. The numbers are different, so read every gauge before you add anything."
               }
             },
             {
               "id": "blk-sd-scale-to-millions-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "A request arrives at your app. Which tier does it meet first, and what decides how many servers that tier needs?",
+                "ask": "You're asked to take one machine to millions of users. How do you decide each step?",
                 "points": [
-                  "Assets come from the CDN. API calls pass a load balancer or gateway, with rate limits, to stateless servers.",
-                  "Size each tier for the traffic that reaches it: origin QPS is API calls plus asset misses.",
-                  "Add each scaling step only when a measured bottleneck demands it."
+                  "Find the shortest runway, relieve that gauge, name the price, then read every gauge again.",
+                  "Size each box from what the box before it lets through.",
+                  "Parts that remember nothing can be copied. The database remembers, so it is what is left."
                 ],
-                "pitfall": "Sizing servers for all 50,000 requests per second. The CDN answers most of them, so the origin sees 12,000.",
-                "formula": "origin QPS = peak QPS × (API share + static share × (1 − hit ratio))"
+                "pitfall": "Sizing every box from the front-door number, or adding app servers when something else is full."
               }
             },
             {
@@ -787,8 +2442,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "How to say this in an interview",
-                "md": "Start with the simplest design that meets today's numbers, and say so. Then ask which resource runs out first at the target load: CPU, memory, disk or network. Name the step that relieves that resource and the number that would trigger it. Interviewers listen for this chain: a measured limit, a step, a trade-off. Jumping to sharding or many services without a number looks like pattern matching. Trace one request end to end and say what each tier sees."
+                "title": "What if covers counted as calls too?",
+                "md": "We counted covers on the link only. An interviewer may say that the machine has to answer those requests as well. Then at 40,000 users it gets 180 covers and 37.2 calls, about 217 requests a second, 0.43 of its 500. Now the app fills before the link, at about 64,000 users. The first box is still the CDN, because covers are most of those requests too. So the reason changed and the box didn't. Say what you count before you give a ratio, and be ready to count it the other way."
               }
             },
             {
@@ -796,8 +2451,35 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Why headroom and rounding up",
-                "md": "A server run at 100% of its tested capacity has no room for a traffic spike or a failed neighbour. Keeping 30% headroom is a rough rule of thumb, not a standard. You also round server counts up, because 8.57 servers cannot exist. A common extra step is to keep the count high enough that losing one server still leaves enough capacity."
+                "title": "Sizing service by service",
+                "md": "Eleven app servers is the answer for five services counted as one group. Counted apart, each service rounds up on its own. Catalog gets the 1,500 calls from pages and the 219 from partners, 1,719 a second, which is 5 instances at 350. Bookbay runs catalog on six instances, one to spare. If the other four shared the remaining 2,000 evenly, each would get 500 and need 2, so 8 more. That is 13 by this sum and not 11, because there are five roundings where there was one. With catalog's spare copy it is 14. Small services often run two copies for another reason, so that one can fail."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "If every partner used its whole limit",
+                "md": "Then partners send 1,333 calls a second on average over that minute, and the app servers get 4,833. That is 14 servers. The database gets the same 4,833, which is 0.97 of its limit: far past the plan and still just inside. So the limit does its work. The worst minute partners can cause is one you can write down beforehand, and Bookbay would get through it with very little room."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-deeper4-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "When one region is not enough",
+                "md": "Everything here runs in one region. Two things can ask for a second one, and neither is a gauge on this dashboard. Readers far away wait for every API call to cross an ocean, and no CDN can answer those for them. And a fault that takes the region takes the shop. A second region means a second copy of the records, and the two have to be kept in agreement with an ocean between them. That is why a design reaches for it late."
+              }
+            },
+            {
+              "id": "blk-sd-scale-to-millions-deeper5-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Saying it when you are interrupted",
+                "md": "Each step fits in four short parts: what is full, at how many users, what you add, what it costs. \"The link is full at 97,000 users, so covers go to a CDN, and then another company is in the path.\" If you're stopped with \"where does 500 come from?\", say so plainly: \"I supposed it. On a real machine I'd test it. If it's 1,000, the second server comes at twice the users. With other limits the order itself could change.\" An answer that says which number it hangs on is stronger than one that sounds certain."
               }
             }
           ]
