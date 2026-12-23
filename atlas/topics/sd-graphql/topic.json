@@ -4,7 +4,7 @@
   "version": 2,
   "title": "GraphQL: what one query buys, and what it bills",
   "size": "micro",
-  "est_min": 26,
+  "est_min": 27,
   "mode_hint": "quiz",
   "mode": "quiz",
   "requires": [
@@ -481,7 +481,7 @@
       "id": "s-keep-public-parts-reusable-at-a-price",
       "title": "Keep the public parts reusable",
       "guess": true,
-      "md": "Suppose the team wants the event and venue replies reused again, and the fan's count kept out of any shared copy. One plan: keep `GET /api/events/42` and `GET /api/venues/7` as GETs for the public parts, and send the seats and the fan's count in one small POST query. The two GETs pass all three tests again, and the POST holds only what could never be shared.\n\nSame model as before: 40 ms a round trip, one open HTTP/2 connection, independent requests sent together, browser to edge only. Cache hits are not modelled: every request is counted as going all the way.",
+      "md": "Suppose the team wants the event and venue replies reused again, and the fan's count kept out of any shared copy. One plan: keep `GET /api/events/42` and `GET /api/venues/7` as GETs for the public parts, and send the seats and the fan's count in one small POST query. The two GETs pass all three tests again, and the POST holds only what could never be shared.\n\nSame model as before: 40 ms a round trip, one open HTTP/2 connection, independent requests sent together, browser to edge only. A cache that answers from a stored copy is not modelled: every request is counted as going all the way to the servers.",
       "turn": {
         "type": "turn",
         "id": "tn-guess-split-plan-time",
@@ -509,7 +509,7 @@
         },
         "explain_md": "Wave 1: the event GET and the POST. Wave 2: the venue GET. 2 × 40 = 80 ms."
       },
-      "after_md": "**80 ms.** The natural guess is 40 ms, because the POST needs nothing from the GETs. But the venue's id arrives inside the event's reply, so the venue GET waits, and the chain that one request had removed comes back: two waves.\n\nThat is the trade. The split plan wins back reuse of the public parts and pays one round trip for it on every miss: 80 ms against 40 ms. Whether that pays depends on how often a copy is reused and what each miss costs the server, and this lesson has no such figures, so it cannot call either cost small. A team measures its hit rate before choosing."
+      "after_md": "**80 ms.** The natural guess is 40 ms, because the POST needs nothing from the GETs. But the venue's id arrives inside the event's reply, so the venue GET waits, and the chain that one request had removed comes back: two waves.\n\nThat is the trade. The split plan wins back reuse of the public parts and pays one round trip for it on every miss: 80 ms against 40 ms. Whether that pays depends on how often a copy is reused and what each miss costs the server, and this lesson has no such figures, so it cannot call either cost small. A team measures how often its copies are reused before choosing."
     },
     {
       "id": "s-one-query-can-hide-many-database-reads",
@@ -518,8 +518,82 @@
       "introduces": [
         "resolver"
       ],
-      "md": "The second bill is server work. One round trip is not one unit of server work. A GraphQL server runs a small piece of code, a **resolver**, for each field's value, and each resolver chooses where its value comes from: a record already loaded, or a read of its own.\n\nIn this demo, the picker's server reads the event (1), its venue (1) and its sections (1), then reads **each** section's `seats_left` with its own SELECT (3 sections, 3 reads), then counts the fan's tickets (1): 7. This is the **simple, unbatched plan**. **Batching** collects the per-item reads of one level into one read, which brings it to 5. The panel's own endpoint needs only 3 because its code joins the data by hand: event with venue, sections with seats, one ticket count. The table is from a real run on a small database with the scenario's data. Suppose each read takes 1 ms, one after another.",
+      "md": "The second bill is server work. One round trip is not one unit of server work. A GraphQL server runs a small piece of code, a **resolver**, for each field's value, and each resolver chooses where its value comes from: a record already loaded, or a read of its own.\n\nIn this demo, the picker's server reads the event (1), its venue (1) and its sections (1), then reads **each** section's `seats_left` with its own `SELECT`, one request to the database (3 sections, 3 reads), then counts the fan's tickets (1): 7. This is the **simple, unbatched plan**. **Batching** collects the per-item reads of one level into one read, which brings it to 5. The panel's own endpoint needs only 3 because its code joins the data by hand: event with venue, sections with seats, one ticket count. The table is from a real run on a small database with the scenario's data. Suppose each read takes 1 ms, one after another. The picture numbers the simple plan's reads: each box is one trip to the database.",
       "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-picker-reads",
+          "kind": "flow",
+          "title": "One query, seven reads (simple plan)",
+          "alt": "One query leads to two reads: the event and the fan's tickets. From the event come the venue and the sections; from the sections come three seat counts, one for each section. Seven reads in all.",
+          "caption_md": "One request from the browser, seven reads behind it. The three seat counts are the ones batching turns into a single read.",
+          "spec": {
+            "nodes": [
+              {
+                "id": "q",
+                "label": "One query"
+              },
+              {
+                "id": "ev",
+                "label": "1. Event"
+              },
+              {
+                "id": "ve",
+                "label": "2. Venue"
+              },
+              {
+                "id": "se",
+                "label": "3. Sections"
+              },
+              {
+                "id": "fl",
+                "label": "4. Floor seats"
+              },
+              {
+                "id": "ba",
+                "label": "5. Balcony seats"
+              },
+              {
+                "id": "ga",
+                "label": "6. Gallery seats"
+              },
+              {
+                "id": "ti",
+                "label": "7. My tickets"
+              }
+            ],
+            "edges": [
+              {
+                "from": "q",
+                "to": "ev"
+              },
+              {
+                "from": "q",
+                "to": "ti"
+              },
+              {
+                "from": "ev",
+                "to": "ve"
+              },
+              {
+                "from": "ev",
+                "to": "se"
+              },
+              {
+                "from": "se",
+                "to": "fl"
+              },
+              {
+                "from": "se",
+                "to": "ba"
+              },
+              {
+                "from": "se",
+                "to": "ga"
+              }
+            ]
+          }
+        },
         {
           "type": "compare",
           "title": "Database reads for the picker (counted from a real run: each SELECT is one read)",
@@ -652,13 +726,13 @@
       "id": "s-three-questions-choose-the-style",
       "title": "Three more questions: query or built call",
       "layout": "wide",
-      "md": "Keep the three caller questions from *RPC and gRPC: choose the style by who calls* (who calls, can they change their tools, who owns the API). For a surface that wants different slices, three more choose between a query and a call, in this order.\n\n**Does anyone need a different slice?** If one stable screen wants the same fields for years, a query's freedom buys nothing: a built call is simpler. **Can a shared cache reuse the reply?** If the reply is public and the same for thousands, a GET found by URL keeps that reuse; one POST URL loses it. **Can the team build and defend the caps?** GraphQL is safe only with a list-size bound and a read budget the server enforces.\n\nThe table works three surfaces through the questions; the last column is the requirement that decides. Change it and the answer can move, and one product can use all three styles.",
+      "md": "Keep the three caller questions from *RPC and gRPC: choose the style by who calls* (who calls, can they change their tools, who owns the API). For a page or API that may want different slices, three more choose between a query and a call, in this order.\n\n**Does anyone need a different slice?** If one stable screen wants the same fields for years, a query's freedom buys nothing: a built call is simpler. **Can a shared cache reuse the reply?** If the reply is public and the same for thousands, a GET found by URL keeps that reuse; one POST URL loses it. **Can the team build and defend the caps?** GraphQL is safe only with a list-size bound and a read budget the server enforces.\n\nThe table works three pages or APIs through the questions; the last column is the requirement that decides. Change it and the answer can move, and one product can use all three styles.",
       "blocks": [
         {
           "type": "compare",
-          "title": "Three surfaces, worked",
+          "title": "Three cases, worked",
           "columns": [
-            "Surface",
+            "Page or API",
             "Style",
             "The deciding requirement"
           ],
@@ -685,7 +759,7 @@
     {
       "id": "s-is-one-round-trip-a-good-reason",
       "title": "The interviewer: is one round trip a good reason?",
-      "md": "Now apply the questions to the surface this lesson started with. An interviewer finishes the Stubwhistle review: \"The front-end team wants the seat picker on GraphQL because it is one round trip. Convince me, or talk me out of it.\"",
+      "md": "Now apply the questions to the seat picker this lesson started with. An interviewer finishes the Stubwhistle review: \"The front-end team wants the seat picker on GraphQL because it is one round trip. Convince me, or talk me out of it.\"",
       "turn": {
         "type": "turn",
         "id": "tn-say-it-graphql",
@@ -1105,7 +1179,7 @@
           "kcs": [
             "kc-graphql-fetching"
           ],
-          "est_minutes": 24,
+          "est_minutes": 25,
           "blocks": [
             {
               "id": "blk-sd-graphql-recall-01",
@@ -1621,7 +1695,7 @@
               "block": {
                 "type": "prose",
                 "title": "Keep the public parts reusable",
-                "md": "Suppose the team wants the event and venue replies reused again, and the fan's count kept out of any shared copy. One plan: keep `GET /api/events/42` and `GET /api/venues/7` as GETs for the public parts, and send the seats and the fan's count in one small POST query. The two GETs pass all three tests again, and the POST holds only what could never be shared.\n\nSame model as before: 40 ms a round trip, one open HTTP/2 connection, independent requests sent together, browser to edge only. Cache hits are not modelled: every request is counted as going all the way."
+                "md": "Suppose the team wants the event and venue replies reused again, and the fan's count kept out of any shared copy. One plan: keep `GET /api/events/42` and `GET /api/venues/7` as GETs for the public parts, and send the seats and the fan's count in one small POST query. The two GETs pass all three tests again, and the POST holds only what could never be shared.\n\nSame model as before: 40 ms a round trip, one open HTTP/2 connection, independent requests sent together, browser to edge only. A cache that answers from a stored copy is not modelled: every request is counted as going all the way to the servers."
               }
             },
             {
@@ -1658,7 +1732,7 @@
               "id": "blk-sd-graphql-keep-public-parts-reusable-at-a-price-04",
               "block": {
                 "type": "prose",
-                "md": "**80 ms.** The natural guess is 40 ms, because the POST needs nothing from the GETs. But the venue's id arrives inside the event's reply, so the venue GET waits, and the chain that one request had removed comes back: two waves.\n\nThat is the trade. The split plan wins back reuse of the public parts and pays one round trip for it on every miss: 80 ms against 40 ms. Whether that pays depends on how often a copy is reused and what each miss costs the server, and this lesson has no such figures, so it cannot call either cost small. A team measures its hit rate before choosing."
+                "md": "**80 ms.** The natural guess is 40 ms, because the POST needs nothing from the GETs. But the venue's id arrives inside the event's reply, so the venue GET waits, and the chain that one request had removed comes back: two waves.\n\nThat is the trade. The split plan wins back reuse of the public parts and pays one round trip for it on every miss: 80 ms against 40 ms. Whether that pays depends on how often a copy is reused and what each miss costs the server, and this lesson has no such figures, so it cannot call either cost small. A team measures how often its copies are reused before choosing."
               }
             },
             {
@@ -1666,11 +1740,88 @@
               "block": {
                 "type": "prose",
                 "title": "Counting the reads behind a query",
-                "md": "The second bill is server work. One round trip is not one unit of server work. A GraphQL server runs a small piece of code, a **resolver**, for each field's value, and each resolver chooses where its value comes from: a record already loaded, or a read of its own.\n\nIn this demo, the picker's server reads the event (1), its venue (1) and its sections (1), then reads **each** section's `seats_left` with its own SELECT (3 sections, 3 reads), then counts the fan's tickets (1): 7. This is the **simple, unbatched plan**. **Batching** collects the per-item reads of one level into one read, which brings it to 5. The panel's own endpoint needs only 3 because its code joins the data by hand: event with venue, sections with seats, one ticket count. The table is from a real run on a small database with the scenario's data. Suppose each read takes 1 ms, one after another."
+                "md": "The second bill is server work. One round trip is not one unit of server work. A GraphQL server runs a small piece of code, a **resolver**, for each field's value, and each resolver chooses where its value comes from: a record already loaded, or a read of its own.\n\nIn this demo, the picker's server reads the event (1), its venue (1) and its sections (1), then reads **each** section's `seats_left` with its own `SELECT`, one request to the database (3 sections, 3 reads), then counts the fan's tickets (1): 7. This is the **simple, unbatched plan**. **Batching** collects the per-item reads of one level into one read, which brings it to 5. The panel's own endpoint needs only 3 because its code joins the data by hand: event with venue, sections with seats, one ticket count. The table is from a real run on a small database with the scenario's data. Suppose each read takes 1 ms, one after another. The picture numbers the simple plan's reads: each box is one trip to the database."
               }
             },
             {
               "id": "blk-sd-graphql-one-query-can-hide-many-database-reads-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-picker-reads",
+                "kind": "flow",
+                "title": "One query, seven reads (simple plan)",
+                "alt": "One query leads to two reads: the event and the fan's tickets. From the event come the venue and the sections; from the sections come three seat counts, one for each section. Seven reads in all.",
+                "caption_md": "One request from the browser, seven reads behind it. The three seat counts are the ones batching turns into a single read.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "q",
+                      "label": "One query"
+                    },
+                    {
+                      "id": "ev",
+                      "label": "1. Event"
+                    },
+                    {
+                      "id": "ve",
+                      "label": "2. Venue"
+                    },
+                    {
+                      "id": "se",
+                      "label": "3. Sections"
+                    },
+                    {
+                      "id": "fl",
+                      "label": "4. Floor seats"
+                    },
+                    {
+                      "id": "ba",
+                      "label": "5. Balcony seats"
+                    },
+                    {
+                      "id": "ga",
+                      "label": "6. Gallery seats"
+                    },
+                    {
+                      "id": "ti",
+                      "label": "7. My tickets"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "q",
+                      "to": "ev"
+                    },
+                    {
+                      "from": "q",
+                      "to": "ti"
+                    },
+                    {
+                      "from": "ev",
+                      "to": "ve"
+                    },
+                    {
+                      "from": "ev",
+                      "to": "se"
+                    },
+                    {
+                      "from": "se",
+                      "to": "fl"
+                    },
+                    {
+                      "from": "se",
+                      "to": "ba"
+                    },
+                    {
+                      "from": "se",
+                      "to": "ga"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-graphql-one-query-can-hide-many-database-reads-12",
               "block": {
                 "type": "compare",
                 "title": "Database reads for the picker (counted from a real run: each SELECT is one read)",
@@ -1824,16 +1975,16 @@
               "block": {
                 "type": "prose",
                 "title": "Three more questions: query or built call",
-                "md": "Keep the three caller questions from *RPC and gRPC: choose the style by who calls* (who calls, can they change their tools, who owns the API). For a surface that wants different slices, three more choose between a query and a call, in this order.\n\n**Does anyone need a different slice?** If one stable screen wants the same fields for years, a query's freedom buys nothing: a built call is simpler. **Can a shared cache reuse the reply?** If the reply is public and the same for thousands, a GET found by URL keeps that reuse; one POST URL loses it. **Can the team build and defend the caps?** GraphQL is safe only with a list-size bound and a read budget the server enforces.\n\nThe table works three surfaces through the questions; the last column is the requirement that decides. Change it and the answer can move, and one product can use all three styles."
+                "md": "Keep the three caller questions from *RPC and gRPC: choose the style by who calls* (who calls, can they change their tools, who owns the API). For a page or API that may want different slices, three more choose between a query and a call, in this order.\n\n**Does anyone need a different slice?** If one stable screen wants the same fields for years, a query's freedom buys nothing: a built call is simpler. **Can a shared cache reuse the reply?** If the reply is public and the same for thousands, a GET found by URL keeps that reuse; one POST URL loses it. **Can the team build and defend the caps?** GraphQL is safe only with a list-size bound and a read budget the server enforces.\n\nThe table works three pages or APIs through the questions; the last column is the requirement that decides. Change it and the answer can move, and one product can use all three styles."
               }
             },
             {
               "id": "blk-sd-graphql-three-questions-choose-the-style-11",
               "block": {
                 "type": "compare",
-                "title": "Three surfaces, worked",
+                "title": "Three cases, worked",
                 "columns": [
-                  "Surface",
+                  "Page or API",
                   "Style",
                   "The deciding requirement"
                 ],
@@ -1861,7 +2012,7 @@
               "block": {
                 "type": "prose",
                 "title": "The interviewer: is one round trip a good reason?",
-                "md": "Now apply the questions to the surface this lesson started with. An interviewer finishes the Stubwhistle review: \"The front-end team wants the seat picker on GraphQL because it is one round trip. Convince me, or talk me out of it.\""
+                "md": "Now apply the questions to the seat picker this lesson started with. An interviewer finishes the Stubwhistle review: \"The front-end team wants the seat picker on GraphQL because it is one round trip. Convince me, or talk me out of it.\""
               }
             },
             {
