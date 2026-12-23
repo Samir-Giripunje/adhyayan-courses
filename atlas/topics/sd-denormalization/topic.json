@@ -1,250 +1,65 @@
 {
-  "hook": {
-    "md": "A feed shows 20 posts, each with its author's name. The `posts` table stores only an `author_id`, so every read joins `posts` with `users`. Reads outnumber writes 100 to 1, and the feed is slow. How can a read avoid the join?",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-avoid-join",
-      "form": "pick",
-      "prompt_md": "Which change lets a feed read skip the join?",
-      "spec": {
-        "options": [
-          {
-            "id": "a",
-            "md": "Store the author's name on each post row",
-            "why_md": "Right: the name is already in the row being read, so there is nothing to join.",
-            "correct": true
-          },
-          {
-            "id": "b",
-            "md": "Add an index on `author_id`",
-            "why_md": "That would make the join faster, but the read still joins two tables."
-          },
-          {
-            "id": "c",
-            "md": "Split `posts` into several smaller tables",
-            "why_md": "That would mean more tables to combine, not fewer. The join would remain."
-          }
-        ]
-      },
-      "explain_md": "A join exists because the name lives in another table. Copy the name into the post row and the read finds everything in one place."
-    }
-  },
-  "answer": "**Denormalization** copies data into the rows that read it, such as `author_name` on each post, so a read needs no join. A **materialized view** stores a query's saved result, refreshed later, so reads skip the work.",
-  "flow": [
+  "schema": "adhy.topic/2",
+  "id": "sd-denormalization",
+  "version": 2,
+  "title": "Denormalization and materialized views",
+  "size": "standard",
+  "est_min": 42,
+  "kcs": [
     {
-      "id": "s-copy-the-name-into-each-post",
-      "kind": "example",
-      "title": "Copy the name into each post",
-      "md": "Store `author_name` on every post row. A feed read now touches `posts` alone, with no join. A rename pays the price instead: the name sits on 50,000 posts, so 50,000 rows change, not 1.",
-      "block": {
-        "type": "compare",
-        "title": "Same feed, two designs",
-        "columns": [
-          "Design",
-          "Per feed read",
-          "Per rename"
-        ],
-        "rows": [
-          [
-            "Normalized",
-            "Join posts and users",
-            "Update 1 row"
-          ],
-          [
-            "Denormalized",
-            "Read posts only",
-            "Update 50,000 post rows"
-          ]
-        ]
-      }
+      "id": "kc-denormalization-def",
+      "version": 2,
+      "statement": "Denormalization copies a current fact, or a sum of facts, into a second place on purpose, so that a busy read needn't join or add up; every such copy has a named keeper (the source's own transaction, a later job, a scheduled refresh, or a cache's delete and time to live) and a known greatest age."
     },
     {
-      "id": "s-every-write-must-update-copies",
-      "kind": "explain",
-      "title": "Every write must update every copy",
-      "md": "The source of truth is still `users`. Each copy in `posts` must change whenever the source does. At a hypothetical 5,000 row updates per second, 50,000 updates take 50,000 ÷ 5,000 = 10 seconds. If the job crashes halfway, 25,000 posts keep the old name: the copies have drifted out of sync.",
-      "block": {
-        "type": "code",
-        "lang": "sql",
-        "code": "UPDATE users SET name = 'Asha' WHERE id = 7;\nUPDATE posts SET author_name = 'Asha' WHERE author_id = 7;",
-        "caption_md": "One rename: one update for the source, one for all its copies."
-      }
+      "id": "kc-denormalization-cost",
+      "version": 2,
+      "statement": "A copy changed in the source's own transaction is right at every commit but adds writing and, if many sales share one row, waiting; a later job keeps writes fast but the copy lags and can be left half done or stopped, so it is rebuilt from the source rather than added to."
     },
     {
-      "id": "s-sort-the-workloads",
-      "kind": "try",
-      "title": "Sort the workloads",
-      "md": "Decide where copying pays off. Think about how often the data is read and how often it changes.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-sort-workloads",
-        "form": "sort",
-        "prompt_md": "Should each workload copy the value or stay normalized?",
-        "spec": {
-          "buckets": [
-            {
-              "id": "den",
-              "label": "Denormalize"
-            },
-            {
-              "id": "keep",
-              "label": "Keep normalized"
-            }
-          ],
-          "items": [
-            {
-              "id": "i1",
-              "md": "A product page shows its category name on every read. Category names change twice a year.",
-              "bucket": "den",
-              "why_md": "Reads dominate and the copied name rarely changes, so keeping copies right is cheap."
-            },
-            {
-              "id": "i2",
-              "md": "Each comment shows its author's username. A username is read 10,000 times for each change.",
-              "bucket": "den",
-              "why_md": "The copy is read far more often than it is updated, so the saved joins outweigh the update cost."
-            },
-            {
-              "id": "i3",
-              "md": "An account balance is copied onto every transaction row and must always be exact.",
-              "bucket": "keep",
-              "why_md": "Each payment would have to update every copy at once. One stale copy shows a wrong balance."
-            },
-            {
-              "id": "i4",
-              "md": "A stock count is copied onto every cart row. It changes thousands of times a second, and few carts are read.",
-              "bucket": "keep",
-              "why_md": "Writes dominate: each purchase updates every copy, for almost no read benefit."
-            },
-            {
-              "id": "i5",
-              "md": "A report is read once a month.",
-              "bucket": "keep",
-              "why_md": "A join once a month costs little. Copies would add the risk of drifting for no gain."
-            }
-          ]
-        },
-        "explain_md": "Copy a value when it is read very often and changes rarely. Keep it in one place when it changes often, must always be exact, or is rarely read."
-      }
-    },
-    {
-      "id": "s-a-view-stores-a-query-result",
-      "kind": "explain",
-      "title": "A materialized view stores a query's result",
-      "md": "A **materialized view** saves the result of a query, so a read fetches stored rows instead of running the query. The database refreshes it on a schedule or when the data changes. A dashboard query takes 4 seconds. Refreshed every 5 minutes, the view answers quickly but may be 5 minutes old: freshness traded for read speed.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-materialized-view",
-        "kind": "flow",
-        "title": "A view refreshed every 5 minutes",
-        "alt": "Order tables feed a query for the top 10 products per category every 5 minutes. The query's result is stored as a materialized view, and the dashboard reads the stored result.",
-        "spec": {
-          "direction": "LR",
-          "nodes": [
-            {
-              "id": "t",
-              "label": "Order tables"
-            },
-            {
-              "id": "q",
-              "label": "Top 10 query",
-              "sub": "takes 4 s"
-            },
-            {
-              "id": "v",
-              "label": "Stored result",
-              "sub": "materialized view"
-            },
-            {
-              "id": "d",
-              "label": "Dashboard",
-              "shape": "pill"
-            }
-          ],
-          "edges": [
-            {
-              "from": "t",
-              "to": "q",
-              "label": "every 5 minutes"
-            },
-            {
-              "from": "q",
-              "to": "v",
-              "label": "saves result"
-            },
-            {
-              "from": "v",
-              "to": "d",
-              "label": "fast read"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "s-how-old-can-the-view-be",
-      "kind": "try",
-      "title": "How old can the view be?",
-      "md": "The view above refreshes every 5 minutes. Ignore how long a refresh takes.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-view-age",
-        "form": "number",
-        "prompt_md": "An order arrives just after a refresh. At most, how many minutes old can the view be when someone reads it?",
-        "spec": {
-          "min": 0,
-          "max": 10,
-          "step": 1,
-          "unit": "minutes",
-          "start": 2,
-          "answer": 5,
-          "tolerance": 0
-        },
-        "explain_md": "The new order is missing until the next refresh, 5 minutes later. A read just before that refresh sees data up to 5 minutes old."
-      }
+      "id": "kc-materialized-view",
+      "version": 2,
+      "statement": "A materialized view is a query's result kept as rows and filled again on a schedule, so it is read without working the query out; an ordinary view works it out at each read; a schedule every S minutes with a refresh that takes T gives an age of up to just under S + T, and a stopped job lets the age grow without any error."
     }
   ],
-  "recap": {
-    "ask": "A page is read 100 times for every change to its data. What do you copy, and what must you watch?",
-    "points": [
-      "Denormalization copies a value into the rows that read it, so a read needs no join.",
-      "Every write to the source must update all copies, or they drift out of sync.",
-      "A materialized view saves a query's result and refreshes it, trading freshness for read speed."
-    ],
-    "pitfall": "Copying a value that changes often, or must always be exact, turns cheap reads into costly and risky writes."
-  },
-  "deeper": [
-    {
-      "title": "Keeping copies in sync",
-      "md": "Two common ways. Update the copies in the same transaction as the source: they never disagree, but the write is slower and holds locks. Or update them from a background job: the write stays fast, but copies lag, and a failed job leaves some stale. A periodic check that compares copies with the source can repair drift."
-    },
-    {
-      "title": "Materialized view or cache",
-      "md": "A materialized view lives in the database and is queried with SQL. A cache holds results in memory by key, and your application code fills it. Both trade freshness for speed. Some databases, such as PostgreSQL, have materialized views built in and refresh them on command. Elsewhere you build the same thing as a summary table filled by a job."
-    },
-    {
-      "title": "The interview angle",
-      "md": "Start normalized and denormalize only a read you have measured. Say the numbers: the read-to-write ratio, how many rows one change touches, and how stale the copy may be. Then name how copies stay in sync and what happens when that job fails. An interviewer listens for the cost, not just the speed-up."
-    }
+  "mode_hint": "prediction",
+  "mode": "prediction",
+  "requires": [
+    "sd-normalization"
   ],
-  "visual_fit": {
-    "kind": "flow",
-    "why": "The materialized view step shows where a stored result sits between the tables and the reader, and when it is refreshed."
-  },
-  "glossary": [
-    {
-      "term": "denormalization",
-      "md": "Copying data into the rows that read it, such as `author_name` on each post, so a read needs no join. Writes then update the copies too."
-    },
-    {
-      "term": "materialized view",
-      "md": "A stored copy of a query's result, refreshed on a schedule or when data changes. Reads are fast; the data can be a little old."
-    }
+  "suggests": [
+    "sd-cache-aside"
+  ],
+  "confusable_with": [
+    "sd-normalization"
+  ],
+  "introduces": [
+    "denormalization",
+    "keeper",
+    "materialized view"
+  ],
+  "uses": [
+    "normalization",
+    "SQL join"
   ],
   "misconceptions": [
     {
+      "id": "mc-same-database",
+      "statement": "A copy stays right by itself because it is in the same database as the source.",
+      "tags": [
+        "kc-denormalization-def"
+      ]
+    },
+    {
       "id": "mc-denorm-always-faster",
       "statement": "Denormalizing always makes a system faster.",
+      "tags": [
+        "kc-denormalization-cost"
+      ]
+    },
+    {
+      "id": "mc-add-again-safe",
+      "statement": "A job that stopped halfway can always simply be run again.",
       "tags": [
         "kc-denormalization-cost"
       ]
@@ -255,91 +70,967 @@
       "tags": [
         "kc-materialized-view"
       ]
+    },
+    {
+      "id": "mc-interval-is-age",
+      "statement": "A refresh every so many minutes keeps the result at most that many minutes old.",
+      "tags": [
+        "kc-materialized-view"
+      ]
+    },
+    {
+      "id": "mc-stopped-job-loud",
+      "statement": "If the job that keeps a copy stops, an error will show it.",
+      "tags": [
+        "kc-materialized-view"
+      ]
     }
   ],
-  "anticipated_doubts": [
+  "glossary": [
     {
-      "id": "d-denorm-why-not-always",
-      "beat": "b-lesson",
-      "question": "If copying removes joins, why not denormalize everything?",
-      "match": [
-        "denormalize everything",
-        "why not always",
-        "always denormalize",
-        "downside of denormalization"
-      ],
-      "answer_md": "Every copy must be updated whenever its source changes. A value that changes often means many writes, and a missed update leaves copies that disagree. Copy only what is read far more often than it changes.",
-      "deeper_md": "Reads get cheaper and writes get costlier. The trade pays off at high read-to-write ratios.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "One rename, two designs",
-        "md": "Normalized: a rename updates 1 row. Denormalized: it updates 1 row plus 50,000 copies, and a crash midway leaves some copies old.",
-        "verify": {
-          "id": "q-br-denorm-cost",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-denormalization-cost"
+      "term": "denormalization",
+      "md": "Copying a current fact, or a sum of facts, into a second place on purpose, so that a busy read needn't join or add up."
+    },
+    {
+      "term": "keeper",
+      "md": "Whatever writes a copy and so keeps it right: the change's own transaction, a later job, a scheduled refresh, or a cache's delete and time to live."
+    },
+    {
+      "term": "materialized view",
+      "md": "A query's result kept as rows and filled again on a schedule, so it is read without working the query out."
+    }
+  ],
+  "format": "contrasting-cases",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-copy",
+      "form": "pick",
+      "prompt_md": "In *Normalization: store each fact once*, a book's title was also copied onto its 300 orders, and one correction changed only the book's row. When does the old title on the orders go away?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "When the database next compares the two tables",
+            "why_md": "A database doesn't know that two columns are meant to agree."
+          },
+          {
+            "id": "b",
+            "md": "Only when some statement writes to those orders",
+            "why_md": "Yes. A row stays as it is until a statement changes it.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "After a while, when the copies get too old",
+            "why_md": "Rows have no time to live. That is a cache's habit."
+          }
+        ]
+      },
+      "explain_md": "Nothing but a write changes a row."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-commit",
+      "form": "pick",
+      "prompt_md": "In *Relational databases, ACID and transactions*, one buyer's transaction has changed a book's stock but has not committed. A second buyer's `UPDATE` wants the same row. What happens to it?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "It runs straight away, using the stock as it was before",
+            "why_md": "It must not write over a change that may still be kept."
+          },
+          {
+            "id": "b",
+            "md": "It fails, and the buyer has to press Buy again",
+            "why_md": "It waits, and then looks at the row again."
+          },
+          {
+            "id": "c",
+            "md": "It waits until the first one commits or rolls back",
+            "why_md": "Yes. Two writers of one row take turns.",
+            "correct": true
+          }
+        ]
+      },
+      "explain_md": "Writers of the same row wait for each other."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-the-strip",
+      "title": "A list for every visitor",
+      "sitting": {
+        "title": "Who keeps the copy?",
+        "recap": {
+          "ask": "A colleague says a count is safe because it is in the same database as the orders. What do you ask?",
+          "points": [
+            "A copy changes only when something writes it.",
+            "In the sale's own statement it is right at every commit.",
+            "A job's copy lags; let it rewrite totals, not add."
           ],
-          "prompt_md": "A name is copied onto 20,000 rows. The user renames themselves. How many rows must change to keep every copy right?",
+          "pitfall": "Saying \"same database\" when you mean \"changed in the same transaction\"."
+        }
+      },
+      "md": "*Normalization: store each fact once* ended with a doubt. Bookbay wants a strip on its home page, *Most bought this week*: the ten books with most orders in the last seven days.\n\nAbout 5 million orders arrive in a week (8 a second on average, supposed, like every Bookbay figure here). Working the ten out afresh means reading a week of orders, adding them up book by book and sorting, and the home page is opened all the time. That can't be done for each visitor.\n\nSo the answer has to be kept somewhere, ready. A kept answer is a second copy of facts that already stand in `orders`. In that lesson, a second copy was the thing that went wrong. Here there may be no other way. Both are true, and this lesson is about what decides.\n\nBefore you meet any technique, have a go at it yourself. Nothing here is marked.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-first-plan",
+        "form": "open",
+        "prompt_md": "How would you serve the strip? Guessing is welcome. Say where the page would get the ten from, who would keep them right, and how old they may be. A few lines, for yourself.",
+        "spec": {
+          "lines": 3,
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "Says where the page reads the ten from, without adding up for each visitor"
+            },
+            {
+              "id": "r2",
+              "md": "Says who or what brings them up to date"
+            },
+            {
+              "id": "r3",
+              "md": "Says how old they may be"
+            }
+          ],
+          "model_md": "There is no single right plan, and nobody expects you to have the words for it yet. A common start: keep the ten ready, have something bring them up to date now and then, and say how late is acceptable. Keep your lines: you will meet them again at the end.",
+          "pushback": {
+            "md": "And if that something stops, how would anybody find out?",
+            "model_md": "Hold on to that question. Most plans have no answer to it at first, and we will come to a page that shows why it matters."
+          }
+        },
+        "carry": "Your first plan for the strip"
+      }
+    },
+    {
+      "id": "s-a-count-on-the-book",
+      "title": "A count on the book",
+      "md": "Start with a smaller copy. The book's page wants to show *3,204 sold*. Adding up the orders at each visit is work, so a colleague adds a column, `sold_count`, to `books`. A program runs once a night, counts each book's orders and writes the number there. A new release sells about 200 copies a day (supposed).\n\n\"It's safe,\" your colleague says. \"The count and the orders are in the same database.\"",
+      "guess": true,
+      "turn": {
+        "type": "turn",
+        "id": "tn-guess-nightly",
+        "form": "pick",
+        "prompt_md": "Just before tonight's run, how far behind can the number on that book's page be?",
+        "spec": {
           "options": [
             {
               "id": "a",
-              "md": "20,001: the source row and every copy",
-              "correct": true,
-              "why_md": "Right. The source and each of the 20,000 copies must change."
+              "md": "Not at all, since one database holds both tables",
+              "why_md": "A good hope, and the reason the plan sounds safe. But a row changes only when a statement changes it, and nothing writes `sold_count` until tonight."
             },
             {
               "id": "b",
-              "md": "1: only the source row",
-              "correct": false,
-              "why_md": "That would leave 20,000 copies showing the old name."
+              "md": "By a full day's sales, so up to about 200",
+              "why_md": "Yes. It was written last night, and everything sold since is missing.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "Only a few sales, as the database catches up",
+              "why_md": "No part of the database counts in the background. Only your program writes this column."
             }
           ]
+        },
+        "explain_md": "The number is as old as the last run of the program that writes it."
+      },
+      "after_md": "**Up to about 200.** Living in one database keeps nothing in step. A database changes a row only when some statement changes it, and the only statement that writes `sold_count` runs at night. Just after the run the number is right. By the next run it has missed a day of sales. (At nine in the morning it has missed only the sales since last night.)\n\nCopying a fact, or a sum of facts, into a second place on purpose is called **denormalization**. Whatever writes the copy is its **keeper**. So each copy raises two questions: who keeps it right, and how old may it be? Here the keeper is a nightly program, so the answer to the second is *up to a day*.\n\nOne thing that looks like a copy and isn't: the price paid on an order, which records one moment. Nobody has to keep it.",
+      "introduces": [
+        "denormalization",
+        "keeper"
+      ]
+    },
+    {
+      "id": "s-add-one-at-the-sale",
+      "title": "Add one at the sale",
+      "layout": "wide",
+      "md": "A day late is too late for a page that says how many are sold. \"Then add one at the moment of the sale,\" your colleague says.\n\nYou met the sale's statement in *Relational databases, ACID and transactions*: it takes a copy only `WHERE copies_left >= 1`. Below is your colleague's version. After the sale, a second statement adds one to `sold_count`, inside the same transaction. Book 812 has two copies left, and three readers press Buy.\n\n**Run it and compare the numbers it prints. Then mend it, so that `sold_count` always matches the orders.**",
+      "blocks": [
+        {
+          "type": "code_cell",
+          "id": "cc-count-at-sale",
+          "lang": "python",
+          "given": [
+            {
+              "name": "shop.py",
+              "note_md": "One book with two copies, no orders yet, and `show()`.",
+              "code": "import sqlite3\n\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"\"\"CREATE TABLE books (\n    book_id INTEGER PRIMARY KEY, title TEXT,\n    copies_left INTEGER, sold_count INTEGER)\"\"\")\ndb.execute(\"\"\"CREATE TABLE orders (\n    order_id INTEGER PRIMARY KEY, book_id INTEGER, buyer TEXT)\"\"\")\ndb.execute(\"INSERT INTO books VALUES (812, 'The Glass Orchard', 2, 0)\")\ndb.commit()\n\n\ndef show():\n    stock, sold = db.execute(\"\"\"SELECT copies_left, sold_count\n        FROM books WHERE book_id = 812\"\"\").fetchone()\n    orders = db.execute(\"\"\"SELECT count(*) FROM orders\n        WHERE book_id = 812\"\"\").fetchone()[0]\n    print(\"copies left:\", stock, \" sold_count:\", sold,\n          \" orders:\", orders)"
+            }
+          ],
+          "code": "from shop import db, show\n\ndef buy(buyer):\n    with db:   # one transaction for this buyer\n        sale = db.execute(\"\"\"UPDATE books\n            SET copies_left = copies_left - 1\n            WHERE book_id = 812 AND copies_left >= 1\"\"\")\n        if sale.rowcount == 1:\n            db.execute(\"\"\"INSERT INTO orders\n                (book_id, buyer) VALUES (812, ?)\"\"\",\n                (buyer,))\n        db.execute(\"\"\"UPDATE books\n            SET sold_count = sold_count + 1\n            WHERE book_id = 812\"\"\")\n\nfor buyer in [\"Ana\", \"Ben\", \"Cal\"]:\n    buy(buyer)\nshow()",
+          "goal_md": "Make `sold_count` match the orders, whatever happens to a buyer.",
+          "check": {
+            "tests": [
+              {
+                "id": "orders",
+                "name": "four copies and six buyers make four orders",
+                "code": "with db:\n    db.execute(\"DELETE FROM orders\")\n    db.execute(\"UPDATE books SET copies_left = 4, sold_count = 0 WHERE book_id = 812\")\nfor n in range(6):\n    buy(\"reader %d\" % n)\nleft, sold = db.execute(\"SELECT copies_left, sold_count FROM books WHERE book_id = 812\").fetchone()\nmade = db.execute(\"SELECT count(*) FROM orders WHERE book_id = 812\").fetchone()[0]\nassert (left, made) == (0, 4)",
+                "fail_md": "With four copies and six buyers, the shop should make exactly four orders and end with none left. Does the sale still test `copies_left >= 1`, and are the two columns in `SET` parted by a comma?"
+              },
+              {
+                "id": "count",
+                "name": "sold_count equals the orders",
+                "code": "with db:\n    db.execute(\"DELETE FROM orders\")\n    db.execute(\"UPDATE books SET copies_left = 4, sold_count = 0 WHERE book_id = 812\")\nfor n in range(6):\n    buy(\"reader %d\" % n)\nleft, sold = db.execute(\"SELECT copies_left, sold_count FROM books WHERE book_id = 812\").fetchone()\nmade = db.execute(\"SELECT count(*) FROM orders WHERE book_id = 812\").fetchone()[0]\nassert sold == made",
+                "fail_md": "`sold_count` still differs from the number of orders. Run it and compare. Which buyers are counted, and did each of them get a book?"
+              }
+            ],
+            "errors": [
+              {
+                "error": "OperationalError",
+                "has": "syntax error",
+                "md": "SQLite could not read your statement. Check the spelling of its words. Two columns in one `SET` take a comma between them, and `WHERE` comes after both."
+              },
+              {
+                "error": "OperationalError",
+                "has": "no such column",
+                "md": "SQLite found no column of that name. `books` has `book_id`, `title`, `copies_left` and `sold_count`."
+              },
+              {
+                "error": "OperationalError",
+                "has": "no such table",
+                "md": "There is no table of that name. The two here are `books` and `orders`."
+              },
+              {
+                "error": "ProgrammingError",
+                "has": "one statement",
+                "md": "`execute` runs a single statement at a time. Keep one statement between the quote marks, or give the second its own `db.execute`."
+              },
+              {
+                "error": "SyntaxError",
+                "md": "Python could not read a line. Check that each opening quote mark has its partner, and each bracket."
+              }
+            ]
+          },
+          "hints": [
+            "Three buyers, two books. Which statement ran for all three?",
+            "The sale's own `UPDATE` already runs only when a copy is there. One `SET` can change two columns: `SET a = a - 1, b = b + 1`."
+          ],
+          "solution": "from shop import db, show\n\ndef buy(buyer):\n    with db:   # one transaction for this buyer\n        sale = db.execute(\"\"\"UPDATE books\n            SET copies_left = copies_left - 1,\n                sold_count = sold_count + 1\n            WHERE book_id = 812 AND copies_left >= 1\"\"\")\n        if sale.rowcount == 1:\n            db.execute(\"\"\"INSERT INTO orders\n                (book_id, buyer) VALUES (812, ?)\"\"\",\n                (buyer,))\n\nfor buyer in [\"Ana\", \"Ben\", \"Cal\"]:\n    buy(buyer)\nshow()",
+          "success_md": "Two copies, two orders, `sold_count` 2. The third buyer got no book and is not counted."
+        }
+      ]
+    },
+    {
+      "id": "s-what-it-costs",
+      "title": "What the count costs",
+      "md": "Here is the sale with the count inside it:",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "sql",
+          "code": "UPDATE books SET copies_left = copies_left - 1,\n                sold_count = sold_count + 1\nWHERE book_id = 812 AND copies_left >= 1;"
+        },
+        {
+          "type": "prose",
+          "md": "Stock and count change together or not at all. When no copy is left the `WHERE` matches no row, so nothing is counted. (If you moved your colleague's statement under the `if` instead, your numbers are right too, since both stand in one transaction. One statement is shorter, and no later edit can pull the two apart.)\n\nThis keeper is the sale's own transaction. At every commit the count is right: no schedule, no program to watch.\n\nIs it free? Nearly, here. The sale already writes book 812's row, so it holds no row it didn't hold before. A popular book's buyers already take turns on that row, counted or not."
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-shop-counter",
+        "form": "pick",
+        "prompt_md": "A colleague also wants a `books_sold_today` counter for the whole shop: one row in a table `shop_totals`, raised inside every sale. What does that add?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Little, since the sale has a transaction open already",
+              "why_md": "The transaction is open, but it now holds one more row, and it is a row every sale wants."
+            },
+            {
+              "id": "b",
+              "md": "Slower reads of the total, while the writes go on side by side",
+              "why_md": "Two writes to one row take turns. It is the writing that waits."
+            },
+            {
+              "id": "c",
+              "md": "Every sale, of any book, now waits its turn for that row",
+              "why_md": "Yes. Each sale holds the row until it commits, so every other sale waits behind it.",
+              "correct": true
+            }
+          ]
+        },
+        "explain_md": "The cost of a copy in the sale depends on who else must write the same row."
+      },
+      "after_md": "A counter on the row that the sale already writes costs almost nothing extra. A counter that every sale shares is different: each sale of any book must wait until the sale before it has committed. Books with nothing in common now stand in one line.\n\nSo a copy kept by the sale is exact, but it makes the sale do more. When that hurts, the writing has to move elsewhere."
+    },
+    {
+      "id": "s-a-job-keeps-it",
+      "title": "Let something else count",
+      "md": "Move the counting out of the sale. A **background job**, a program that runs on its own every few minutes, writes the numbers. The sale stays small and fast, and the copy is a few minutes behind, which may be fine for a count on a page. This is the second keeper: the job, and the schedule that starts it.\n\nIt fails in its own ways. A sale is one transaction; a job over many thousands of rows usually commits in batches, so it can die between two of them and leave some rows new and some old. It can also stop being started at all. No row carries a time to live, so nothing tidies up.\n\nHere is the first of those failures, small enough to see whole. The job goes through three books. It brings book 812 up to date, commits, and dies.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The job died after its first book",
+          "columns": [
+            "Book",
+            "Count before the run",
+            "New orders since",
+            "Count now"
+          ],
+          "rows": [
+            [
+              "812",
+              "10",
+              "3",
+              "13"
+            ],
+            [
+              "813",
+              "20",
+              "2",
+              "20"
+            ],
+            [
+              "820",
+              "30",
+              "4",
+              "30"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "With three books you can see where it stopped. With many thousands you can't tell which ones it reached, so the simple repair is to run the whole job again."
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-safe-rerun",
+        "form": "pick",
+        "prompt_md": "Which version of the job is safe to simply run again from the start?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "The one that counts each book's orders and writes the total",
+              "why_md": "Yes. Writing the same total twice does no harm, so it can run again and again.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "The one that adds each book's new orders onto its count",
+              "why_md": "Any book it had already finished gets the same orders added again."
+            },
+            {
+              "id": "c",
+              "md": "Either one, since every finished batch was safely committed",
+              "why_md": "Committing is what keeps the finished batches. That is exactly why adding again counts them twice."
+            }
+          ]
+        },
+        "explain_md": "Writing a total is safe to repeat. Adding to it is not."
+      },
+      "after_md": "Here are the three books after each version is simply run again:\n\n| Book | Orders say | Adding, run again | Writing totals, run again |\n|---|---|---|---|\n| 812 | 13 | **16** | 13 |\n| 813 | 22 | 22 | 22 |\n| 820 | 34 | 34 | 34 |\n\nBook 812 got its three orders twice. **The one that writes the total** is safe. Run it ten times and the numbers are the same as after once: the word for that is **idempotent**. It also repairs: whatever drifted is overwritten by what `orders` says.\n\nThe version that adds is cheaper to run, because it reads only new orders, but it has to remember exactly where it got to, and one mistake stays in the number for good. So a job that keeps a copy is usually given a way to recount from the source now and then, and to compare."
+    },
+    {
+      "id": "s-kept-ready",
+      "title": "The answer, kept ready",
+      "layout": "wide",
+      "md": "Back to the strip. Could each sale add one to a `week_sold` column, as it does for `sold_count`? Adding is easy. But a sale has to leave the count when it turns a week old, and at that moment nobody does anything: no sale, no statement. A running count never forgets.\n\nSo work the whole answer out now and then, and keep the rows. A query's result kept as a table, and filled again on a schedule, is a **materialized view**. PostgreSQL has a command that makes one and another, `REFRESH MATERIALIZED VIEW`, that fills it again. SQLite has none, so here an ordinary table filled from a query plays the part. The form is:\n\n```sql\nINSERT INTO gold_members\nSELECT member_id, points FROM members WHERE points > 100;\n```\n\nBelow, `WEEK_TOP` is the query that counts the orders of each book and keeps the three biggest, three instead of ten. **Write the start of `fill`, then run and read all three printouts.**",
+      "blocks": [
+        {
+          "type": "code_cell",
+          "id": "cc-fill-saved",
+          "lang": "python",
+          "given": [
+            {
+              "name": "strip_shop.py",
+              "note_md": "A week of orders, an empty table `top_books`, the query `WEEK_TOP`, `sell` and `show`.",
+              "code": "import sqlite3\n\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"\"\"CREATE TABLE orders (\n    order_id INTEGER PRIMARY KEY, book_id INTEGER)\"\"\")\ndb.execute(\"\"\"CREATE TABLE top_books (\n    book_id INTEGER, sold INTEGER)\"\"\")\n# this week's orders\nfor book_id, copies in [(813, 5), (820, 4), (812, 3), (830, 1)]:\n    db.executemany(\"INSERT INTO orders (book_id) VALUES (?)\",\n                   [(book_id,)] * copies)\ndb.commit()\n\nWEEK_TOP = \"\"\"SELECT book_id, COUNT(*) FROM orders\n    GROUP BY book_id ORDER BY COUNT(*) DESC, book_id LIMIT 3\"\"\"\n\n\ndef sell(book_id, copies):\n    with db:\n        db.executemany(\"INSERT INTO orders (book_id) VALUES (?)\",\n                       [(book_id,)] * copies)\n\n\ndef show(moment):\n    saved = db.execute(\"\"\"SELECT book_id, sold FROM top_books\n        ORDER BY sold DESC, book_id\"\"\").fetchall()\n    print(moment)\n    print(\"  saved table:\", saved)\n    print(\"  the orders: \", db.execute(WEEK_TOP).fetchall())"
+            }
+          ],
+          "code": "from strip_shop import db, sell, show, WEEK_TOP\n\nfill = \"\" + WEEK_TOP   # write the start of the statement\n\ndef refresh():\n    with db:   # one transaction\n        db.execute(\"DELETE FROM top_books\")\n        db.execute(fill)\n\nrefresh()\nshow(\"Just after a refresh\")\nsell(812, 4)\nshow(\"Four more copies of book 812 sold\")\nrefresh()\nshow(\"After the next refresh\")",
+          "goal_md": "Fill `top_books` from `WEEK_TOP`.",
+          "check": {
+            "tests": [
+              {
+                "id": "match",
+                "name": "after a refresh the saved table matches the orders",
+                "code": "sell(830, 20)\nrefresh()\nassert db.execute(\"SELECT book_id, sold FROM top_books ORDER BY sold DESC, book_id\").fetchall() == db.execute(WEEK_TOP).fetchall()",
+                "fail_md": "After a refresh the saved table should hold the same three rows as the query gives. Start the statement with where the rows should go."
+              }
+            ],
+            "errors": [
+              {
+                "error": "OperationalError",
+                "has": "columns but",
+                "md": "That table has a different shape. Which table holds a book's number and how many copies it sold?"
+              },
+              {
+                "error": "OperationalError",
+                "has": "syntax error",
+                "md": "The statement must read as one sentence: `INSERT INTO`, then the table, then the `SELECT`. Keep a space before the closing quote."
+              },
+              {
+                "error": "OperationalError",
+                "has": "no such table",
+                "md": "SQLite knows no table of that name. The empty one here is `top_books`."
+              },
+              {
+                "error": "IntegrityError",
+                "has": "UNIQUE",
+                "md": "That is `orders`, the source, where each row is one sale. The empty table for the saved result is `top_books`."
+              },
+              {
+                "error": "ProgrammingError",
+                "has": "one statement",
+                "md": "`execute` runs a single statement at a time. Keep one statement between the quote marks, or give the second its own `db.execute`."
+              },
+              {
+                "error": "SyntaxError",
+                "md": "Python could not read a line. Check that each opening quote mark has its partner, and each bracket."
+              }
+            ]
+          },
+          "hints": [
+            "Which table is empty and waiting for the rows?",
+            "`INSERT INTO top_books ` before the query."
+          ],
+          "solution": "from strip_shop import db, sell, show, WEEK_TOP\n\nfill = \"INSERT INTO top_books \" + WEEK_TOP\n\ndef refresh():\n    with db:   # one transaction\n        db.execute(\"DELETE FROM top_books\")\n        db.execute(fill)\n\nrefresh()\nshow(\"Just after a refresh\")\nsell(812, 4)\nshow(\"Four more copies of book 812 sold\")\nrefresh()\nshow(\"After the next refresh\")",
+          "success_md": "Look at the middle printout. Four more copies of book 812 were sold and the saved table didn't move. The next refresh brought it level.",
+          "locked": [
+            1,
+            2,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ]
+        }
+      ],
+      "introduces": [
+        "materialized view"
+      ],
+      "sitting": {
+        "title": "How old may it be?",
+        "recap_md": "You added a copy to the sale and saw it stay right at every commit, and you saw a job that has to be safe to run again. Each copy had a keeper."
+      }
+    },
+    {
+      "id": "s-every-ten-minutes",
+      "title": "How old are the ten?",
+      "md": "Bookbay's team promises that the strip is at most 10 minutes behind the sales (supposed). A refresh job starts every 10 minutes. It reads the orders as they stand when it starts, needs 1 minute to count and sort them, and then puts the new ten in place of the old.\n\n\"A refresh every 10 minutes,\" says your colleague, \"so the strip is at most 10 minutes old.\" Play the picture and see.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-two-refreshes",
+          "kind": "sequence",
+          "title": "Two refreshes and one reader",
+          "start": 1,
+          "alt": "A refresh job reads the week's orders at 12:00, swaps the ten in at 12:01 and reads again at 12:10. A reader asks for the ten at 12:05, and again one second before 12:11.",
+          "caption_md": "Each arrow comes from the one who asks. The job starts every 10 minutes and needs 1 minute (supposed).",
+          "spec": {
+            "participants": [
+              {
+                "id": "job",
+                "label": "Refresh job"
+              },
+              {
+                "id": "ord",
+                "label": "Orders"
+              },
+              {
+                "id": "ten",
+                "label": "Saved ten"
+              },
+              {
+                "id": "rd",
+                "label": "Reader"
+              }
+            ],
+            "messages": [
+              {
+                "from": "job",
+                "to": "ord",
+                "label": "12:00 read the week"
+              },
+              {
+                "from": "job",
+                "to": "ten",
+                "label": "12:01 swap in ten"
+              },
+              {
+                "from": "rd",
+                "to": "ten",
+                "label": "12:05 asks"
+              },
+              {
+                "from": "ten",
+                "to": "rd",
+                "label": "counted at 12:00",
+                "kind": "reply"
+              },
+              {
+                "from": "job",
+                "to": "ord",
+                "label": "12:10 read again"
+              },
+              {
+                "from": "rd",
+                "to": "ten",
+                "label": "12:10:59 asks"
+              },
+              {
+                "from": "ten",
+                "to": "rd",
+                "label": "counted at 12:00",
+                "kind": "reply"
+              },
+              {
+                "from": "job",
+                "to": "ten",
+                "label": "12:11 swap in ten"
+              }
+            ]
+          },
+          "pauses": [
+            {
+              "before": 7,
+              "guess": true,
+              "turn": {
+                "type": "turn",
+                "id": "tn-guess-age",
+                "form": "pick",
+                "prompt_md": "It is one second before 12:11, and a reader asks. How old are the orders behind the ten they get?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "About 1 minute, since a refresh is already running",
+                      "why_md": "The running refresh hasn't put anything in place yet."
+                    },
+                    {
+                      "id": "b",
+                      "md": "About 5 minutes, halfway between two refreshes",
+                      "why_md": "Halfway is the average. This reader asks at the worst moment."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Almost 11 minutes, as they were counted at 12:00",
+                      "why_md": "Yes. The ten on show were read at 12:00, and the new ones are not yet in place.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "The ten on show are as old as the start of the refresh that made them."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-oldest-moment",
+      "title": "The oldest moment",
+      "md": "The ten on show were counted from the orders as they stood when their refresh started. They stay until the next refresh finishes. Call the time from one start to the next S, and the time one refresh takes T. The next refresh starts S minutes after the first and needs T more, so just before it swaps the ten, the ones on show are just under **S + T** minutes old.\n\nSo choose the schedule from the promise, not the other way round. And measure T, because it grows as the week's orders grow.",
+      "blocks": [
+        {
+          "type": "visual",
+          "id": "v-age-of-ten",
+          "widget": "plot",
+          "title": "How old the ten on show are",
+          "goal_md": "The line is the age of the ten that a visitor sees, minute by minute. Set how often a refresh starts, and how long one takes.",
+          "alt": "A saw-tooth line: the age of the saved ten climbs steadily, then drops sharply each time a refresh finishes. Its highest points reach the time between starts plus the refresh time. A dashed line marks the promise of ten minutes.",
+          "caption_md": "Each drop is a refresh putting its new ten in place.",
+          "params": {
+            "x": {
+              "label": "Minutes on the clock",
+              "min": 0,
+              "max": 30
+            },
+            "y": {
+              "label": "Age of the ten (minutes)",
+              "min": 0,
+              "max": 25
+            },
+            "sliders": [
+              {
+                "name": "every",
+                "label": "A refresh starts every (minutes)",
+                "min": 5,
+                "max": 20,
+                "step": 1,
+                "value": 10
+              },
+              {
+                "name": "takes",
+                "label": "One refresh takes (minutes)",
+                "min": 1,
+                "max": 4,
+                "step": 1,
+                "value": 1
+              }
+            ],
+            "curves": [
+              {
+                "label": "Age of the ten on show",
+                "expr": "x - every * floor((x - takes - 0.001) / every)"
+              }
+            ],
+            "markers": [
+              {
+                "y": 10,
+                "label": "promise: 10 min"
+              }
+            ]
+          },
+          "tasks": [
+            {
+              "id": "t1",
+              "prompt": "With 1 minute a refresh, find the longest time between starts that keeps the line at or below the dashed line.",
+              "when": {
+                "all": [
+                  {
+                    "var": "every",
+                    "op": "==",
+                    "value": 9
+                  },
+                  {
+                    "var": "takes",
+                    "op": "==",
+                    "value": 1
+                  }
+                ]
+              },
+              "aha_md": "Every 9 minutes: the peaks reach the dashed line and no higher, 9 + 1 = 10. At 10 they reach 11."
+            },
+            {
+              "id": "t2",
+              "prompt": "The week gets busier and a refresh takes 3 minutes. Move that slider and watch, then find the longest time between starts that still keeps the promise.",
+              "when": {
+                "all": [
+                  {
+                    "var": "every",
+                    "op": "==",
+                    "value": 7
+                  },
+                  {
+                    "var": "takes",
+                    "op": "==",
+                    "value": 3
+                  }
+                ]
+              },
+              "aha_md": "Every 7 minutes, as 7 + 3 = 10. Nothing about the schedule changed, yet the promise broke when the job got slower."
+            }
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Why not refresh every minute and be done? Each refresh reads a week of orders, about 5 million. Every 9 minutes that is 160 times a day; every minute, 1,440 times. So choose the longest gap between starts that keeps the promise. And ask how old the list may really be, because every minute you allow saves work: if the business is content with an hour, don't promise ten minutes."
+        }
+      ]
+    },
+    {
+      "id": "s-four-days-old",
+      "title": "A page quietly four days old",
+      "md": "Bookbay's refresh runs every 9 minutes and takes 1, so the ten should never be older than 10 minutes. Now it is a Monday (the story is invented). A reader writes that the strip still shows, third from the top, a book that was withdrawn last week. Somebody looks. The ten are exactly the ten of Thursday.\n\nOn Thursday the machine that ran the refresh job was replaced, and nobody set the schedule up on the new one. The database was fine. The query was fine. The page loaded as fast as ever. There was no error in any log, because nothing had been tried that could fail. Every visitor for four days was shown Thursday's list, with nothing to say so. The ten that should never have been more than 10 minutes old were about four days old.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-catch-it",
+        "form": "open",
+        "prompt_md": "What would you have set up, so that somebody heard about it on Thursday and not on Monday?",
+        "spec": {
+          "lines": 3,
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "The ten carry the time their orders were read, stored beside them"
+            },
+            {
+              "id": "r2",
+              "md": "Something apart from the job checks that age and raises an alarm when it is past the promise"
+            },
+            {
+              "id": "r3",
+              "md": "The page shows the time, or hides the strip when it is too old"
+            }
+          ],
+          "model_md": "Store, with the ten, the time their orders were read. Then something that is **not** the refresh job looks at that time every few minutes and raises an alarm when it is further back than the promise. The page can show \"as of 14:00\", or drop the strip when it is too old: an empty space is noticed, a wrong list isn't. Repair is easy here, since one refresh rebuilds the whole list from the orders.",
+          "pushback": {
+            "md": "Why not have the job itself send a message when it fails?",
+            "model_md": "A job that is never started has no chance to fail or to send anything. The check has to look at the age of the data, from outside, and notice silence."
+          }
         }
       }
     },
     {
-      "id": "d-view-vs-table",
-      "beat": "b-lesson",
-      "question": "How is a materialized view different from an ordinary view?",
-      "match": [
-        "materialized vs view",
-        "ordinary view",
-        "normal view",
-        "difference between view"
-      ],
-      "answer_md": "An ordinary view saves only the query and runs it on every read. A materialized view saves the query's result rows, so a read is fast but the rows can be out of date until the next refresh.",
-      "deeper_md": "The stored result takes up space, and refreshing it costs work.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "Run it each time or store it",
-        "md": "Ordinary view: each read runs the 4-second query. Materialized view: each read fetches stored rows, and the 4 seconds are spent once per refresh.",
-        "verify": {
-          "id": "q-br-view-stale",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-materialized-view"
+      "id": "s-three-words",
+      "title": "View, materialized view, cache",
+      "md": "Three words get mixed up, because all three give a ready-looking answer.\n\nA **view** is a query kept under a name. Nothing is stored but the words of the query, so every read works it out again, from the rows as they are now:",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "sql",
+          "code": "CREATE VIEW week_top AS\nSELECT book_id, COUNT(*) FROM orders\nGROUP BY book_id ORDER BY COUNT(*) DESC LIMIT 3;"
+        },
+        {
+          "type": "compare",
+          "title": "What is kept, and how old it can be",
+          "columns": [
+            "",
+            "View",
+            "Materialized view",
+            "Cache copy"
           ],
-          "prompt_md": "A materialized view refreshes every 10 minutes. What is true of a read?",
+          "rows": [
+            [
+              "Keeps",
+              "The query",
+              "The result rows",
+              "A value under a key"
+            ],
+            [
+              "Where",
+              "In the database",
+              "In the database",
+              "In a cache's memory"
+            ],
+            [
+              "Worked out",
+              "At every read",
+              "By a refresh job",
+              "By your code, on a miss"
+            ],
+            [
+              "How old",
+              "Not at all",
+              "Up to S + T",
+              "Up to its TTL"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "A cache copy is the one you know from *Cache-aside: the default caching pattern*: your code puts it in by key, and drops it by delete or time to live, so it is read by key and not with SQL. A saved result is read by SQL, by any machine that uses the database. Both give up some freshness to be quick. A view gives up none and saves no work: it only saves writing the query out again."
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-which-of-three",
+        "form": "pick",
+        "prompt_md": "The stock desk opens a list of books with fewer than 3 copies a few times an hour. It must show the stock as it is now. Which would you use?",
+        "spec": {
           "options": [
             {
               "id": "a",
-              "md": "It is fast but can be up to 10 minutes old",
-              "correct": true,
-              "why_md": "Right. Stored rows are quick to read but only as fresh as the last refresh."
+              "md": "A materialized view refreshed each minute",
+              "why_md": "It would show the stock of up to two minutes ago, and it is work done 60 times an hour for a few reads."
             },
             {
               "id": "b",
-              "md": "It is always up to date, but it reruns the query",
-              "correct": false,
-              "why_md": "That describes an ordinary view. A materialized view stores the result."
+              "md": "A cached copy with a time to live of a minute",
+              "why_md": "A minute old is not as it is now, and there is nothing to speed up."
+            },
+            {
+              "id": "c",
+              "md": "A view, which is worked out again at every look",
+              "why_md": "Yes. A few reads an hour can afford the work, and nothing can be old.",
+              "correct": true
             }
           ]
+        },
+        "explain_md": "Copy when reading is frequent or heavy, and some age is allowed."
+      }
+    },
+    {
+      "id": "s-the-map",
+      "title": "Who keeps it right?",
+      "md": "Here are the keepers side by side. You met each with its own case.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "One copy, four keepers",
+          "columns": [
+            "Keeper",
+            "When is it right?",
+            "What it costs",
+            "If it stops"
+          ],
+          "rows": [
+            [
+              "The source's transaction",
+              "At every commit",
+              "A heavier write; queues on shared rows",
+              "The sale fails too"
+            ],
+            [
+              "A background job",
+              "After its next run",
+              "Extra work later; fix it by recounting",
+              "Rows stay old"
+            ],
+            [
+              "A scheduled refresh",
+              "Up to S + T old",
+              "Reading the source each time",
+              "The age grows unnoticed"
+            ],
+            [
+              "A cache's delete and TTL",
+              "Up to its TTL old",
+              "Memory, and misses",
+              "TTL ends the copy"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-keepers",
+        "form": "sort",
+        "prompt_md": "Which keeper does each case ask for: the change's own transaction, a later job that changes values in rows already there, or a refresh that replaces a whole saved result?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "tx",
+              "label": "The transaction"
+            },
+            {
+              "id": "job",
+              "label": "A later job"
+            },
+            {
+              "id": "ref",
+              "label": "A refresh"
+            }
+          ],
+          "items": [
+            {
+              "id": "i1",
+              "md": "A gift card's balance, beside its list of top-ups and spends, which checkout spends from",
+              "bucket": "tx",
+              "why_md": "Money that is spent from it must be right at every commit, or it could be spent twice."
+            },
+            {
+              "id": "i2",
+              "md": "A chart of last month's ten best-selling authors, a day old is fine",
+              "bucket": "ref",
+              "why_md": "It is a whole query result over very many rows, and nobody needs it sooner."
+            },
+            {
+              "id": "i3",
+              "md": "A publisher's new name, copied onto 4,000 book rows, an hour late is fine",
+              "bucket": "job",
+              "why_md": "Many rows, not urgent: change them in batches and keep the rename itself quick."
+            },
+            {
+              "id": "i4",
+              "md": "A book's count of reviews, which must always match the reviews shown",
+              "bucket": "tx",
+              "why_md": "One row, changed by the same action that adds the review."
+            },
+            {
+              "id": "i5",
+              "md": "Orders per city for the office screen, ten minutes old is fine",
+              "bucket": "ref",
+              "why_md": "A sum over many rows, read often, allowed to be a little old."
+            }
+          ]
+        },
+        "explain_md": "Never wrong: the change's transaction. A sum over very many rows, allowed to be old: a saved result. A value spread over many rows, allowed to be old: a job."
+      }
+    },
+    {
+      "id": "s-no-copies-at-all",
+      "title": "\"Delete the copies\"",
+      "md": "A colleague has just finished *Normalization: store each fact once* and takes it seriously: *\"Store each fact once. Drop `sold_count` and the saved ten, and work both out from `orders` whenever a page asks. Then nothing can ever be wrong.\"*",
+      "turn": {
+        "type": "turn",
+        "id": "tn-keep-or-delete",
+        "form": "open",
+        "prompt_md": "Where are they right, and where not? Decide for each of the two copies, and say what you would ask before adding a third.",
+        "spec": {
+          "lines": 6,
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "Agrees that a copy is a second place that can be forgotten, and is not added without a reason"
+            },
+            {
+              "id": "r2",
+              "md": "The strip: adding up about 5 million orders on every home page is too much work, so the saved result stays, with its age stated"
+            },
+            {
+              "id": "r3",
+              "md": "The count on a book: worth keeping only if pages read it often; the sale's own statement keeps it exact at little cost"
+            },
+            {
+              "id": "r4",
+              "md": "For a new copy: how busy is the read, who keeps it, how old may it be, what happens if the keeper stops"
+            }
+          ],
+          "model_md": "They are right that every copy is a place that can go wrong, so a copy needs a reason. The strip has one: working it out for each visitor means reading a week of orders, so I keep it, ten minutes old at most, with an alarm on its age. The count on a book is a smaller saving. I would keep it if book pages are busy, since the sale's own statement keeps it exact for almost nothing, and drop it if measuring shows the sum is cheap. Before a third copy I would ask how busy the read is, who keeps it right, how old it may be and what we see if that keeper stops.",
+          "pushback": {
+            "md": "Then keep the strip, but have every sale update it too, so it is never old.",
+            "model_md": "The strip is the ten biggest sums over a week, so one sale can't adjust it cheaply, and sales a week old would still have to leave it, at a moment when nothing happens. Every sale would also queue for the same ten rows. A list ten minutes old is a fair price."
+          }
         }
       }
+    },
+    {
+      "id": "s-what-you-hold",
+      "title": "Your first plan, again",
+      "md": "At the start you were asked how you would serve the strip. If you wrote a plan then, it is here: read it again and see what you would change now. If you didn't, make your plan now, in your head, before you read on.",
+      "blocks": [
+        {
+          "type": "carried",
+          "title": "What you wrote at the start",
+          "turns": [
+            "tn-first-plan"
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "A copy made on purpose is fine when somebody is named who keeps it right, and everybody knows how old it may be. Without both, it is the second place that somebody forgets.\n\nFor the strip: a saved result of ten rows, filled by a job every 9 minutes, never more than 10 minutes old, with the time of its count stored beside it and a check from outside. For the count on a book: the sale's own statement.\n\nAnd for this unit: **many changes, one promise** (a transaction); **a row found in a few pages** (an index); **each fact once** (normalization); **and, where you must, a copy with a named keeper.** This unit's project asks you to use all four."
+        }
+      ]
     }
+  ],
+  "recap": {
+    "ask": "A page shows a number that was copied from somewhere else. What two questions do you ask, and what would you set up?",
+    "points": [
+      "Copy on purpose only, and name who keeps the copy right and how old it may be.",
+      "The sale's own statement is exact; a job or a refresh is later and can stop without a sound.",
+      "A saved result refreshed every S minutes is up to S + T old, so store when it was counted and have something outside watch that age."
+    ],
+    "pitfall": "\"Every 10 minutes\" is not \"at most 10 minutes old\"."
+  },
+  "deeper": [
+    {
+      "title": "The refresh in numbers",
+      "md": "At 8 orders a second on average, a week holds 4,838,400 orders. A refresh every 9 minutes runs 160 times a day, so it reads 774,144,000 order rows a day; at 80 bytes a row that is about 61.9 GB, if none of it is already in memory. A refresh every 10 minutes would read less (144 runs) and break the promise, since the ten could reach almost 11 minutes old."
+    },
+    {
+      "title": "In PostgreSQL",
+      "md": "PostgreSQL has materialized views built in. Its documentation says of creating one: \"The query is executed and used to populate the view at the time the command is issued (unless `WITH NO DATA` is used) and may be refreshed later using `REFRESH MATERIALIZED VIEW`.\" Of an ordinary view: \"The view is not physically materialized. Instead, the query is run every time the view is referenced in a query.\" So a refresh is a command that somebody, or some job, has to run."
+    },
+    {
+      "title": "Do the refresh in one transaction",
+      "md": "The program emptied `top_books` and filled it again inside one transaction. Until it commits, other connections don't see the half-done state (the unfinished work of a transaction stays hidden), so nobody finds an empty strip."
+    },
+    {
+      "title": "A rule of thumb for what to copy",
+      "md": "Compare how often the copy is read with how often its source changes, and how much work a read saves against how much each change now does. A title read 800 times a second and changed about 20 times a day looks tempting, but the join it saves is nearly free when the books table is in memory. A sum over 5 million orders read on every home page is not."
+    }
+  ],
+  "exit_ticket": [
+    "sd-denormalization/exit-1",
+    "sd-denormalization/exit-2",
+    "sd-denormalization/exit-3",
+    "sd-denormalization/exit-4",
+    "sd-denormalization/exit-5"
   ],
   "depth_threads": [
     {
@@ -357,47 +1048,142 @@
       "status": "stub"
     }
   ],
-  "schema": "adhy.topic/2",
-  "id": "sd-denormalization",
-  "version": 1,
-  "title": "Denormalization and materialized views",
-  "size": "standard",
-  "est_min": 28,
-  "kcs": [
+  "anticipated_doubts": [
     {
-      "id": "kc-denormalization-def",
-      "version": 1,
-      "statement": "Denormalization copies data into the rows that read it, such as storing author_name on each post, so a hot read needs no join."
+      "id": "d-denorm-or-cache",
+      "beat": "b-lesson",
+      "question": "Isn't a materialized view just a cache?",
+      "match": [
+        "materialized view cache",
+        "difference from cache"
+      ],
+      "answer_md": "Both keep a ready answer that can be old. A materialized view is rows in the database, filled again by a refresh and read with SQL. A cache copy sits in a cache's memory, is put there and dropped by your code, and is read by key.",
+      "deeper_md": "Ask who fills it, how it is read and how old it can get.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Two ready answers",
+        "md": "A saved result is filled by a job on a schedule. A cache copy is filled by your code when a read misses.",
+        "verify": {
+          "id": "q-br-cache",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-materialized-view"
+          ],
+          "prompt_md": "A report is filtered and sorted in many ways with SQL, and may be an hour old. Which fits better?",
+          "options": [
+            {
+              "id": "a",
+              "md": "A saved result in the database",
+              "correct": true,
+              "why_md": "Right: its rows can be filtered and sorted with SQL."
+            },
+            {
+              "id": "b",
+              "md": "A cache copy of the whole report under one key",
+              "correct": false,
+              "why_md": "A cache gives back the value stored under the key; it can't filter it for you."
+            },
+            {
+              "id": "c",
+              "md": "Neither, since a report of this kind cannot be kept anywhere",
+              "correct": false,
+              "why_md": "It may be an hour old, so keeping it is fine."
+            }
+          ]
+        }
+      }
     },
     {
-      "id": "kc-denormalization-cost",
-      "version": 1,
-      "statement": "Denormalized copies must be updated on every write to the source, so denormalization suits read-heavy workloads and risks copies drifting out of sync."
+      "id": "d-trigger-denorm",
+      "beat": "b-lesson",
+      "question": "Can't a trigger keep the copy right?",
+      "match": [
+        "trigger",
+        "keep copies in sync"
+      ],
+      "answer_md": "A trigger is a small program the database runs when a row changes, so it can change a copy inside the same transaction. That makes it the first keeper, with its cost: every such change does the extra writing, and somebody must remember the trigger exists.",
+      "deeper_md": "A trigger changes who types the statement, not what it costs.",
+      "bridge": {
+        "kind": "analogy",
+        "title": "A standing instruction",
+        "md": "A trigger is a standing instruction: whenever this row changes, do that too. It still has to be done.",
+        "verify": {
+          "id": "q-br-trigger",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-denormalization-cost"
+          ],
+          "prompt_md": "A trigger adds 1 to one shop-wide total inside every sale. What happens to sales at busy hours?",
+          "options": [
+            {
+              "id": "a",
+              "md": "They wait in turn for the total's row",
+              "correct": true,
+              "why_md": "Right: the trigger writes that row inside each sale's transaction."
+            },
+            {
+              "id": "b",
+              "md": "They run side by side, because a trigger works apart from the sale",
+              "correct": false,
+              "why_md": "A trigger runs inside the transaction that fired it."
+            },
+            {
+              "id": "c",
+              "md": "Only the reads of the total become slower",
+              "correct": false,
+              "why_md": "The waiting is between the writers of that row."
+            }
+          ]
+        }
+      }
     },
     {
-      "id": "kc-materialized-view",
-      "version": 1,
-      "statement": "A materialized view stores the precomputed result of a query and is refreshed on a schedule or on change, trading freshness for read speed."
+      "id": "d-refresh-lock",
+      "beat": "b-lesson",
+      "question": "Can people read while it refreshes?",
+      "match": [
+        "read during refresh",
+        "refresh lock"
+      ],
+      "answer_md": "In the lesson's program the table is emptied and filled in one transaction, so other connections don't see the half-done state. PostgreSQL's plain `REFRESH MATERIALIZED VIEW` can make readers wait while it runs; with `CONCURRENTLY`, which needs a unique index, they can go on reading.",
+      "deeper_md": "Look up how your database refreshes before you promise anything.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Swap, don't empty",
+        "md": "Readers should find the old list or the new one, never an empty one.",
+        "verify": {
+          "id": "q-br-refresh",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-materialized-view"
+          ],
+          "prompt_md": "A job empties the saved table, commits, then fills it and commits. What can a reader find?",
+          "options": [
+            {
+              "id": "a",
+              "md": "An empty table, for a moment",
+              "correct": true,
+              "why_md": "Right: the emptying was committed on its own."
+            },
+            {
+              "id": "b",
+              "md": "The old rows until the new ones have all been committed",
+              "correct": false,
+              "why_md": "That needs the emptying and the filling in one transaction."
+            },
+            {
+              "id": "c",
+              "md": "An error saying that the table is being refreshed",
+              "correct": false,
+              "why_md": "Nothing marks an ordinary table as being refreshed."
+            }
+          ]
+        }
+      }
     }
-  ],
-  "mode_hint": "quiz",
-  "requires": [
-    "sd-normalization"
-  ],
-  "suggests": [
-    "sd-cache-aside"
-  ],
-  "confusable_with": [
-    "sd-normalization"
-  ],
-  "introduces": [
-    "denormalization",
-    "materialized view"
-  ],
-  "uses": [
-    "normalization",
-    "sql join",
-    "read-to-write ratio"
   ],
   "problem_ideas": [
     "A feed reads 100:1 over writes and joins posts with users on every read: decide what to denormalize",
@@ -421,16 +1207,11 @@
       "entry": "materialized-views/materialized-views"
     }
   ],
-  "mode": "quiz",
-  "exit_ticket": [
-    "sd-denormalization/exit-1",
-    "sd-denormalization/exit-2",
-    "sd-denormalization/exit-3"
-  ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-denormalization"
+    "origin": "static",
+    "job": "sd-u11-build-sd-denormalization",
+    "note": "Rebuilt as a screen lesson from design.md and the build brief (D-1 to D-10). The first-pass stub is retired."
   },
   "parts": [
     {
@@ -445,260 +1226,1013 @@
             "kc-denormalization-cost",
             "kc-materialized-view"
           ],
-          "est_minutes": 25,
+          "est_minutes": 39,
           "blocks": [
             {
-              "id": "blk-sd-denormalization-hook-01",
-              "block": {
-                "type": "prose",
-                "md": "A feed shows 20 posts, each with its author's name. The `posts` table stores only an `author_id`, so every read joins `posts` with `users`. Reads outnumber writes 100 to 1, and the feed is slow. How can a read avoid the join?"
-              }
-            },
-            {
-              "id": "blk-sd-denormalization-hook-02",
+              "id": "blk-sd-denormalization-recall-01",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-avoid-join",
+                "id": "tn-recall-copy",
                 "form": "pick",
-                "prompt_md": "Which change lets a feed read skip the join?",
+                "prompt_md": "In *Normalization: store each fact once*, a book's title was also copied onto its 300 orders, and one correction changed only the book's row. When does the old title on the orders go away?",
                 "spec": {
                   "options": [
                     {
                       "id": "a",
-                      "md": "Store the author's name on each post row",
-                      "why_md": "Right: the name is already in the row being read, so there is nothing to join.",
-                      "correct": true
+                      "md": "When the database next compares the two tables",
+                      "why_md": "A database doesn't know that two columns are meant to agree."
                     },
                     {
                       "id": "b",
-                      "md": "Add an index on `author_id`",
-                      "why_md": "That would make the join faster, but the read still joins two tables."
+                      "md": "Only when some statement writes to those orders",
+                      "why_md": "Yes. A row stays as it is until a statement changes it.",
+                      "correct": true
                     },
                     {
                       "id": "c",
-                      "md": "Split `posts` into several smaller tables",
-                      "why_md": "That would mean more tables to combine, not fewer. The join would remain."
+                      "md": "After a while, when the copies get too old",
+                      "why_md": "Rows have no time to live. That is a cache's habit."
                     }
                   ]
                 },
-                "explain_md": "A join exists because the name lives in another table. Copy the name into the post row and the read finds everything in one place."
+                "explain_md": "Nothing but a write changes a row."
               }
             },
             {
-              "id": "blk-sd-denormalization-hook-03",
+              "id": "blk-sd-denormalization-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-commit",
+                "form": "pick",
+                "prompt_md": "In *Relational databases, ACID and transactions*, one buyer's transaction has changed a book's stock but has not committed. A second buyer's `UPDATE` wants the same row. What happens to it?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "It runs straight away, using the stock as it was before",
+                      "why_md": "It must not write over a change that may still be kept."
+                    },
+                    {
+                      "id": "b",
+                      "md": "It fails, and the buyer has to press Buy again",
+                      "why_md": "It waits, and then looks at the row again."
+                    },
+                    {
+                      "id": "c",
+                      "md": "It waits until the first one commits or rolls back",
+                      "why_md": "Yes. Two writers of one row take turns.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "Writers of the same row wait for each other."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-the-strip-01",
               "block": {
                 "type": "prose",
-                "md": "**Denormalization** copies data into the rows that read it, such as `author_name` on each post, so a read needs no join. A **materialized view** stores a query's saved result, refreshed later, so reads skip the work."
+                "title": "A list for every visitor",
+                "md": "*Normalization: store each fact once* ended with a doubt. Bookbay wants a strip on its home page, *Most bought this week*: the ten books with most orders in the last seven days.\n\nAbout 5 million orders arrive in a week (8 a second on average, supposed, like every Bookbay figure here). Working the ten out afresh means reading a week of orders, adding them up book by book and sorting, and the home page is opened all the time. That can't be done for each visitor.\n\nSo the answer has to be kept somewhere, ready. A kept answer is a second copy of facts that already stand in `orders`. In that lesson, a second copy was the thing that went wrong. Here there may be no other way. Both are true, and this lesson is about what decides.\n\nBefore you meet any technique, have a go at it yourself. Nothing here is marked."
               }
             },
             {
-              "id": "blk-sd-denormalization-copy-the-name-into-each-post-01",
+              "id": "blk-sd-denormalization-the-strip-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-first-plan",
+                "form": "open",
+                "prompt_md": "How would you serve the strip? Guessing is welcome. Say where the page would get the ten from, who would keep them right, and how old they may be. A few lines, for yourself.",
+                "spec": {
+                  "lines": 3,
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "Says where the page reads the ten from, without adding up for each visitor"
+                    },
+                    {
+                      "id": "r2",
+                      "md": "Says who or what brings them up to date"
+                    },
+                    {
+                      "id": "r3",
+                      "md": "Says how old they may be"
+                    }
+                  ],
+                  "model_md": "There is no single right plan, and nobody expects you to have the words for it yet. A common start: keep the ten ready, have something bring them up to date now and then, and say how late is acceptable. Keep your lines: you will meet them again at the end.",
+                  "pushback": {
+                    "md": "And if that something stops, how would anybody find out?",
+                    "model_md": "Hold on to that question. Most plans have no answer to it at first, and we will come to a page that shows why it matters."
+                  }
+                },
+                "carry": "Your first plan for the strip"
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-a-count-on-the-book-01",
               "block": {
                 "type": "prose",
-                "title": "Copy the name into each post",
-                "md": "Store `author_name` on every post row. A feed read now touches `posts` alone, with no join. A rename pays the price instead: the name sits on 50,000 posts, so 50,000 rows change, not 1."
+                "title": "A count on the book",
+                "md": "Start with a smaller copy. The book's page wants to show *3,204 sold*. Adding up the orders at each visit is work, so a colleague adds a column, `sold_count`, to `books`. A program runs once a night, counts each book's orders and writes the number there. A new release sells about 200 copies a day (supposed).\n\n\"It's safe,\" your colleague says. \"The count and the orders are in the same database.\""
               }
             },
             {
-              "id": "blk-sd-denormalization-copy-the-name-into-each-post-02",
+              "id": "blk-sd-denormalization-a-count-on-the-book-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-guess-nightly",
+                "form": "pick",
+                "prompt_md": "Just before tonight's run, how far behind can the number on that book's page be?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Not at all, since one database holds both tables",
+                      "why_md": "A good hope, and the reason the plan sounds safe. But a row changes only when a statement changes it, and nothing writes `sold_count` until tonight."
+                    },
+                    {
+                      "id": "b",
+                      "md": "By a full day's sales, so up to about 200",
+                      "why_md": "Yes. It was written last night, and everything sold since is missing.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Only a few sales, as the database catches up",
+                      "why_md": "No part of the database counts in the background. Only your program writes this column."
+                    }
+                  ]
+                },
+                "explain_md": "The number is as old as the last run of the program that writes it."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-a-count-on-the-book-04",
+              "block": {
+                "type": "prose",
+                "md": "**Up to about 200.** Living in one database keeps nothing in step. A database changes a row only when some statement changes it, and the only statement that writes `sold_count` runs at night. Just after the run the number is right. By the next run it has missed a day of sales. (At nine in the morning it has missed only the sales since last night.)\n\nCopying a fact, or a sum of facts, into a second place on purpose is called **denormalization**. Whatever writes the copy is its **keeper**. So each copy raises two questions: who keeps it right, and how old may it be? Here the keeper is a nightly program, so the answer to the second is *up to a day*.\n\nOne thing that looks like a copy and isn't: the price paid on an order, which records one moment. Nobody has to keep it."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-add-one-at-the-sale-01",
+              "block": {
+                "type": "prose",
+                "title": "Add one at the sale",
+                "md": "A day late is too late for a page that says how many are sold. \"Then add one at the moment of the sale,\" your colleague says.\n\nYou met the sale's statement in *Relational databases, ACID and transactions*: it takes a copy only `WHERE copies_left >= 1`. Below is your colleague's version. After the sale, a second statement adds one to `sold_count`, inside the same transaction. Book 812 has two copies left, and three readers press Buy.\n\n**Run it and compare the numbers it prints. Then mend it, so that `sold_count` always matches the orders.**"
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-add-one-at-the-sale-11",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-count-at-sale",
+                "lang": "python",
+                "given": [
+                  {
+                    "name": "shop.py",
+                    "note_md": "One book with two copies, no orders yet, and `show()`.",
+                    "code": "import sqlite3\n\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"\"\"CREATE TABLE books (\n    book_id INTEGER PRIMARY KEY, title TEXT,\n    copies_left INTEGER, sold_count INTEGER)\"\"\")\ndb.execute(\"\"\"CREATE TABLE orders (\n    order_id INTEGER PRIMARY KEY, book_id INTEGER, buyer TEXT)\"\"\")\ndb.execute(\"INSERT INTO books VALUES (812, 'The Glass Orchard', 2, 0)\")\ndb.commit()\n\n\ndef show():\n    stock, sold = db.execute(\"\"\"SELECT copies_left, sold_count\n        FROM books WHERE book_id = 812\"\"\").fetchone()\n    orders = db.execute(\"\"\"SELECT count(*) FROM orders\n        WHERE book_id = 812\"\"\").fetchone()[0]\n    print(\"copies left:\", stock, \" sold_count:\", sold,\n          \" orders:\", orders)"
+                  }
+                ],
+                "code": "from shop import db, show\n\ndef buy(buyer):\n    with db:   # one transaction for this buyer\n        sale = db.execute(\"\"\"UPDATE books\n            SET copies_left = copies_left - 1\n            WHERE book_id = 812 AND copies_left >= 1\"\"\")\n        if sale.rowcount == 1:\n            db.execute(\"\"\"INSERT INTO orders\n                (book_id, buyer) VALUES (812, ?)\"\"\",\n                (buyer,))\n        db.execute(\"\"\"UPDATE books\n            SET sold_count = sold_count + 1\n            WHERE book_id = 812\"\"\")\n\nfor buyer in [\"Ana\", \"Ben\", \"Cal\"]:\n    buy(buyer)\nshow()",
+                "goal_md": "Make `sold_count` match the orders, whatever happens to a buyer.",
+                "check": {
+                  "tests": [
+                    {
+                      "id": "orders",
+                      "name": "four copies and six buyers make four orders",
+                      "code": "with db:\n    db.execute(\"DELETE FROM orders\")\n    db.execute(\"UPDATE books SET copies_left = 4, sold_count = 0 WHERE book_id = 812\")\nfor n in range(6):\n    buy(\"reader %d\" % n)\nleft, sold = db.execute(\"SELECT copies_left, sold_count FROM books WHERE book_id = 812\").fetchone()\nmade = db.execute(\"SELECT count(*) FROM orders WHERE book_id = 812\").fetchone()[0]\nassert (left, made) == (0, 4)",
+                      "fail_md": "With four copies and six buyers, the shop should make exactly four orders and end with none left. Does the sale still test `copies_left >= 1`, and are the two columns in `SET` parted by a comma?"
+                    },
+                    {
+                      "id": "count",
+                      "name": "sold_count equals the orders",
+                      "code": "with db:\n    db.execute(\"DELETE FROM orders\")\n    db.execute(\"UPDATE books SET copies_left = 4, sold_count = 0 WHERE book_id = 812\")\nfor n in range(6):\n    buy(\"reader %d\" % n)\nleft, sold = db.execute(\"SELECT copies_left, sold_count FROM books WHERE book_id = 812\").fetchone()\nmade = db.execute(\"SELECT count(*) FROM orders WHERE book_id = 812\").fetchone()[0]\nassert sold == made",
+                      "fail_md": "`sold_count` still differs from the number of orders. Run it and compare. Which buyers are counted, and did each of them get a book?"
+                    }
+                  ],
+                  "errors": [
+                    {
+                      "error": "OperationalError",
+                      "has": "syntax error",
+                      "md": "SQLite could not read your statement. Check the spelling of its words. Two columns in one `SET` take a comma between them, and `WHERE` comes after both."
+                    },
+                    {
+                      "error": "OperationalError",
+                      "has": "no such column",
+                      "md": "SQLite found no column of that name. `books` has `book_id`, `title`, `copies_left` and `sold_count`."
+                    },
+                    {
+                      "error": "OperationalError",
+                      "has": "no such table",
+                      "md": "There is no table of that name. The two here are `books` and `orders`."
+                    },
+                    {
+                      "error": "ProgrammingError",
+                      "has": "one statement",
+                      "md": "`execute` runs a single statement at a time. Keep one statement between the quote marks, or give the second its own `db.execute`."
+                    },
+                    {
+                      "error": "SyntaxError",
+                      "md": "Python could not read a line. Check that each opening quote mark has its partner, and each bracket."
+                    }
+                  ]
+                },
+                "hints": [
+                  "Three buyers, two books. Which statement ran for all three?",
+                  "The sale's own `UPDATE` already runs only when a copy is there. One `SET` can change two columns: `SET a = a - 1, b = b + 1`."
+                ],
+                "solution": "from shop import db, show\n\ndef buy(buyer):\n    with db:   # one transaction for this buyer\n        sale = db.execute(\"\"\"UPDATE books\n            SET copies_left = copies_left - 1,\n                sold_count = sold_count + 1\n            WHERE book_id = 812 AND copies_left >= 1\"\"\")\n        if sale.rowcount == 1:\n            db.execute(\"\"\"INSERT INTO orders\n                (book_id, buyer) VALUES (812, ?)\"\"\",\n                (buyer,))\n\nfor buyer in [\"Ana\", \"Ben\", \"Cal\"]:\n    buy(buyer)\nshow()",
+                "success_md": "Two copies, two orders, `sold_count` 2. The third buyer got no book and is not counted."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-what-it-costs-01",
+              "block": {
+                "type": "prose",
+                "title": "What the count costs",
+                "md": "Here is the sale with the count inside it:"
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-what-it-costs-11",
+              "block": {
+                "type": "code",
+                "lang": "sql",
+                "code": "UPDATE books SET copies_left = copies_left - 1,\n                sold_count = sold_count + 1\nWHERE book_id = 812 AND copies_left >= 1;"
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-what-it-costs-12",
+              "block": {
+                "type": "prose",
+                "md": "Stock and count change together or not at all. When no copy is left the `WHERE` matches no row, so nothing is counted. (If you moved your colleague's statement under the `if` instead, your numbers are right too, since both stand in one transaction. One statement is shorter, and no later edit can pull the two apart.)\n\nThis keeper is the sale's own transaction. At every commit the count is right: no schedule, no program to watch.\n\nIs it free? Nearly, here. The sale already writes book 812's row, so it holds no row it didn't hold before. A popular book's buyers already take turns on that row, counted or not."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-what-it-costs-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-shop-counter",
+                "form": "pick",
+                "prompt_md": "A colleague also wants a `books_sold_today` counter for the whole shop: one row in a table `shop_totals`, raised inside every sale. What does that add?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Little, since the sale has a transaction open already",
+                      "why_md": "The transaction is open, but it now holds one more row, and it is a row every sale wants."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Slower reads of the total, while the writes go on side by side",
+                      "why_md": "Two writes to one row take turns. It is the writing that waits."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Every sale, of any book, now waits its turn for that row",
+                      "why_md": "Yes. Each sale holds the row until it commits, so every other sale waits behind it.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "The cost of a copy in the sale depends on who else must write the same row."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-what-it-costs-04",
+              "block": {
+                "type": "prose",
+                "md": "A counter on the row that the sale already writes costs almost nothing extra. A counter that every sale shares is different: each sale of any book must wait until the sale before it has committed. Books with nothing in common now stand in one line.\n\nSo a copy kept by the sale is exact, but it makes the sale do more. When that hurts, the writing has to move elsewhere."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-a-job-keeps-it-01",
+              "block": {
+                "type": "prose",
+                "title": "Let something else count",
+                "md": "Move the counting out of the sale. A **background job**, a program that runs on its own every few minutes, writes the numbers. The sale stays small and fast, and the copy is a few minutes behind, which may be fine for a count on a page. This is the second keeper: the job, and the schedule that starts it.\n\nIt fails in its own ways. A sale is one transaction; a job over many thousands of rows usually commits in batches, so it can die between two of them and leave some rows new and some old. It can also stop being started at all. No row carries a time to live, so nothing tidies up.\n\nHere is the first of those failures, small enough to see whole. The job goes through three books. It brings book 812 up to date, commits, and dies."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-a-job-keeps-it-11",
               "block": {
                 "type": "compare",
-                "title": "Same feed, two designs",
+                "title": "The job died after its first book",
                 "columns": [
-                  "Design",
-                  "Per feed read",
-                  "Per rename"
+                  "Book",
+                  "Count before the run",
+                  "New orders since",
+                  "Count now"
                 ],
                 "rows": [
                   [
-                    "Normalized",
-                    "Join posts and users",
-                    "Update 1 row"
+                    "812",
+                    "10",
+                    "3",
+                    "13"
                   ],
                   [
-                    "Denormalized",
-                    "Read posts only",
-                    "Update 50,000 post rows"
+                    "813",
+                    "20",
+                    "2",
+                    "20"
+                  ],
+                  [
+                    "820",
+                    "30",
+                    "4",
+                    "30"
                   ]
                 ]
               }
             },
             {
-              "id": "blk-sd-denormalization-every-write-must-update-copies-01",
+              "id": "blk-sd-denormalization-a-job-keeps-it-12",
               "block": {
                 "type": "prose",
-                "title": "Every write must update every copy",
-                "md": "The source of truth is still `users`. Each copy in `posts` must change whenever the source does. At a hypothetical 5,000 row updates per second, 50,000 updates take 50,000 ÷ 5,000 = 10 seconds. If the job crashes halfway, 25,000 posts keep the old name: the copies have drifted out of sync."
+                "md": "With three books you can see where it stopped. With many thousands you can't tell which ones it reached, so the simple repair is to run the whole job again."
               }
             },
             {
-              "id": "blk-sd-denormalization-every-write-must-update-copies-02",
+              "id": "blk-sd-denormalization-a-job-keeps-it-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-safe-rerun",
+                "form": "pick",
+                "prompt_md": "Which version of the job is safe to simply run again from the start?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The one that counts each book's orders and writes the total",
+                      "why_md": "Yes. Writing the same total twice does no harm, so it can run again and again.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "The one that adds each book's new orders onto its count",
+                      "why_md": "Any book it had already finished gets the same orders added again."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Either one, since every finished batch was safely committed",
+                      "why_md": "Committing is what keeps the finished batches. That is exactly why adding again counts them twice."
+                    }
+                  ]
+                },
+                "explain_md": "Writing a total is safe to repeat. Adding to it is not."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-a-job-keeps-it-04",
+              "block": {
+                "type": "prose",
+                "md": "Here are the three books after each version is simply run again:\n\n| Book | Orders say | Adding, run again | Writing totals, run again |\n|---|---|---|---|\n| 812 | 13 | **16** | 13 |\n| 813 | 22 | 22 | 22 |\n| 820 | 34 | 34 | 34 |\n\nBook 812 got its three orders twice. **The one that writes the total** is safe. Run it ten times and the numbers are the same as after once: the word for that is **idempotent**. It also repairs: whatever drifted is overwritten by what `orders` says.\n\nThe version that adds is cheaper to run, because it reads only new orders, but it has to remember exactly where it got to, and one mistake stays in the number for good. So a job that keeps a copy is usually given a way to recount from the source now and then, and to compare."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-the-strip-08",
+              "block": {
+                "type": "remember",
+                "ask": "A colleague says a count is safe because it is in the same database as the orders. What do you ask?",
+                "points": [
+                  "A copy changes only when something writes it.",
+                  "In the sale's own statement it is right at every commit.",
+                  "A job's copy lags; let it rewrite totals, not add."
+                ],
+                "pitfall": "Saying \"same database\" when you mean \"changed in the same transaction\"."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-kept-ready-01",
+              "block": {
+                "type": "prose",
+                "title": "The answer, kept ready",
+                "md": "Back to the strip. Could each sale add one to a `week_sold` column, as it does for `sold_count`? Adding is easy. But a sale has to leave the count when it turns a week old, and at that moment nobody does anything: no sale, no statement. A running count never forgets.\n\nSo work the whole answer out now and then, and keep the rows. A query's result kept as a table, and filled again on a schedule, is a **materialized view**. PostgreSQL has a command that makes one and another, `REFRESH MATERIALIZED VIEW`, that fills it again. SQLite has none, so here an ordinary table filled from a query plays the part. The form is:\n\n```sql\nINSERT INTO gold_members\nSELECT member_id, points FROM members WHERE points > 100;\n```\n\nBelow, `WEEK_TOP` is the query that counts the orders of each book and keeps the three biggest, three instead of ten. **Write the start of `fill`, then run and read all three printouts.**"
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-kept-ready-11",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-fill-saved",
+                "lang": "python",
+                "given": [
+                  {
+                    "name": "strip_shop.py",
+                    "note_md": "A week of orders, an empty table `top_books`, the query `WEEK_TOP`, `sell` and `show`.",
+                    "code": "import sqlite3\n\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"\"\"CREATE TABLE orders (\n    order_id INTEGER PRIMARY KEY, book_id INTEGER)\"\"\")\ndb.execute(\"\"\"CREATE TABLE top_books (\n    book_id INTEGER, sold INTEGER)\"\"\")\n# this week's orders\nfor book_id, copies in [(813, 5), (820, 4), (812, 3), (830, 1)]:\n    db.executemany(\"INSERT INTO orders (book_id) VALUES (?)\",\n                   [(book_id,)] * copies)\ndb.commit()\n\nWEEK_TOP = \"\"\"SELECT book_id, COUNT(*) FROM orders\n    GROUP BY book_id ORDER BY COUNT(*) DESC, book_id LIMIT 3\"\"\"\n\n\ndef sell(book_id, copies):\n    with db:\n        db.executemany(\"INSERT INTO orders (book_id) VALUES (?)\",\n                       [(book_id,)] * copies)\n\n\ndef show(moment):\n    saved = db.execute(\"\"\"SELECT book_id, sold FROM top_books\n        ORDER BY sold DESC, book_id\"\"\").fetchall()\n    print(moment)\n    print(\"  saved table:\", saved)\n    print(\"  the orders: \", db.execute(WEEK_TOP).fetchall())"
+                  }
+                ],
+                "code": "from strip_shop import db, sell, show, WEEK_TOP\n\nfill = \"\" + WEEK_TOP   # write the start of the statement\n\ndef refresh():\n    with db:   # one transaction\n        db.execute(\"DELETE FROM top_books\")\n        db.execute(fill)\n\nrefresh()\nshow(\"Just after a refresh\")\nsell(812, 4)\nshow(\"Four more copies of book 812 sold\")\nrefresh()\nshow(\"After the next refresh\")",
+                "goal_md": "Fill `top_books` from `WEEK_TOP`.",
+                "check": {
+                  "tests": [
+                    {
+                      "id": "match",
+                      "name": "after a refresh the saved table matches the orders",
+                      "code": "sell(830, 20)\nrefresh()\nassert db.execute(\"SELECT book_id, sold FROM top_books ORDER BY sold DESC, book_id\").fetchall() == db.execute(WEEK_TOP).fetchall()",
+                      "fail_md": "After a refresh the saved table should hold the same three rows as the query gives. Start the statement with where the rows should go."
+                    }
+                  ],
+                  "errors": [
+                    {
+                      "error": "OperationalError",
+                      "has": "columns but",
+                      "md": "That table has a different shape. Which table holds a book's number and how many copies it sold?"
+                    },
+                    {
+                      "error": "OperationalError",
+                      "has": "syntax error",
+                      "md": "The statement must read as one sentence: `INSERT INTO`, then the table, then the `SELECT`. Keep a space before the closing quote."
+                    },
+                    {
+                      "error": "OperationalError",
+                      "has": "no such table",
+                      "md": "SQLite knows no table of that name. The empty one here is `top_books`."
+                    },
+                    {
+                      "error": "IntegrityError",
+                      "has": "UNIQUE",
+                      "md": "That is `orders`, the source, where each row is one sale. The empty table for the saved result is `top_books`."
+                    },
+                    {
+                      "error": "ProgrammingError",
+                      "has": "one statement",
+                      "md": "`execute` runs a single statement at a time. Keep one statement between the quote marks, or give the second its own `db.execute`."
+                    },
+                    {
+                      "error": "SyntaxError",
+                      "md": "Python could not read a line. Check that each opening quote mark has its partner, and each bracket."
+                    }
+                  ]
+                },
+                "hints": [
+                  "Which table is empty and waiting for the rows?",
+                  "`INSERT INTO top_books ` before the query."
+                ],
+                "solution": "from strip_shop import db, sell, show, WEEK_TOP\n\nfill = \"INSERT INTO top_books \" + WEEK_TOP\n\ndef refresh():\n    with db:   # one transaction\n        db.execute(\"DELETE FROM top_books\")\n        db.execute(fill)\n\nrefresh()\nshow(\"Just after a refresh\")\nsell(812, 4)\nshow(\"Four more copies of book 812 sold\")\nrefresh()\nshow(\"After the next refresh\")",
+                "success_md": "Look at the middle printout. Four more copies of book 812 were sold and the saved table didn't move. The next refresh brought it level.",
+                "locked": [
+                  1,
+                  2,
+                  4,
+                  5,
+                  6,
+                  7,
+                  8,
+                  9,
+                  10,
+                  11,
+                  12,
+                  13,
+                  14,
+                  15
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-every-ten-minutes-01",
+              "block": {
+                "type": "prose",
+                "title": "How old are the ten?",
+                "md": "Bookbay's team promises that the strip is at most 10 minutes behind the sales (supposed). A refresh job starts every 10 minutes. It reads the orders as they stand when it starts, needs 1 minute to count and sort them, and then puts the new ten in place of the old.\n\n\"A refresh every 10 minutes,\" says your colleague, \"so the strip is at most 10 minutes old.\" Play the picture and see."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-every-ten-minutes-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-two-refreshes",
+                "kind": "sequence",
+                "title": "Two refreshes and one reader",
+                "start": 1,
+                "alt": "A refresh job reads the week's orders at 12:00, swaps the ten in at 12:01 and reads again at 12:10. A reader asks for the ten at 12:05, and again one second before 12:11.",
+                "caption_md": "Each arrow comes from the one who asks. The job starts every 10 minutes and needs 1 minute (supposed).",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "job",
+                      "label": "Refresh job"
+                    },
+                    {
+                      "id": "ord",
+                      "label": "Orders"
+                    },
+                    {
+                      "id": "ten",
+                      "label": "Saved ten"
+                    },
+                    {
+                      "id": "rd",
+                      "label": "Reader"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "job",
+                      "to": "ord",
+                      "label": "12:00 read the week"
+                    },
+                    {
+                      "from": "job",
+                      "to": "ten",
+                      "label": "12:01 swap in ten"
+                    },
+                    {
+                      "from": "rd",
+                      "to": "ten",
+                      "label": "12:05 asks"
+                    },
+                    {
+                      "from": "ten",
+                      "to": "rd",
+                      "label": "counted at 12:00",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "job",
+                      "to": "ord",
+                      "label": "12:10 read again"
+                    },
+                    {
+                      "from": "rd",
+                      "to": "ten",
+                      "label": "12:10:59 asks"
+                    },
+                    {
+                      "from": "ten",
+                      "to": "rd",
+                      "label": "counted at 12:00",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "job",
+                      "to": "ten",
+                      "label": "12:11 swap in ten"
+                    }
+                  ]
+                },
+                "pauses": [
+                  {
+                    "before": 7,
+                    "guess": true,
+                    "turn": {
+                      "type": "turn",
+                      "id": "tn-guess-age",
+                      "form": "pick",
+                      "prompt_md": "It is one second before 12:11, and a reader asks. How old are the orders behind the ten they get?",
+                      "spec": {
+                        "options": [
+                          {
+                            "id": "a",
+                            "md": "About 1 minute, since a refresh is already running",
+                            "why_md": "The running refresh hasn't put anything in place yet."
+                          },
+                          {
+                            "id": "b",
+                            "md": "About 5 minutes, halfway between two refreshes",
+                            "why_md": "Halfway is the average. This reader asks at the worst moment."
+                          },
+                          {
+                            "id": "c",
+                            "md": "Almost 11 minutes, as they were counted at 12:00",
+                            "why_md": "Yes. The ten on show were read at 12:00, and the new ones are not yet in place.",
+                            "correct": true
+                          }
+                        ]
+                      },
+                      "explain_md": "The ten on show are as old as the start of the refresh that made them."
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-oldest-moment-01",
+              "block": {
+                "type": "prose",
+                "title": "The oldest moment",
+                "md": "The ten on show were counted from the orders as they stood when their refresh started. They stay until the next refresh finishes. Call the time from one start to the next S, and the time one refresh takes T. The next refresh starts S minutes after the first and needs T more, so just before it swaps the ten, the ones on show are just under **S + T** minutes old.\n\nSo choose the schedule from the promise, not the other way round. And measure T, because it grows as the week's orders grow."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-oldest-moment-11",
+              "block": {
+                "type": "visual",
+                "id": "v-age-of-ten",
+                "widget": "plot",
+                "title": "How old the ten on show are",
+                "goal_md": "The line is the age of the ten that a visitor sees, minute by minute. Set how often a refresh starts, and how long one takes.",
+                "alt": "A saw-tooth line: the age of the saved ten climbs steadily, then drops sharply each time a refresh finishes. Its highest points reach the time between starts plus the refresh time. A dashed line marks the promise of ten minutes.",
+                "caption_md": "Each drop is a refresh putting its new ten in place.",
+                "params": {
+                  "x": {
+                    "label": "Minutes on the clock",
+                    "min": 0,
+                    "max": 30
+                  },
+                  "y": {
+                    "label": "Age of the ten (minutes)",
+                    "min": 0,
+                    "max": 25
+                  },
+                  "sliders": [
+                    {
+                      "name": "every",
+                      "label": "A refresh starts every (minutes)",
+                      "min": 5,
+                      "max": 20,
+                      "step": 1,
+                      "value": 10
+                    },
+                    {
+                      "name": "takes",
+                      "label": "One refresh takes (minutes)",
+                      "min": 1,
+                      "max": 4,
+                      "step": 1,
+                      "value": 1
+                    }
+                  ],
+                  "curves": [
+                    {
+                      "label": "Age of the ten on show",
+                      "expr": "x - every * floor((x - takes - 0.001) / every)"
+                    }
+                  ],
+                  "markers": [
+                    {
+                      "y": 10,
+                      "label": "promise: 10 min"
+                    }
+                  ]
+                },
+                "tasks": [
+                  {
+                    "id": "t1",
+                    "prompt": "With 1 minute a refresh, find the longest time between starts that keeps the line at or below the dashed line.",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "every",
+                          "op": "==",
+                          "value": 9
+                        },
+                        {
+                          "var": "takes",
+                          "op": "==",
+                          "value": 1
+                        }
+                      ]
+                    },
+                    "aha_md": "Every 9 minutes: the peaks reach the dashed line and no higher, 9 + 1 = 10. At 10 they reach 11."
+                  },
+                  {
+                    "id": "t2",
+                    "prompt": "The week gets busier and a refresh takes 3 minutes. Move that slider and watch, then find the longest time between starts that still keeps the promise.",
+                    "when": {
+                      "all": [
+                        {
+                          "var": "every",
+                          "op": "==",
+                          "value": 7
+                        },
+                        {
+                          "var": "takes",
+                          "op": "==",
+                          "value": 3
+                        }
+                      ]
+                    },
+                    "aha_md": "Every 7 minutes, as 7 + 3 = 10. Nothing about the schedule changed, yet the promise broke when the job got slower."
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-oldest-moment-12",
+              "block": {
+                "type": "prose",
+                "md": "Why not refresh every minute and be done? Each refresh reads a week of orders, about 5 million. Every 9 minutes that is 160 times a day; every minute, 1,440 times. So choose the longest gap between starts that keeps the promise. And ask how old the list may really be, because every minute you allow saves work: if the business is content with an hour, don't promise ten minutes."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-four-days-old-01",
+              "block": {
+                "type": "prose",
+                "title": "A page quietly four days old",
+                "md": "Bookbay's refresh runs every 9 minutes and takes 1, so the ten should never be older than 10 minutes. Now it is a Monday (the story is invented). A reader writes that the strip still shows, third from the top, a book that was withdrawn last week. Somebody looks. The ten are exactly the ten of Thursday.\n\nOn Thursday the machine that ran the refresh job was replaced, and nobody set the schedule up on the new one. The database was fine. The query was fine. The page loaded as fast as ever. There was no error in any log, because nothing had been tried that could fail. Every visitor for four days was shown Thursday's list, with nothing to say so. The ten that should never have been more than 10 minutes old were about four days old."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-four-days-old-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-catch-it",
+                "form": "open",
+                "prompt_md": "What would you have set up, so that somebody heard about it on Thursday and not on Monday?",
+                "spec": {
+                  "lines": 3,
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "The ten carry the time their orders were read, stored beside them"
+                    },
+                    {
+                      "id": "r2",
+                      "md": "Something apart from the job checks that age and raises an alarm when it is past the promise"
+                    },
+                    {
+                      "id": "r3",
+                      "md": "The page shows the time, or hides the strip when it is too old"
+                    }
+                  ],
+                  "model_md": "Store, with the ten, the time their orders were read. Then something that is **not** the refresh job looks at that time every few minutes and raises an alarm when it is further back than the promise. The page can show \"as of 14:00\", or drop the strip when it is too old: an empty space is noticed, a wrong list isn't. Repair is easy here, since one refresh rebuilds the whole list from the orders.",
+                  "pushback": {
+                    "md": "Why not have the job itself send a message when it fails?",
+                    "model_md": "A job that is never started has no chance to fail or to send anything. The check has to look at the age of the data, from outside, and notice silence."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-three-words-01",
+              "block": {
+                "type": "prose",
+                "title": "View, materialized view, cache",
+                "md": "Three words get mixed up, because all three give a ready-looking answer.\n\nA **view** is a query kept under a name. Nothing is stored but the words of the query, so every read works it out again, from the rows as they are now:"
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-three-words-11",
               "block": {
                 "type": "code",
                 "lang": "sql",
-                "code": "UPDATE users SET name = 'Asha' WHERE id = 7;\nUPDATE posts SET author_name = 'Asha' WHERE author_id = 7;",
-                "caption_md": "One rename: one update for the source, one for all its copies."
+                "code": "CREATE VIEW week_top AS\nSELECT book_id, COUNT(*) FROM orders\nGROUP BY book_id ORDER BY COUNT(*) DESC LIMIT 3;"
               }
             },
             {
-              "id": "blk-sd-denormalization-sort-the-workloads-01",
+              "id": "blk-sd-denormalization-three-words-12",
+              "block": {
+                "type": "compare",
+                "title": "What is kept, and how old it can be",
+                "columns": [
+                  "",
+                  "View",
+                  "Materialized view",
+                  "Cache copy"
+                ],
+                "rows": [
+                  [
+                    "Keeps",
+                    "The query",
+                    "The result rows",
+                    "A value under a key"
+                  ],
+                  [
+                    "Where",
+                    "In the database",
+                    "In the database",
+                    "In a cache's memory"
+                  ],
+                  [
+                    "Worked out",
+                    "At every read",
+                    "By a refresh job",
+                    "By your code, on a miss"
+                  ],
+                  [
+                    "How old",
+                    "Not at all",
+                    "Up to S + T",
+                    "Up to its TTL"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-three-words-13",
               "block": {
                 "type": "prose",
-                "title": "Sort the workloads",
-                "md": "Decide where copying pays off. Think about how often the data is read and how often it changes."
+                "md": "A cache copy is the one you know from *Cache-aside: the default caching pattern*: your code puts it in by key, and drops it by delete or time to live, so it is read by key and not with SQL. A saved result is read by SQL, by any machine that uses the database. Both give up some freshness to be quick. A view gives up none and saves no work: it only saves writing the query out again."
               }
             },
             {
-              "id": "blk-sd-denormalization-sort-the-workloads-03",
+              "id": "blk-sd-denormalization-three-words-03",
               "block": {
                 "type": "turn",
-                "id": "tn-sort-workloads",
+                "id": "tn-which-of-three",
+                "form": "pick",
+                "prompt_md": "The stock desk opens a list of books with fewer than 3 copies a few times an hour. It must show the stock as it is now. Which would you use?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "A materialized view refreshed each minute",
+                      "why_md": "It would show the stock of up to two minutes ago, and it is work done 60 times an hour for a few reads."
+                    },
+                    {
+                      "id": "b",
+                      "md": "A cached copy with a time to live of a minute",
+                      "why_md": "A minute old is not as it is now, and there is nothing to speed up."
+                    },
+                    {
+                      "id": "c",
+                      "md": "A view, which is worked out again at every look",
+                      "why_md": "Yes. A few reads an hour can afford the work, and nothing can be old.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "Copy when reading is frequent or heavy, and some age is allowed."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-the-map-01",
+              "block": {
+                "type": "prose",
+                "title": "Who keeps it right?",
+                "md": "Here are the keepers side by side. You met each with its own case."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-the-map-11",
+              "block": {
+                "type": "compare",
+                "title": "One copy, four keepers",
+                "columns": [
+                  "Keeper",
+                  "When is it right?",
+                  "What it costs",
+                  "If it stops"
+                ],
+                "rows": [
+                  [
+                    "The source's transaction",
+                    "At every commit",
+                    "A heavier write; queues on shared rows",
+                    "The sale fails too"
+                  ],
+                  [
+                    "A background job",
+                    "After its next run",
+                    "Extra work later; fix it by recounting",
+                    "Rows stay old"
+                  ],
+                  [
+                    "A scheduled refresh",
+                    "Up to S + T old",
+                    "Reading the source each time",
+                    "The age grows unnoticed"
+                  ],
+                  [
+                    "A cache's delete and TTL",
+                    "Up to its TTL old",
+                    "Memory, and misses",
+                    "TTL ends the copy"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-the-map-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-keepers",
                 "form": "sort",
-                "prompt_md": "Should each workload copy the value or stay normalized?",
+                "prompt_md": "Which keeper does each case ask for: the change's own transaction, a later job that changes values in rows already there, or a refresh that replaces a whole saved result?",
                 "spec": {
                   "buckets": [
                     {
-                      "id": "den",
-                      "label": "Denormalize"
+                      "id": "tx",
+                      "label": "The transaction"
                     },
                     {
-                      "id": "keep",
-                      "label": "Keep normalized"
+                      "id": "job",
+                      "label": "A later job"
+                    },
+                    {
+                      "id": "ref",
+                      "label": "A refresh"
                     }
                   ],
                   "items": [
                     {
                       "id": "i1",
-                      "md": "A product page shows its category name on every read. Category names change twice a year.",
-                      "bucket": "den",
-                      "why_md": "Reads dominate and the copied name rarely changes, so keeping copies right is cheap."
+                      "md": "A gift card's balance, beside its list of top-ups and spends, which checkout spends from",
+                      "bucket": "tx",
+                      "why_md": "Money that is spent from it must be right at every commit, or it could be spent twice."
                     },
                     {
                       "id": "i2",
-                      "md": "Each comment shows its author's username. A username is read 10,000 times for each change.",
-                      "bucket": "den",
-                      "why_md": "The copy is read far more often than it is updated, so the saved joins outweigh the update cost."
+                      "md": "A chart of last month's ten best-selling authors, a day old is fine",
+                      "bucket": "ref",
+                      "why_md": "It is a whole query result over very many rows, and nobody needs it sooner."
                     },
                     {
                       "id": "i3",
-                      "md": "An account balance is copied onto every transaction row and must always be exact.",
-                      "bucket": "keep",
-                      "why_md": "Each payment would have to update every copy at once. One stale copy shows a wrong balance."
+                      "md": "A publisher's new name, copied onto 4,000 book rows, an hour late is fine",
+                      "bucket": "job",
+                      "why_md": "Many rows, not urgent: change them in batches and keep the rename itself quick."
                     },
                     {
                       "id": "i4",
-                      "md": "A stock count is copied onto every cart row. It changes thousands of times a second, and few carts are read.",
-                      "bucket": "keep",
-                      "why_md": "Writes dominate: each purchase updates every copy, for almost no read benefit."
+                      "md": "A book's count of reviews, which must always match the reviews shown",
+                      "bucket": "tx",
+                      "why_md": "One row, changed by the same action that adds the review."
                     },
                     {
                       "id": "i5",
-                      "md": "A report is read once a month.",
-                      "bucket": "keep",
-                      "why_md": "A join once a month costs little. Copies would add the risk of drifting for no gain."
+                      "md": "Orders per city for the office screen, ten minutes old is fine",
+                      "bucket": "ref",
+                      "why_md": "A sum over many rows, read often, allowed to be a little old."
                     }
                   ]
                 },
-                "explain_md": "Copy a value when it is read very often and changes rarely. Keep it in one place when it changes often, must always be exact, or is rarely read."
+                "explain_md": "Never wrong: the change's transaction. A sum over very many rows, allowed to be old: a saved result. A value spread over many rows, allowed to be old: a job."
               }
             },
             {
-              "id": "blk-sd-denormalization-a-view-stores-a-query-result-01",
+              "id": "blk-sd-denormalization-no-copies-at-all-01",
               "block": {
                 "type": "prose",
-                "title": "A materialized view stores a query's result",
-                "md": "A **materialized view** saves the result of a query, so a read fetches stored rows instead of running the query. The database refreshes it on a schedule or when the data changes. A dashboard query takes 4 seconds. Refreshed every 5 minutes, the view answers quickly but may be 5 minutes old: freshness traded for read speed."
+                "title": "\"Delete the copies\"",
+                "md": "A colleague has just finished *Normalization: store each fact once* and takes it seriously: *\"Store each fact once. Drop `sold_count` and the saved ten, and work both out from `orders` whenever a page asks. Then nothing can ever be wrong.\"*"
               }
             },
             {
-              "id": "blk-sd-denormalization-a-view-stores-a-query-result-02",
+              "id": "blk-sd-denormalization-no-copies-at-all-03",
               "block": {
-                "type": "diagram",
-                "id": "dg-materialized-view",
-                "kind": "flow",
-                "title": "A view refreshed every 5 minutes",
-                "alt": "Order tables feed a query for the top 10 products per category every 5 minutes. The query's result is stored as a materialized view, and the dashboard reads the stored result.",
+                "type": "turn",
+                "id": "tn-keep-or-delete",
+                "form": "open",
+                "prompt_md": "Where are they right, and where not? Decide for each of the two copies, and say what you would ask before adding a third.",
                 "spec": {
-                  "direction": "LR",
-                  "nodes": [
+                  "lines": 6,
+                  "rubric": [
                     {
-                      "id": "t",
-                      "label": "Order tables"
+                      "id": "r1",
+                      "md": "Agrees that a copy is a second place that can be forgotten, and is not added without a reason"
                     },
                     {
-                      "id": "q",
-                      "label": "Top 10 query",
-                      "sub": "takes 4 s"
+                      "id": "r2",
+                      "md": "The strip: adding up about 5 million orders on every home page is too much work, so the saved result stays, with its age stated"
                     },
                     {
-                      "id": "v",
-                      "label": "Stored result",
-                      "sub": "materialized view"
+                      "id": "r3",
+                      "md": "The count on a book: worth keeping only if pages read it often; the sale's own statement keeps it exact at little cost"
                     },
                     {
-                      "id": "d",
-                      "label": "Dashboard",
-                      "shape": "pill"
+                      "id": "r4",
+                      "md": "For a new copy: how busy is the read, who keeps it, how old may it be, what happens if the keeper stops"
                     }
                   ],
-                  "edges": [
-                    {
-                      "from": "t",
-                      "to": "q",
-                      "label": "every 5 minutes"
-                    },
-                    {
-                      "from": "q",
-                      "to": "v",
-                      "label": "saves result"
-                    },
-                    {
-                      "from": "v",
-                      "to": "d",
-                      "label": "fast read"
-                    }
-                  ]
+                  "model_md": "They are right that every copy is a place that can go wrong, so a copy needs a reason. The strip has one: working it out for each visitor means reading a week of orders, so I keep it, ten minutes old at most, with an alarm on its age. The count on a book is a smaller saving. I would keep it if book pages are busy, since the sale's own statement keeps it exact for almost nothing, and drop it if measuring shows the sum is cheap. Before a third copy I would ask how busy the read is, who keeps it right, how old it may be and what we see if that keeper stops.",
+                  "pushback": {
+                    "md": "Then keep the strip, but have every sale update it too, so it is never old.",
+                    "model_md": "The strip is the ten biggest sums over a week, so one sale can't adjust it cheaply, and sales a week old would still have to leave it, at a moment when nothing happens. Every sale would also queue for the same ten rows. A list ten minutes old is a fair price."
+                  }
                 }
               }
             },
             {
-              "id": "blk-sd-denormalization-how-old-can-the-view-be-01",
+              "id": "blk-sd-denormalization-what-you-hold-01",
               "block": {
                 "type": "prose",
-                "title": "How old can the view be?",
-                "md": "The view above refreshes every 5 minutes. Ignore how long a refresh takes."
+                "title": "Your first plan, again",
+                "md": "At the start you were asked how you would serve the strip. If you wrote a plan then, it is here: read it again and see what you would change now. If you didn't, make your plan now, in your head, before you read on."
               }
             },
             {
-              "id": "blk-sd-denormalization-how-old-can-the-view-be-03",
+              "id": "blk-sd-denormalization-what-you-hold-11",
               "block": {
-                "type": "turn",
-                "id": "tn-view-age",
-                "form": "number",
-                "prompt_md": "An order arrives just after a refresh. At most, how many minutes old can the view be when someone reads it?",
-                "spec": {
-                  "min": 0,
-                  "max": 10,
-                  "step": 1,
-                  "unit": "minutes",
-                  "start": 2,
-                  "answer": 5,
-                  "tolerance": 0
-                },
-                "explain_md": "The new order is missing until the next refresh, 5 minutes later. A read just before that refresh sees data up to 5 minutes old."
+                "type": "carried",
+                "title": "What you wrote at the start",
+                "turns": [
+                  "tn-first-plan"
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-what-you-hold-12",
+              "block": {
+                "type": "prose",
+                "md": "A copy made on purpose is fine when somebody is named who keeps it right, and everybody knows how old it may be. Without both, it is the second place that somebody forgets.\n\nFor the strip: a saved result of ten rows, filled by a job every 9 minutes, never more than 10 minutes old, with the time of its count stored beside it and a check from outside. For the count on a book: the sale's own statement.\n\nAnd for this unit: **many changes, one promise** (a transaction); **a row found in a few pages** (an index); **each fact once** (normalization); **and, where you must, a copy with a named keeper.** This unit's project asks you to use all four."
               }
             },
             {
               "id": "blk-sd-denormalization-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "A page is read 100 times for every change to its data. What do you copy, and what must you watch?",
+                "ask": "A page shows a number that was copied from somewhere else. What two questions do you ask, and what would you set up?",
                 "points": [
-                  "Denormalization copies a value into the rows that read it, so a read needs no join.",
-                  "Every write to the source must update all copies, or they drift out of sync.",
-                  "A materialized view saves a query's result and refreshes it, trading freshness for read speed."
+                  "Copy on purpose only, and name who keeps the copy right and how old it may be.",
+                  "The sale's own statement is exact; a job or a refresh is later and can stop without a sound.",
+                  "A saved result refreshed every S minutes is up to S + T old, so store when it was counted and have something outside watch that age."
                 ],
-                "pitfall": "Copying a value that changes often, or must always be exact, turns cheap reads into costly and risky writes."
+                "pitfall": "\"Every 10 minutes\" is not \"at most 10 minutes old\"."
               }
             },
             {
@@ -706,8 +2240,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Keeping copies in sync",
-                "md": "Two common ways. Update the copies in the same transaction as the source: they never disagree, but the write is slower and holds locks. Or update them from a background job: the write stays fast, but copies lag, and a failed job leaves some stale. A periodic check that compares copies with the source can repair drift."
+                "title": "The refresh in numbers",
+                "md": "At 8 orders a second on average, a week holds 4,838,400 orders. A refresh every 9 minutes runs 160 times a day, so it reads 774,144,000 order rows a day; at 80 bytes a row that is about 61.9 GB, if none of it is already in memory. A refresh every 10 minutes would read less (144 runs) and break the promise, since the ten could reach almost 11 minutes old."
               }
             },
             {
@@ -715,8 +2249,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Materialized view or cache",
-                "md": "A materialized view lives in the database and is queried with SQL. A cache holds results in memory by key, and your application code fills it. Both trade freshness for speed. Some databases, such as PostgreSQL, have materialized views built in and refresh them on command. Elsewhere you build the same thing as a summary table filled by a job."
+                "title": "In PostgreSQL",
+                "md": "PostgreSQL has materialized views built in. Its documentation says of creating one: \"The query is executed and used to populate the view at the time the command is issued (unless `WITH NO DATA` is used) and may be refreshed later using `REFRESH MATERIALIZED VIEW`.\" Of an ordinary view: \"The view is not physically materialized. Instead, the query is run every time the view is referenced in a query.\" So a refresh is a command that somebody, or some job, has to run."
               }
             },
             {
@@ -724,8 +2258,17 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "The interview angle",
-                "md": "Start normalized and denormalize only a read you have measured. Say the numbers: the read-to-write ratio, how many rows one change touches, and how stale the copy may be. Then name how copies stay in sync and what happens when that job fails. An interviewer listens for the cost, not just the speed-up."
+                "title": "Do the refresh in one transaction",
+                "md": "The program emptied `top_books` and filled it again inside one transaction. Until it commits, other connections don't see the half-done state (the unfinished work of a transaction stays hidden), so nobody finds an empty strip."
+              }
+            },
+            {
+              "id": "blk-sd-denormalization-deeper4-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "A rule of thumb for what to copy",
+                "md": "Compare how often the copy is read with how often its source changes, and how much work a read saves against how much each change now does. A title read 800 times a second and changed about 20 times a day looks tempting, but the join it saves is nearly free when the books table is in memory. A sum over 5 million orders read on every home page is not."
               }
             }
           ]
