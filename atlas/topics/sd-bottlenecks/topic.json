@@ -4,7 +4,7 @@
   "version": 2,
   "title": "Deep dives, bottlenecks and trade-offs",
   "size": "big",
-  "est_min": 37,
+  "est_min": 39,
   "kcs": [
     {
       "id": "kc-bottleneck-from-estimates",
@@ -29,6 +29,7 @@
   ],
   "mode_hint": "prediction",
   "mode": "prediction",
+  "unit_test": "read",
   "requires": [
     "sd-high-level-design",
     "sd-storage-estimate",
@@ -573,7 +574,7 @@
         },
         "recap_md": "Among the rates we can size, the app server’s link is first at 2.4. Requests sit at about 0.6. An empty disk per copy fills in about 200 days at steady volume. Now compare two fixes."
       },
-      "md": "Before fixing anything, one rule for comparing fixes: look at each design’s largest ratio. A design that leaves an app server at 0.91 for requests and 0.37 for bytes is closer to its limit than one that leaves 0.65 and 0.74, because 0.91 is larger than 0.74 and the rates grow together.\n\nCompare both fixes at full use for the app server, whose limits are 500 requests a second and 125 MB/s out. Assume the rates peak together.\n\n**Fix A.** A front door shares 301.5 requests a second and 300 MB/s of page payload evenly across three app servers sized by their links at full use. This assumes the front door can carry the peak.\n\n**Fix B.** One app server answers 301.5 requests a second and serves 300 pages a second. Suppose page data is 20 KB per page. The browser asks copies near viewers for thumbnails, and those copies can ask the photo store. Check that path’s capacity separately.",
+      "md": "Before fixing anything, one rule for comparing fixes. After each fix, work the ratios out again and look at the largest one left, because a growing load reaches that one first. The lower it is, the more room the design has. Compare both fixes at full use: a server answers 500 requests a second and sends 125 MB/s. Assume the rates peak together.\n\n**Fix A.** A front door shares 301.5 requests a second and 300 MB/s of page payload evenly across three app servers sized by their links at full use. This assumes the front door can carry the peak.\n\n**Fix B.** One app server answers 301.5 requests a second and serves 300 pages a second. Suppose page data is 20 KB per page. The browser asks copies near viewers for thumbnails, and those copies can ask the photo store. Check that path’s capacity separately.",
       "turn": {
         "type": "turn",
         "id": "tn-pick-fix",
@@ -607,7 +608,70 @@
         "explain_md": "With A, each link has 100 ÷ 125 = 0.8 and requests are about 0.2. With B, requests are about 0.6 and the page link is about 0.05, so B leaves more app-server room.",
         "carry": "Your fix"
       },
-      "after_md": "With even sharing, Fix A needs three servers. Each link carries 100 of its 125 MB/s, 0.8, and each server handles 100.5 requests a second, about 0.2 of its limit. Fix A's highest ratio is 0.8, and its front door must carry the whole peak, which the card does not size.\n\nFix B leaves one server at 0.6 for requests, and its link carries only 6 MB/s of page data, 0.05. At full use its highest ratio, 0.6, is lower than Fix A's 0.8. What the figures cannot settle is the new path: the thumbnails now travel through the copies near viewers and the photo store, so ask what each can carry."
+      "after_md": "With even sharing, Fix A needs three servers. Each link carries 100 of its 125 MB/s, 0.8, and each server handles 100.5 requests a second, about 0.2 of its limit. Fix A's highest ratio is 0.8, and its front door must carry the whole peak, which the card does not size.\n\nFix B leaves one server at 0.6 for requests, and its link carries only 6 MB/s of page data, 0.05. At full use its highest ratio, 0.6, is lower than Fix A's 0.8. What the figures cannot settle is the new path: the thumbnails now travel through the copies near viewers and the photo store, so ask what each can carry.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-trailnote-fix-a",
+          "kind": "architecture",
+          "title": "Fix A: three servers behind a front door",
+          "caption_md": "The bytes keep their path through the app servers, now shared by three links. Fix B is drawn on the next screen.",
+          "alt": "The browser asks a front door, which passes each call to one of three app servers. Each server reads and writes the records store and the photo store, each kept in two copies.",
+          "spec": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "b",
+                "type": "client",
+                "label": "Browser"
+              },
+              {
+                "id": "d",
+                "type": "lb",
+                "label": "Front door"
+              },
+              {
+                "id": "a",
+                "type": "server",
+                "label": "App servers ×3"
+              },
+              {
+                "id": "r",
+                "type": "db",
+                "label": "Records store ×2"
+              },
+              {
+                "id": "p",
+                "type": "store",
+                "label": "Photo store ×2"
+              }
+            ],
+            "edges": [
+              {
+                "from": "b",
+                "to": "d",
+                "label": "page, post"
+              },
+              {
+                "from": "d",
+                "to": "a",
+                "label": "page, post"
+              },
+              {
+                "from": "a",
+                "to": "r",
+                "label": "records"
+              },
+              {
+                "from": "a",
+                "to": "p",
+                "label": "photos"
+              }
+            ],
+            "zones": []
+          }
+        }
+      ]
     },
     {
       "id": "s-run-the-table-again",
@@ -806,7 +870,7 @@
     {
       "id": "s-what-the-card-does-not-say",
       "title": "What the card does not say",
-      "md": "For the database, copies near viewers, and photo store, say \"I’d ask what each can carry.\"\n\nHeadroom is a choice you say aloud. If you apply 70% to every rate limit, each full-use ratio is divided by 70%, a factor of about 1.4, so their order stays. If only requests use 70%, Fix B reaches 0.86 of its request ceiling while Fix A’s highest ratio is 0.8 on each link. So say your ceilings aloud: the interviewer may choose others, which can reverse the choice.\n\nWill Fix B still leave more room than A? Test it with larger page payloads. The table uses full-use limits for both fixes and holds Fix A’s estimate steady. B ties A when B sends 0.8 × 125 MB/s, which at 300 pages a second is 100 MB/s, about 333 KB a page. If the payload could reach that, ask for an estimate before choosing. If a larger page changes A’s traffic too, recompute both fixes.",
+      "md": "For the database, the copies near viewers and the photo store, say \"I'd ask what each can carry.\" Nothing on the card sizes them.\n\nHeadroom is a choice too, so say it aloud. If you plan every limit at 70%, each ratio is divided by 0.7, about 1.4 times bigger, and their order stays the same. But if only requests are planned at 70%, Fix B sits at 0.86 of its request ceiling while Fix A's links sit at 0.8, so A now looks roomier. Your ceilings can change the answer, so name them.\n\nThe guess most worth testing is the page data. The card says nothing about it, and we supposed 20 KB a page, so how big could a page be before A beats B? With Fix A held at 300 MB/s, B's link carries the page data alone. Below about 251 KB a page, B's request ratio of 0.6 is still its largest. At about 333 KB, B's link reaches 0.8 and ties A. So if a page could be that big, ask for the real figure before you choose. If a larger page changes A's traffic too, work out both again.",
       "blocks": [
         {
           "type": "compare",
@@ -1022,7 +1086,7 @@
         },
         "explain_md": "The fleet has a routine sizing plan, so the sale decisions earn the minutes: they must hold even when both requests arrive together."
       },
-      "after_md": "Say the capacity plan in one sentence. “The peak is 6 servers’ worth at full use, or 9 at the supposed 70% ceiling behind a front door, since any app server can handle the next request.” That is routine.\n\n*Client-server and three-tier architecture* said a sale still needs a reliable check that the seat has not already sold. Both buyers’ requests can reach different app servers at the same moment, and each server may see the seat as free. Only a strict rule that decides between them stops it selling twice, so the deep dive shows how that rule holds."
+      "after_md": "Say the capacity plan in one sentence. “The peak is 6 servers’ worth at full use, or 9 at the supposed 70% ceiling behind a front door, since any app server can handle the next request.” That is routine.\n\n*Client-server and three-tier architecture* said a sale still needs a reliable check that the seat has not already sold. Both buyers’ requests can reach different app servers at the same moment, and each server may see the seat as free. Only a strict rule that decides between them stops it selling twice. For example, the database marks the seat sold only if it is still unsold, in one step, so the second request is refused. The deep dive follows both requests to that step."
     },
     {
       "id": "s-a-deep-dive-worked-the-thumbnails",
@@ -1030,13 +1094,11 @@
       "introduces": [
         "trade-off"
       ],
-      "md": "Trailnote’s original link is first among the rates we can size, so detail its thumbnail path. Suppose every thumbnail view generates an image and none of that work is reused. That makes 50 million thumbnails a day, 1,500 a second at the peak. Making each once when the photo arrives means 10,000 a day, 0.3 a second at the same peak multiplier. The daily generation count falls by a factor of 5,000.\n\nA **trade-off** states what a choice gains and what it costs, with a number where one exists. “We make thumbnails on upload because it’s faster” gives no number for the work it saves and none for the storage it adds. The worked answer gives both, and the display check this choice has to pass.",
+      "md": "Trailnote’s original link is first among the rates we can size, so detail its thumbnail path. Suppose every thumbnail view generates an image and none of that work is reused. That makes 50 million thumbnails a day, 1,500 a second at the peak. Making each once when the photo arrives means 10,000 a day, 0.3 a second at the same peak multiplier. The daily generation count falls by a factor of 5,000.\n\nA **trade-off** states what a choice gains and what it costs, with a number where one exists. “We make thumbnails on upload because it’s faster” gives no number for the work it saves and none for the storage it adds. The answer below gives both, and the display check this choice has to pass.",
       "blocks": [
         {
-          "type": "callout",
-          "kind": "tip",
-          "title": "The trade-off, said",
-          "md": "“Making thumbnails on upload cuts generation from 50 million to 10,000 a day. It adds 2 GB/day for one copy, 4 GB/day for both. Over three years, photos and thumbnails take 24.09 TB per copy, so we need seven 4 TB disks per copy instead of six. Generation can delay display. I’d check that thumbnails show within the card’s minute even at the upload peak.”"
+          "type": "prose",
+          "md": "**The trade-off, said:** “Making thumbnails on upload cuts generation from 50 million to 10,000 a day. It adds 2 GB/day for one copy, 4 GB/day for both. Over three years, photos and thumbnails take 24.09 TB per copy, so we need seven 4 TB disks per copy instead of six. Generation can delay display. I’d check that thumbnails show within the card’s minute even at the upload peak.”"
         },
         {
           "type": "compare",
@@ -1410,7 +1472,7 @@
             "kc-state-tradeoffs",
             "kc-recompute-after-fix"
           ],
-          "est_minutes": 33,
+          "est_minutes": 35,
           "blocks": [
             {
               "id": "blk-sd-bottlenecks-recall-01",
@@ -1881,7 +1943,71 @@
               "block": {
                 "type": "prose",
                 "title": "Two ways to carry 300 MB/s",
-                "md": "Before fixing anything, one rule for comparing fixes: look at each design’s largest ratio. A design that leaves an app server at 0.91 for requests and 0.37 for bytes is closer to its limit than one that leaves 0.65 and 0.74, because 0.91 is larger than 0.74 and the rates grow together.\n\nCompare both fixes at full use for the app server, whose limits are 500 requests a second and 125 MB/s out. Assume the rates peak together.\n\n**Fix A.** A front door shares 301.5 requests a second and 300 MB/s of page payload evenly across three app servers sized by their links at full use. This assumes the front door can carry the peak.\n\n**Fix B.** One app server answers 301.5 requests a second and serves 300 pages a second. Suppose page data is 20 KB per page. The browser asks copies near viewers for thumbnails, and those copies can ask the photo store. Check that path’s capacity separately."
+                "md": "Before fixing anything, one rule for comparing fixes. After each fix, work the ratios out again and look at the largest one left, because a growing load reaches that one first. The lower it is, the more room the design has. Compare both fixes at full use: a server answers 500 requests a second and sends 125 MB/s. Assume the rates peak together.\n\n**Fix A.** A front door shares 301.5 requests a second and 300 MB/s of page payload evenly across three app servers sized by their links at full use. This assumes the front door can carry the peak.\n\n**Fix B.** One app server answers 301.5 requests a second and serves 300 pages a second. Suppose page data is 20 KB per page. The browser asks copies near viewers for thumbnails, and those copies can ask the photo store. Check that path’s capacity separately."
+              }
+            },
+            {
+              "id": "blk-sd-bottlenecks-two-ways-to-carry-300-mb-s-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-trailnote-fix-a",
+                "kind": "architecture",
+                "title": "Fix A: three servers behind a front door",
+                "caption_md": "The bytes keep their path through the app servers, now shared by three links. Fix B is drawn on the next screen.",
+                "alt": "The browser asks a front door, which passes each call to one of three app servers. Each server reads and writes the records store and the photo store, each kept in two copies.",
+                "spec": {
+                  "direction": "LR",
+                  "nodes": [
+                    {
+                      "id": "b",
+                      "type": "client",
+                      "label": "Browser"
+                    },
+                    {
+                      "id": "d",
+                      "type": "lb",
+                      "label": "Front door"
+                    },
+                    {
+                      "id": "a",
+                      "type": "server",
+                      "label": "App servers ×3"
+                    },
+                    {
+                      "id": "r",
+                      "type": "db",
+                      "label": "Records store ×2"
+                    },
+                    {
+                      "id": "p",
+                      "type": "store",
+                      "label": "Photo store ×2"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "b",
+                      "to": "d",
+                      "label": "page, post"
+                    },
+                    {
+                      "from": "d",
+                      "to": "a",
+                      "label": "page, post"
+                    },
+                    {
+                      "from": "a",
+                      "to": "r",
+                      "label": "records"
+                    },
+                    {
+                      "from": "a",
+                      "to": "p",
+                      "label": "photos"
+                    }
+                  ],
+                  "zones": []
+                }
               }
             },
             {
@@ -2147,7 +2273,7 @@
               "block": {
                 "type": "prose",
                 "title": "What the card does not say",
-                "md": "For the database, copies near viewers, and photo store, say \"I’d ask what each can carry.\"\n\nHeadroom is a choice you say aloud. If you apply 70% to every rate limit, each full-use ratio is divided by 70%, a factor of about 1.4, so their order stays. If only requests use 70%, Fix B reaches 0.86 of its request ceiling while Fix A’s highest ratio is 0.8 on each link. So say your ceilings aloud: the interviewer may choose others, which can reverse the choice.\n\nWill Fix B still leave more room than A? Test it with larger page payloads. The table uses full-use limits for both fixes and holds Fix A’s estimate steady. B ties A when B sends 0.8 × 125 MB/s, which at 300 pages a second is 100 MB/s, about 333 KB a page. If the payload could reach that, ask for an estimate before choosing. If a larger page changes A’s traffic too, recompute both fixes."
+                "md": "For the database, the copies near viewers and the photo store, say \"I'd ask what each can carry.\" Nothing on the card sizes them.\n\nHeadroom is a choice too, so say it aloud. If you plan every limit at 70%, each ratio is divided by 0.7, about 1.4 times bigger, and their order stays the same. But if only requests are planned at 70%, Fix B sits at 0.86 of its request ceiling while Fix A's links sit at 0.8, so A now looks roomier. Your ceilings can change the answer, so name them.\n\nThe guess most worth testing is the page data. The card says nothing about it, and we supposed 20 KB a page, so how big could a page be before A beats B? With Fix A held at 300 MB/s, B's link carries the page data alone. Below about 251 KB a page, B's request ratio of 0.6 is still its largest. At about 333 KB, B's link reaches 0.8 and ties A. So if a page could be that big, ask for the real figure before you choose. If a larger page changes A's traffic too, work out both again."
               }
             },
             {
@@ -2394,7 +2520,7 @@
               "id": "blk-sd-bottlenecks-stubwhistles-on-sale-night-04",
               "block": {
                 "type": "prose",
-                "md": "Say the capacity plan in one sentence. “The peak is 6 servers’ worth at full use, or 9 at the supposed 70% ceiling behind a front door, since any app server can handle the next request.” That is routine.\n\n*Client-server and three-tier architecture* said a sale still needs a reliable check that the seat has not already sold. Both buyers’ requests can reach different app servers at the same moment, and each server may see the seat as free. Only a strict rule that decides between them stops it selling twice, so the deep dive shows how that rule holds."
+                "md": "Say the capacity plan in one sentence. “The peak is 6 servers’ worth at full use, or 9 at the supposed 70% ceiling behind a front door, since any app server can handle the next request.” That is routine.\n\n*Client-server and three-tier architecture* said a sale still needs a reliable check that the seat has not already sold. Both buyers’ requests can reach different app servers at the same moment, and each server may see the seat as free. Only a strict rule that decides between them stops it selling twice. For example, the database marks the seat sold only if it is still unsold, in one step, so the second request is refused. The deep dive follows both requests to that step."
               }
             },
             {
@@ -2402,16 +2528,14 @@
               "block": {
                 "type": "prose",
                 "title": "A deep dive, worked: Trailnote's thumbnails",
-                "md": "Trailnote’s original link is first among the rates we can size, so detail its thumbnail path. Suppose every thumbnail view generates an image and none of that work is reused. That makes 50 million thumbnails a day, 1,500 a second at the peak. Making each once when the photo arrives means 10,000 a day, 0.3 a second at the same peak multiplier. The daily generation count falls by a factor of 5,000.\n\nA **trade-off** states what a choice gains and what it costs, with a number where one exists. “We make thumbnails on upload because it’s faster” gives no number for the work it saves and none for the storage it adds. The worked answer gives both, and the display check this choice has to pass."
+                "md": "Trailnote’s original link is first among the rates we can size, so detail its thumbnail path. Suppose every thumbnail view generates an image and none of that work is reused. That makes 50 million thumbnails a day, 1,500 a second at the peak. Making each once when the photo arrives means 10,000 a day, 0.3 a second at the same peak multiplier. The daily generation count falls by a factor of 5,000.\n\nA **trade-off** states what a choice gains and what it costs, with a number where one exists. “We make thumbnails on upload because it’s faster” gives no number for the work it saves and none for the storage it adds. The answer below gives both, and the display check this choice has to pass."
               }
             },
             {
               "id": "blk-sd-bottlenecks-a-deep-dive-worked-the-thumbnails-11",
               "block": {
-                "type": "callout",
-                "kind": "tip",
-                "title": "The trade-off, said",
-                "md": "“Making thumbnails on upload cuts generation from 50 million to 10,000 a day. It adds 2 GB/day for one copy, 4 GB/day for both. Over three years, photos and thumbnails take 24.09 TB per copy, so we need seven 4 TB disks per copy instead of six. Generation can delay display. I’d check that thumbnails show within the card’s minute even at the upload peak.”"
+                "type": "prose",
+                "md": "**The trade-off, said:** “Making thumbnails on upload cuts generation from 50 million to 10,000 a day. It adds 2 GB/day for one copy, 4 GB/day for both. Over three years, photos and thumbnails take 24.09 TB per copy, so we need seven 4 TB disks per copy instead of six. Generation can delay display. I’d check that thumbnails show within the card’s minute even at the upload peak.”"
               }
             },
             {
