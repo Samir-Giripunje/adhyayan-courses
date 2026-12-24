@@ -1,29 +1,30 @@
 {
   "schema": "adhy.topic/2",
   "id": "sd-database-indexes",
-  "version": 1,
+  "version": 2,
   "title": "Database indexes and what they cost writes",
   "unit_test": "read",
   "size": "standard",
-  "est_min": 28,
+  "est_min": 51,
   "kcs": [
     {
       "id": "kc-index-lookup",
-      "version": 1,
-      "statement": "A B-tree index on a column turns a lookup by that column from a full table scan, O(n) rows read, into a tree search of about O(log n) page reads."
+      "version": 2,
+      "statement": "A secondary index is a second sorted copy of a few columns, with each row's place, kept in a tree of pages; a look-up walks a few pages from the top while a full scan reads every page, and the database may rightly choose the scan."
     },
     {
       "id": "kc-index-write-cost",
-      "version": 1,
-      "statement": "Every secondary index must be updated on each insert, and on each update to the indexed column, so adding indexes speeds reads but slows writes and uses extra storage."
+      "version": 2,
+      "statement": "Every index is kept right on each insert and delete, and on updates of its columns (PostgreSQL also writes entries in the other indexes when an indexed column changes); it takes space and slows writes."
     },
     {
       "id": "kc-composite-index-order",
-      "version": 1,
-      "statement": "A composite index on (a, b) serves queries that filter on a, or on a and b, but not queries that filter only on b."
+      "version": 2,
+      "statement": "An index on (a, b) is sorted by a, then b inside each a; it serves a, and a with b, in that order, but not b alone."
     }
   ],
   "mode_hint": "prediction",
+  "mode": "prediction",
   "requires": [
     "sd-relational-acid"
   ],
@@ -32,24 +33,1378 @@
   ],
   "confusable_with": [],
   "introduces": [
-    "database index",
-    "b-tree index",
-    "full table scan",
-    "secondary index",
-    "composite index"
+    "full scan",
+    "page",
+    "index",
+    "B-tree",
+    "composite index",
+    "planner"
   ],
-  "uses": [
-    "relational database",
-    "access pattern",
-    "read-to-write ratio"
+  "uses": [],
+  "misconceptions": [
+    {
+      "id": "mc-index-moves-rows",
+      "statement": "Making an index puts the table's rows in that order.",
+      "tags": [
+        "kc-index-lookup"
+      ]
+    },
+    {
+      "id": "mc-index-binary-steps",
+      "statement": "A look-up halves the index step by step, so it takes about 26 reads for millions of rows.",
+      "tags": [
+        "kc-index-lookup"
+      ]
+    },
+    {
+      "id": "mc-index-always-used",
+      "statement": "If an index exists on a column, the database always uses it, and it is always better.",
+      "tags": [
+        "kc-index-lookup"
+      ]
+    },
+    {
+      "id": "mc-composite-either-column",
+      "statement": "A two-column index serves a question about either of its columns on its own.",
+      "tags": [
+        "kc-composite-index-order"
+      ]
+    },
+    {
+      "id": "mc-column-order-free",
+      "statement": "In a composite index the order of the columns does not matter.",
+      "tags": [
+        "kc-composite-index-order"
+      ]
+    },
+    {
+      "id": "mc-index-free",
+      "statement": "An index makes reading faster and costs writing nothing.",
+      "tags": [
+        "kc-index-write-cost"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "page",
+      "md": "A block of the disk that the database reads or writes in one go, holding many rows or index entries."
+    },
+    {
+      "term": "full scan",
+      "md": "Reading every row of a table to answer a query."
+    },
+    {
+      "term": "index",
+      "md": "A second, sorted copy of a few columns, each entry saying where its row is."
+    },
+    {
+      "term": "B-tree",
+      "md": "The shape of most indexes: sorted pages, with pages above them saying which page to read next."
+    },
+    {
+      "term": "composite index",
+      "md": "An index on two or more columns, sorted by the first, then by the next inside it."
+    },
+    {
+      "term": "planner",
+      "md": "The part of a database that chooses how to run a query."
+    }
+  ],
+  "format": "before-pain-after",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-which-row",
+      "form": "pick",
+      "prompt_md": "In *Relational databases, ACID and transactions*, how did `... WHERE book_id = 812` say which row to change?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "By the book's title, which each row carries",
+            "why_md": "The statement never mentions a title."
+          },
+          {
+            "id": "b",
+            "md": "By `book_id`, the primary key: one row has it",
+            "why_md": "Yes. No two books share it.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "By the row's position: the 812th row of the table",
+            "why_md": "A row has no fixed position; its key names it."
+          }
+        ]
+      },
+      "explain_md": "The primary key names exactly one row."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-six-seconds",
+      "title": "The same screen, six seconds slower",
+      "sitting": {
+        "title": "A list that saves the work",
+        "recap": {
+          "ask": "Why does a look-up through an index read a few pages and not 600,000?",
+          "points": [
+            "An index is a sorted copy of a few columns, plus each row's place.",
+            "A page holds hundreds of entries, so a few levels reach millions.",
+            "Every new row also has to be written into every index."
+          ],
+          "pitfall": "Saying that an index look-up takes about 26 steps."
+        }
+      },
+      "md": "A Bookbay reader opens **My orders** and sees their own orders, newest first. Behind the screen is one query:\n\n```sql\nSELECT * FROM orders WHERE user_id = 4821 ORDER BY ordered_on DESC;\n```\n\nRead it as: every column of every order whose `user_id` is 4821, and `DESC` puts the biggest date, the newest, first. The `orders` table holds 60,000,000 rows, and this reader owns 15 of them.\n\nNobody has ever had to think about this screen. This morning it takes **6 seconds**."
+    },
+    {
+      "id": "s-one-line-shorter",
+      "title": "One line shorter",
+      "md": "The query has not changed. Neither has the number of rows, nor the computer. One thing happened: last night somebody rebuilt the `orders` table, which means made it anew and copied every row into it. The script finished without an error, and every order is there.\n\nBut it is one line shorter than the script that made the old table. My orders is asked for about 800 times a second, and each request is now six seconds of work for the database. New ones arrive far faster than any one computer can finish them, so they pile up, and soon every other screen of the shop is waiting too.\n\nYou will find that line, and see what it had been doing for you all along. To find it, do the database's job yourself."
+    },
+    {
+      "id": "s-you-are-the-database",
+      "title": "You are the database",
+      "introduces": [
+        "full scan",
+        "page"
+      ],
+      "md": "Here is a small `orders` table of 20 rows, standing in the order in which the orders arrived, with short names instead of user numbers to make it easy to read. Somebody asks for **Anu's orders**, and you are the database.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "text",
+          "code": "row  customer  date    book      row  customer  date    book\n1    Fay       1 Dec   790       11   Cy        11 Dec  815\n2    Dev       2 Dec   812       12   Eli       12 Dec  801\n3    Anu       3 Dec   815       13   Anu       13 Dec  790\n4    Cy        4 Dec   801       14   Fay       14 Dec  812\n5    Bo        5 Dec   812       15   Dev       15 Dec  815\n6    Eli       6 Dec   790       16   Eli       16 Dec  812\n7    Fay       7 Dec   815       17   Anu       17 Dec  801\n8    Anu       8 Dec   812       18   Cy        18 Dec  790\n9    Dev       9 Dec   801       19   Bo        19 Dec  815\n10   Bo        10 Dec  790       20   Fay       21 Dec  801",
+          "caption_md": "`orders`, in the order the rows arrived: left column first, then the right."
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-scan-pile",
+        "form": "pick",
+        "prompt_md": "Find all of Anu's orders. How far down did you have to read before you could be sure you had them all?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Only 4 rows: the ones that carry Anu's name",
+              "why_md": "That is how many of Anu's orders there are. To know that you have them all, you had to look further."
+            },
+            {
+              "id": "b",
+              "md": "17 rows, stopping at Anu's last order",
+              "why_md": "Row 17 is Anu's last, but you can't know that until you have checked the rows after it."
+            },
+            {
+              "id": "c",
+              "md": "Every one of them, down to the last row",
+              "why_md": "Yes. Nothing says where Anu's orders are, or how many there are.",
+              "correct": true
+            }
+          ]
+        },
+        "explain_md": "Nothing in the table says where Anu's orders are, or how many there are, so you can't stop early."
+      },
+      "after_md": "**All 20.** A database with nothing to help it does the same: it reads every row. This is a **full scan**.\n\nIt does not read rows one by one. It reads blocks of the disk called **pages**. Here a page holds 100 orders, so 60,000,000 orders fill **600,000 pages** (8 KB each, about 4.8 GB in all), and the scan reads every one of them to find 15 rows. A page that is already in memory takes about a hundredth of a millisecond to look through, so 600,000 pages take 6 seconds.\n\nThat is this morning. Yet yesterday nobody noticed that My orders took any time. The database must have had something better than reading everything."
+    },
+    {
+      "id": "s-make-a-list",
+      "title": "Make yourself a list",
+      "introduces": [
+        "index"
+      ],
+      "md": "Reading the whole table for every question is hopeless, and this one is asked 800 times a second. So here is an offer. You may do some work **once** and keep a second list beside the table. From then on, whenever somebody asks for one customer's orders, newest first, you use your list.\n\nTake paper and two minutes. Write your list for the 20 orders you have just searched, or at least its first few lines. Then answer.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-your-list",
+        "form": "open",
+        "prompt_md": "What do you write on each line, in which order do the lines stand, and how does that save you work?",
+        "spec": {
+          "lines": 5,
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "Each line starts with the customer, and the lines are sorted so one customer's stand together"
+            },
+            {
+              "id": "r2",
+              "md": "Inside one customer, the lines are in date order"
+            },
+            {
+              "id": "r3",
+              "md": "Each line says where its order is (the row number), not the whole order again"
+            },
+            {
+              "id": "r4",
+              "md": "You go to the customer, read until the name changes, and fetch only those rows"
+            }
+          ],
+          "model_md": "Each line: customer, date, row number. The lines are sorted by customer, and inside one customer by date. For Anu I go to the A's, read lines until the name changes, and fetch only those rows. Newest first is the same lines read from the bottom up.",
+          "pushback": {
+            "md": "A colleague says: “Why keep a second list? Sort the table itself by customer and the orders are together.” Do you agree?",
+            "model_md": "It would work for this question. But a table can stand in only one order at a time, and somebody else wants the newest orders of the whole shop, by date. And every new order would have to be squeezed into the middle. A second list gives each question its own order, while the table stays as it arrived."
+          }
+        }
+      },
+      "after_md": "What you made is an **index**: a second, sorted copy of a few columns, with each entry saying where its row is.\n\nIts power is not that it is short: it has as many lines as the table. Its power is that it is **sorted**, so you can go straight to the place you want and stop when you are past it, as you do in a telephone book or in the index at the back of a book.\n\nA table can be kept in one order (MySQL's InnoDB keeps rows in primary-key order). Every other order needs a list of its own."
+    },
+    {
+      "id": "s-a-new-order",
+      "title": "A new order arrives",
+      "md": "Here is the list in full: customer, then date, then the row in the table. To find Anu's orders you read lines 1 to 4, see that line 5 says Bo, and stop. Then you fetch rows 3, 8, 13 and 17. You looked at 5 lines and 4 rows, not 20 rows.\n\nNow **Cy** places an order on **22 December**. It goes into the table at the end, as row 21. The list has to stay right, or the next question about Cy gets a wrong answer.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "text",
+          "code": "line  customer  date    row      line  customer  date    row\n1     Anu       3 Dec   3        11    Dev       2 Dec   2\n2     Anu       8 Dec   8        12    Dev       9 Dec   9\n3     Anu       13 Dec  13       13    Dev       15 Dec  15\n4     Anu       17 Dec  17       14    Eli       6 Dec   6\n5     Bo        5 Dec   5        15    Eli       12 Dec  12\n6     Bo        10 Dec  10       16    Eli       16 Dec  16\n7     Bo        19 Dec  19       17    Fay       1 Dec   1\n8     Cy        4 Dec   4        18    Fay       7 Dec   7\n9     Cy        11 Dec  11       19    Fay       14 Dec  14\n10    Cy        18 Dec  18       20    Fay       21 Dec  20",
+          "caption_md": "The list, sorted by customer, then by date. The last column says which row of `orders` it points to."
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-where-new-line",
+        "form": "pick",
+        "prompt_md": "The list will now have one line more. Where does the new line go?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "At the very end of the list, after the last line",
+              "why_md": "Then Cy's lines would not stand together, and a search would stop before reaching this one."
+            },
+            {
+              "id": "b",
+              "md": "Right before Cy's first line in the list",
+              "why_md": "Cy's lines are in date order, and this order is the newest of them."
+            },
+            {
+              "id": "c",
+              "md": "Right after Cy's latest order so far",
+              "why_md": "Yes. It is the newest of Cy's, and before the first of Dev's.",
+              "correct": true
+            }
+          ]
+        },
+        "explain_md": "The new line goes where the sorting puts it: after Cy's latest order so far, and before the first of Dev's."
+      },
+      "after_md": "**It becomes line 11.** You had to find that place, and every line below it moved down. (A real database moves far less: its list is cut into pages, and as a rule only one of them changes.)",
+      "then": {
+        "turn": {
+          "type": "turn",
+          "id": "tn-three-lists",
+          "form": "number",
+          "prompt_md": "The shop likes your idea and keeps two more lists, one sorted by book and one by date. For this one new order, how many things must be written, the row in the table included?",
+          "spec": {
+            "typed": true,
+            "answer": 4,
+            "tolerance": 0,
+            "common_wrong": [
+              {
+                "value": 1,
+                "why_md": "That writes the order and leaves all three lists wrong."
+              },
+              {
+                "value": 3,
+                "why_md": "Those are the three lists. The order itself goes into the table too."
+              }
+            ]
+          },
+          "explain_md": "The row, and one entry in each of the three lists."
+        },
+        "after_md": "**Four writes for one order.** Each list you keep adds a write to every new order, for as long as the list exists. That is the price of an index."
+      }
+    },
+    {
+      "id": "s-sixty-million",
+      "title": "Sixty million lines",
+      "md": "Bookbay's list has 60,000,000 lines. On the disk it is cut into pages, like the table. Here a page of the list holds 250 entries, so the list fills **240,000 pages**.\n\nYou can't read 240,000 pages one by one to find the right one. But they are in order. So make a list **of the pages**: for each page, its first entry and where the page is. These lines are short, and a page of them holds 500.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-level-1",
+          "kind": "image",
+          "title": "The list, cut into pages",
+          "alt": "The list's 240,000 sorted pages above the table's 600,000 pages. Above them is a dashed box: a list of these pages, how many pages is it?",
+          "spec": {
+            "src": "atlas/assets/sd-database-indexes-level-1.svg",
+            "credit": "Drawn for Adhyayan",
+            "licence": "CC0",
+            "width": 960,
+            "height": 420
+          }
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-list-of-pages",
+        "form": "number",
+        "prompt_md": "How many pages does that list of pages need?",
+        "spec": {
+          "typed": true,
+          "answer": 480,
+          "tolerance": 0,
+          "common_wrong": [
+            {
+              "value": 240000,
+              "why_md": "That is how many lines it has. A page holds 500 of them."
+            },
+            {
+              "value": 500,
+              "why_md": "That is how many lines fit on one page. Divide the lines by it."
+            }
+          ],
+          "unit": "pages"
+        },
+        "explain_md": "240,000 lines, 500 to a page: 240,000 ÷ 500 = 480."
+      },
+      "after_md": "**480 pages.** A list of 240,000 lines has shrunk to 480, but 480 pages are still too many to read through one by one."
+    },
+    {
+      "id": "s-list-of-the-list",
+      "title": "A list of that list",
+      "md": "Here are the 480 pages, drawn above the 240,000 they point to. They are in order too, so you know what to do: the same again, one line for each of the 480, with 500 lines to a page.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-level-2",
+          "kind": "image",
+          "title": "One level up",
+          "alt": "480 pages of 500 lines each, above the 240,000 pages of the list and the table's 600,000 pages. Above the 480 is a dashed box: a list of those, how many pages is it?",
+          "spec": {
+            "src": "atlas/assets/sd-database-indexes-level-2.svg",
+            "credit": "Drawn for Adhyayan",
+            "licence": "CC0",
+            "width": 960,
+            "height": 420
+          }
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-top-page",
+        "form": "number",
+        "prompt_md": "How many pages does this new list need?",
+        "spec": {
+          "typed": true,
+          "answer": 1,
+          "tolerance": 0,
+          "common_wrong": [
+            {
+              "value": 480,
+              "why_md": "That is how many lines it has, one for each page below. The question is how many pages it takes to hold them."
+            },
+            {
+              "value": 2,
+              "why_md": "A page holds 500 lines, and there are only 480 to place. Check whether they really need a second page."
+            }
+          ]
+        },
+        "explain_md": "480 lines, and a page holds 500."
+      },
+      "after_md": "**One page.** Nothing is left to search through: you start here.",
+      "then": {
+        "turn": {
+          "type": "turn",
+          "id": "tn-pages-read",
+          "form": "number",
+          "prompt_md": "You start at that single page at the top. How many pages do you read to reach one order, counting the page of the table that holds its row?",
+          "spec": {
+            "typed": true,
+            "answer": 4,
+            "tolerance": 0,
+            "common_wrong": [
+              {
+                "value": 3,
+                "why_md": "Those are the pages of the list. The row itself is on a page of the table."
+              },
+              {
+                "value": 26,
+                "why_md": "That is how often you halve a list of 60,000,000. A page does not halve: it picks one out of hundreds."
+              },
+              {
+                "value": 481,
+                "why_md": "You don't read all 480: the page above tells you which one you need."
+              }
+            ],
+            "unit": "pages"
+          },
+          "explain_md": "One top page, one middle page, one bottom page, then the table page with the row."
+        },
+        "after_md": "**4 pages, and not 600,000.** Three down the list, and one in the table."
+      }
+    },
+    {
+      "id": "s-what-you-built",
+      "title": "What you have just built",
+      "introduces": [
+        "B-tree"
+      ],
+      "md": "Each page says which page to read next, down to the row. Pages that point to pages like this are called a **B-tree**, and interviewers use the word.\n\nYou may have heard “about 26 steps”. That is halving a sorted list one look at a time. A page holds hundreds of entries, so one page read picks one out of hundreds.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-tree",
+          "kind": "image",
+          "title": "The index, and the path to one order",
+          "alt": "A tree: one top page, 480 middle pages, 240,000 bottom pages and the table's 600,000 pages. The path to user 4821's newest order is marked: the top page, middle page 1, bottom page 290, then one page of the table.",
+          "spec": {
+            "src": "atlas/assets/sd-database-indexes-tree.svg",
+            "credit": "Drawn for Adhyayan",
+            "licence": "CC0",
+            "width": 960,
+            "height": 430
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-walk-down",
+      "title": "Walking down the list",
+      "md": "You have the shape. Now watch a look-up happen. Somebody asks for user 4821's orders, and because the user numbers are in order, each page can say which page to read next.\n\nPress **Next message** and follow the newest order down.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-walk-down",
+          "kind": "sequence",
+          "title": "One order, four page reads",
+          "alt": "The database reads the top page of the index, then one middle page, then one bottom page, then one page of the table, and has the order.",
+          "start": 1,
+          "spec": {
+            "participants": [
+              {
+                "id": "db",
+                "label": "Database"
+              },
+              {
+                "id": "top",
+                "label": "Top page"
+              },
+              {
+                "id": "mid",
+                "label": "Middle page"
+              },
+              {
+                "id": "bot",
+                "label": "Bottom page"
+              },
+              {
+                "id": "tbl",
+                "label": "Table page"
+              }
+            ],
+            "messages": [
+              {
+                "from": "db",
+                "to": "top",
+                "label": "read the top"
+              },
+              {
+                "from": "top",
+                "to": "db",
+                "label": "4821: middle 1",
+                "kind": "reply"
+              },
+              {
+                "from": "db",
+                "to": "mid",
+                "label": "read middle 1"
+              },
+              {
+                "from": "mid",
+                "to": "db",
+                "label": "4821: bottom 290",
+                "kind": "reply"
+              },
+              {
+                "from": "db",
+                "to": "bot",
+                "label": "read bottom 290"
+              },
+              {
+                "from": "bot",
+                "to": "db",
+                "label": "15 entries, 15 places",
+                "kind": "reply"
+              },
+              {
+                "from": "db",
+                "to": "tbl",
+                "label": "read one place"
+              },
+              {
+                "from": "tbl",
+                "to": "db",
+                "label": "the newest order",
+                "kind": "reply"
+              }
+            ]
+          },
+          "pauses": [
+            {
+              "before": 7,
+              "guess": true,
+              "turn": {
+                "type": "turn",
+                "id": "tn-rows-together",
+                "form": "pick",
+                "prompt_md": "The bottom page now says where all 15 of this user's orders are. Are those 15 rows likely to sit on one page of the table?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Yes: they belong to one user, so they are kept together",
+                      "why_md": "The table has no idea who belongs with whom. Its rows went in as they arrived."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Yes: making the index moves them next to each other",
+                      "why_md": "An index is a copy. It leaves the table's rows where they are."
+                    },
+                    {
+                      "id": "c",
+                      "md": "No: each row went in when its order arrived",
+                      "why_md": "Yes. A user's orders are spread over weeks of arrivals.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "The table keeps rows in the order they arrived, so one user's orders are spread through it."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-three-down",
+      "title": "Three down, fifteen across",
+      "md": "All 15 of this user's entries stand next to one another on a bottom page, which is what sorting buys. The rows are scattered in the table, so the 15 rows take up to 15 table pages. That is 3 pages down the tree and up to 15 across the table, at most 18, against 600,000.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-fan",
+          "kind": "image",
+          "title": "Three down, up to fifteen across",
+          "alt": "Bottom page 290, with the 15 entries of user 4821, points with 15 arrows to 15 different pages scattered along the table.",
+          "spec": {
+            "src": "atlas/assets/sd-database-indexes-fan.svg",
+            "credit": "Drawn for Adhyayan",
+            "licence": "CC0",
+            "width": 960,
+            "height": 330
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-ten-times",
+      "title": "Ten times more orders",
+      "md": "Now let the shop grow. Each level of the tree reaches 500 times as many entries as the one below it. So a table ten times bigger makes a full scan ten times longer, and a look-up one page longer at most.\n\n(Here the pages are counted full. Real pages are often partly empty, so a real tree can be a level taller.)\n\nThe tree you built, where an entry says where its row is, is PostgreSQL's way. MySQL's InnoDB keeps the table itself in a tree, ordered by primary key, and an index entry holds the row's primary key, not its place. So after the index comes a second, short walk down the table's own tree: about 6 or 7 pages for one order, not 4. Against 600,000, nothing changes.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The table grows, the look-up hardly does",
+          "columns": [
+            "orders in the table",
+            "pages a full scan reads",
+            "pages to reach one order"
+          ],
+          "rows": [
+            [
+              "60,000",
+              "600",
+              "3"
+            ],
+            [
+              "600,000",
+              "6,000",
+              "4"
+            ],
+            [
+              "6,000,000",
+              "60,000",
+              "4"
+            ],
+            [
+              "60,000,000",
+              "600,000",
+              "4"
+            ],
+            [
+              "600,000,000",
+              "6,000,000",
+              "5"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-two-columns",
+      "title": "A list sorted by two columns",
+      "md": "Go back to the small shop and the list you know, sorted by **customer** first and by **date** only inside one customer. Here is a piece of it. Read down the date column and see what that does.\n\nA list sorted by two columns like this is a **composite index**, and we write it `(customer, date)`, the columns in the order they sort by.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "A piece of the index (customer, date)",
+          "columns": [
+            "customer",
+            "date"
+          ],
+          "rows": [
+            [
+              "Anu",
+              "13 Dec"
+            ],
+            [
+              "Anu",
+              "17 Dec"
+            ],
+            [
+              "Bo",
+              "5 Dec"
+            ],
+            [
+              "Bo",
+              "10 Dec"
+            ],
+            [
+              "Bo",
+              "19 Dec"
+            ],
+            [
+              "Cy",
+              "4 Dec"
+            ],
+            [
+              "Cy",
+              "11 Dec"
+            ],
+            [
+              "Cy",
+              "18 Dec"
+            ]
+          ]
+        }
+      ],
+      "introduces": [
+        "composite index"
+      ],
+      "sitting": {
+        "title": "Which index, and at what price",
+        "recap_md": "Without help the database reads every page. An index is a second sorted copy of a few columns, held as a tree of pages: about 4 reads for one order. Every new row is written into every index."
+      }
+    },
+    {
+      "id": "s-which-questions",
+      "title": "Which questions can it answer?",
+      "md": "Now put the piece of the index to work. For each question, decide whether `(customer, date)` lets the database go straight to the entries it needs.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "A piece of the index (customer, date)",
+          "columns": [
+            "customer",
+            "date"
+          ],
+          "rows": [
+            [
+              "Anu",
+              "13 Dec"
+            ],
+            [
+              "Anu",
+              "17 Dec"
+            ],
+            [
+              "Bo",
+              "5 Dec"
+            ],
+            [
+              "Bo",
+              "10 Dec"
+            ],
+            [
+              "Bo",
+              "19 Dec"
+            ],
+            [
+              "Cy",
+              "4 Dec"
+            ],
+            [
+              "Cy",
+              "11 Dec"
+            ],
+            [
+              "Cy",
+              "18 Dec"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-queries",
+        "form": "sort",
+        "prompt_md": "Sort each question. Can this index take the database straight to the entries it needs?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "go",
+              "label": "Goes straight to them"
+            },
+            {
+              "id": "all",
+              "label": "Must read everything"
+            }
+          ],
+          "items": [
+            {
+              "id": "q1",
+              "md": "Anu's orders, newest first",
+              "bucket": "go",
+              "why_md": "Anu's entries stand together, already in date order."
+            },
+            {
+              "id": "q2",
+              "md": "Everybody's orders since 14 December",
+              "bucket": "all",
+              "why_md": "Late dates turn up inside every customer's stretch, all over the index."
+            },
+            {
+              "id": "q3",
+              "md": "Cy's orders since 10 December",
+              "bucket": "go",
+              "why_md": "Go to Cy, then to 10 December inside Cy's stretch."
+            },
+            {
+              "id": "q4",
+              "md": "Every order of book 812",
+              "bucket": "all",
+              "why_md": "The book is not written in this index at all."
+            }
+          ]
+        },
+        "explain_md": "The first column decides where an entry stands. The second only sorts inside it."
+      },
+      "after_md": "`(customer, date)` answers a question about a customer, or about a customer and a date, and hands over the dates already in order. It does not answer a question about the date alone: the orders of one week are scattered through every customer's stretch. The order of the two columns is the whole difference.\n\nA telephone book sorted by surname, then first name, is quick for “everybody called Rao” and useless for “everybody called Asha”."
+    },
+    {
+      "id": "s-explain",
+      "title": "Ask the database what it will do",
+      "md": "You don't have to wait for a slow morning to learn that a line is missing. Put `EXPLAIN` in front of a query and the database tells you how it means to run it. PostgreSQL and MySQL have the same word, with answers that look different.\n\nHere we use SQLite, a small database that runs on your own computer. It spells it `EXPLAIN QUERY PLAN`. This is what it printed for the slow query:\n\n```sql\nEXPLAIN QUERY PLAN\nSELECT * FROM orders WHERE user_id = 4821 ORDER BY ordered_on DESC;\n```\n\n```text\nSCAN orders\nUSE TEMP B-TREE FOR ORDER BY\n```\n\n**`SCAN orders`** means: read every row of `orders`, one after another. It is your search through the 20 rows, done on 60,000,000.\n\n**`USE TEMP B-TREE FOR ORDER BY`** means: the rows found are not in date order, so the database sorts them in a small temporary tree, made for this one query and thrown away afterwards.\n\nTwo things in this plan are what an index can take away: it reads everything, and then it sorts. The reading is what costs six seconds; sorting 15 rows is small change. A healthy plan says `SEARCH`: go straight to the entries you need."
+    },
+    {
+      "id": "s-forgotten-line",
+      "title": "The line the script forgot",
+      "md": "Back to this morning. Last night's script made the `orders` table anew, copied the 60,000,000 rows, and made `order_id` the primary key, as before. The old script had one more line, and you are going to write it.\n\nThe program beside these words builds a small copy of the table, 6,000 orders, runs your line, and prints the plan of the slow query. **Write the line that takes both `SCAN` and `TEMP B-TREE` out of the plan.** A line that makes an index has this shape:\n\n```sql\nCREATE INDEX books_by_title ON books (title);\n```\n\nThat is a name for the index, then the table, then the column or columns, separated by commas. The first run takes a few seconds, while SQLite loads.",
+      "blocks": [
+        {
+          "type": "code_cell",
+          "id": "cc-forgotten-line",
+          "lang": "python",
+          "code": "import sqlite3\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"\"\"CREATE TABLE orders (\n    order_id INTEGER PRIMARY KEY, user_id INTEGER,\n    book_id INTEGER, ordered_on TEXT)\"\"\")\nrows = [(4600 + n % 500, 800 + n % 40,\n         f\"2026-12-{n % 28 + 1:02d}\") for n in range(6000)]\ndb.executemany(\n    \"INSERT INTO orders (user_id, book_id, ordered_on) \"\n    \"VALUES (?, ?, ?)\", rows)\n\nline = \"\"   # your CREATE INDEX line goes in the quotes\nif line:\n    db.execute(line)\n\nquery = \"\"\"SELECT * FROM orders\nWHERE user_id = 4821\nORDER BY ordered_on DESC\"\"\"\nfor row in db.execute(\"EXPLAIN QUERY PLAN \" + query):\n    print(row[-1])",
+          "file": "morning.py",
+          "goal_md": "Write your line between the quotes, then **Run and check**.",
+          "locked": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20
+          ],
+          "check": {
+            "tests": [
+              {
+                "id": "helps",
+                "name": "the plan is different from before",
+                "code": "steps = [r[-1] for r in db.execute(\"EXPLAIN QUERY PLAN \" + query)]\nassert steps != [\"SCAN orders\", \"USE TEMP B-TREE FOR ORDER BY\"], \"the same plan\"",
+                "fail_md": "The plan is the same as before, so the query can't use that line. Which column does its `WHERE` name?"
+              },
+              {
+                "id": "no-scan",
+                "name": "the plan has no SCAN",
+                "code": "steps = [r[-1] for r in db.execute(\"EXPLAIN QUERY PLAN \" + query)]\nassert not any(s.startswith(\"SCAN\") for s in steps), \"there is still a SCAN\"",
+                "fail_md": "`SCAN ... USING INDEX` means it walks your whole index, one entry after another. Which column does the query fix? Which column stands first in your index?"
+              },
+              {
+                "id": "no-sort",
+                "name": "nothing is left to sort",
+                "code": "steps = [r[-1] for r in db.execute(\"EXPLAIN QUERY PLAN \" + query)]\nassert not any(\"TEMP B-TREE\" in s for s in steps), \"it still sorts\"",
+                "fail_md": "It searches now, but it still sorts: look at the second line. In which order would the entries have to stand inside one user?"
+              },
+              {
+                "id": "any-user",
+                "name": "any user is found through the index",
+                "code": "steps = [r[-1] for r in db.execute(\"EXPLAIN QUERY PLAN \" + query.replace(\"4821\", \"4700\"))]\nassert steps and all(s.startswith(\"SEARCH\") and \"user_id\" in s for s in steps), \"only one user is served\"",
+                "fail_md": "Every user opens My orders, so the index must serve any `user_id`. Which line of yours names one user?"
+              }
+            ]
+          },
+          "hints": [
+            "The query fixes one column and sorts by another. Which of the two must your list be sorted by first?",
+            "In this table the customer is called `user_id` and the date `ordered_on`."
+          ],
+          "solution": "import sqlite3\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"\"\"CREATE TABLE orders (\n    order_id INTEGER PRIMARY KEY, user_id INTEGER,\n    book_id INTEGER, ordered_on TEXT)\"\"\")\nrows = [(4600 + n % 500, 800 + n % 40,\n         f\"2026-12-{n % 28 + 1:02d}\") for n in range(6000)]\ndb.executemany(\n    \"INSERT INTO orders (user_id, book_id, ordered_on) \"\n    \"VALUES (?, ?, ?)\", rows)\n\nline = \"CREATE INDEX orders_user_date ON orders (user_id, ordered_on)\"\nif line:\n    db.execute(line)\n\nquery = \"\"\"SELECT * FROM orders\nWHERE user_id = 4821\nORDER BY ordered_on DESC\"\"\"\nfor row in db.execute(\"EXPLAIN QUERY PLAN \" + query):\n    print(row[-1])",
+          "success_md": "`SEARCH`, and no second line. The database goes straight to the entries of user 4821, which already stand in date order, so there is nothing left to sort."
+        }
+      ]
+    },
+    {
+      "id": "s-the-answer-line",
+      "title": "What the line had been doing",
+      "md": "**`CREATE INDEX orders_user_date ON orders (user_id, ordered_on);`**\n\nWithout it, every visit to My orders read 600,000 pages. With it, a visit reads 3 pages down the tree and up to 15 of the table, and no sorting afterwards, because the entries are already in date order. That is the whole of this morning.\n\nNewest first is the same entries read from the end, so the index needs no `DESC`.\n\nIn *Relational databases, ACID and transactions*, `UPDATE ... WHERE book_id = 812` asked the same kind of question: a row must be found before it can be changed. Nothing was forgotten there, because `book_id` is the primary key of `books`, and the database builds the means to find a primary key by itself."
+    },
+    {
+      "id": "s-what-it-did",
+      "title": "One more condition",
+      "md": "One more question for the plan. A colleague adds a condition to the query:\n\n```sql\n... WHERE user_id = 4821 AND book_id = 812\nORDER BY ordered_on DESC\n```\n\n`EXPLAIN` answers: `SEARCH orders USING INDEX orders_user_date (user_id=?)`. The `?` stands for the value you asked for.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-read-the-plan",
+        "form": "pick",
+        "prompt_md": "What happens about the book?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "The user's rows are found by the index, then each is checked for the book",
+              "why_md": "Yes: the brackets say what the index is used for.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "The index finds book 812, and the rows of other users are dropped",
+              "why_md": "The index has no book in it, so it can't find a book."
+            },
+            {
+              "id": "c",
+              "md": "The whole table is read, since the index has no book column",
+              "why_md": "`SEARCH` says it goes to some entries, not all of them."
+            }
+          ]
+        },
+        "explain_md": "The brackets, `(user_id=?)`, name the part of the question that the index answers."
+      },
+      "after_md": "**The index finds the user's rows, then the book is checked on each.** Checking 15 rows is cheap, so this is a good plan without a second column."
+    },
+    {
+      "id": "s-what-writes-pay",
+      "title": "What every write pays",
+      "md": "You paid this price by hand: one order, four writes. Now work out who else pays it.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-writes",
+        "form": "sort",
+        "prompt_md": "`orders` has three indexes: `(user_id, ordered_on)`, `(book_id)` and `(status)`. In MySQL and SQLite, how many of them must change for each event?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "all",
+              "label": "All three"
+            },
+            {
+              "id": "one",
+              "label": "Only one"
+            },
+            {
+              "id": "none",
+              "label": "None"
+            }
+          ],
+          "items": [
+            {
+              "id": "e1",
+              "md": "A new order arrives",
+              "bucket": "all",
+              "why_md": "Every index needs an entry for the new row."
+            },
+            {
+              "id": "e2",
+              "md": "An order's status changes to `paid`",
+              "bucket": "one",
+              "why_md": "Only the index on `status` holds that column. PostgreSQL does this differently."
+            },
+            {
+              "id": "e3",
+              "md": "A user opens My orders",
+              "bucket": "none",
+              "why_md": "A read changes nothing."
+            },
+            {
+              "id": "e4",
+              "md": "An old order is deleted",
+              "bucket": "all",
+              "why_md": "Its entry leaves every index, though the database may tidy it away a little later."
+            },
+            {
+              "id": "e5",
+              "md": "A book's title is corrected in `books`",
+              "bucket": "none",
+              "why_md": "These indexes are on `orders`, and no order changed."
+            }
+          ]
+        },
+        "explain_md": "An index is rewritten only when the rows or the columns it lists change."
+      },
+      "after_md": "A new or deleted row touches every index on the table. In MySQL and SQLite, a change to one column touches only the indexes that hold it."
+    },
+    {
+      "id": "s-one-row-three-lists",
+      "title": "One row, three lists",
+      "md": "An entry is not free. It has to go into its sorted place, and when the page there is full it splits into two, which is more writing. Every index also takes disk space.\n\nA change to one column is where databases differ. MySQL and SQLite change only the lists that hold the column. PostgreSQL writes a whole new copy of the changed row, so as soon as one indexed column changes, **every** index gets an entry for the new copy. So an index on a column that changes all the time, like a status, is dear.\n\nAt Bookbay, 40 orders arrive in the busiest second. With three indexes, that is 120 entries to place each second, on top of the 40 rows.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-writes",
+          "kind": "image",
+          "title": "Who gets a new entry",
+          "alt": "Three indexes, (user_id, ordered_on), (book_id) and (status). A new order: all three get an entry. A status change in MySQL or SQLite: only the status index. In PostgreSQL: all three. Reading My orders: none.",
+          "spec": {
+            "src": "atlas/assets/sd-database-indexes-writes.svg",
+            "credit": "Drawn for Adhyayan",
+            "licence": "CC0",
+            "width": 960,
+            "height": 390
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-measure",
+      "title": "Measure it yourself",
+      "md": "Counting entries is one thing. How much slower does it make the writing? The program beside these words makes a table, writes 20,000 new orders into it with no index and then with four, and prints both times. Only `guess` and `n` are yours to change. The rest is the clockwork, and you don't have to read it.\n\nBefore you run it, write your guess into `guess`: with four indexes, how many times as long as with none? Then **run it**. After that, change `n` to 1, then 2, and run again, and watch what each index adds. Then answer the question.",
+      "blocks": [
+        {
+          "type": "code_cell",
+          "id": "cc-write-cost",
+          "lang": "python",
+          "code": "import sqlite3, time\n\nguess = 2    # with 4 indexes, how many times as long?\nn = 4        # how many indexes: 0 to 4\ncolumns = [\"customer\", \"city\", \"total\", \"day\"]   # one each\n\n# The rest makes a table and times 20,000 new rows.\nrows = [(i, i * 7919 % 1000, f\"city{i % 50}\",\n         i * 31 % 5000, i % 365) for i in range(20000)]\n\ndef insert_time(how_many):\n    db = sqlite3.connect(\":memory:\")\n    db.execute(\"\"\"CREATE TABLE orders (\n        id INTEGER PRIMARY KEY, customer INTEGER,\n        city TEXT, total INTEGER, day INTEGER)\"\"\")\n    for c in columns[:how_many]:\n        db.execute(f\"CREATE INDEX by_{c} ON orders ({c})\")\n    start = time.perf_counter()\n    with db:\n        db.executemany(\n            \"INSERT INTO orders VALUES (?,?,?,?,?)\", rows)\n    return time.perf_counter() - start\n\nruns = [(insert_time(0), insert_time(n)) for go in range(3)]\nnone = min(a for a, b in runs)\nmine = min(b for a, b in runs)\nprint(f\"no index:   {none * 1000:.0f} ms\")\nprint(f\"indexes: {n}   {mine * 1000:.0f} ms\")\nratio = mine / none\nprint(f\"{ratio:.1f} times as long (your guess: {guess})\")",
+          "file": "write_cost.py",
+          "caption_md": "Each time is the best of three runs, the two cases taken in turns, because one timing on a busy computer can mislead. One index alone can still hide in that noise: add a second."
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-who-pays-most",
+        "form": "pick",
+        "prompt_md": "Two of Bookbay's tables are waiting for an index. Which one would you be more careful about?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "A log: 5,000 new rows a second, read once a day",
+              "why_md": "Yes. It pays the price thousands of times a second and collects the gain once a day.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "`orders`: 40 new rows a second, read 800 times a second",
+              "why_md": "It pays 40 times a second for a gain collected 800 times a second, which is a good trade."
+            }
+          ]
+        },
+        "explain_md": "The price is paid by every insert; the gain only by the reads that use the index."
+      },
+      "after_md": "**The log.** Each index adds work to every insert, so the time climbs with every one you add. By how much depends on the machine, and on whether new entries land at the end of the list or all over it, so your figures will not match anyone else's.\n\nThat is the judgement to take with you. At 40 orders a second the price is small beside what the index saves 800 times a second. For a table that takes thousands of new rows a second and is read once a day, it is the other way round."
+    },
+    {
+      "id": "s-wrong-index",
+      "title": "Every paid order",
+      "introduces": [
+        "planner"
+      ],
+      "md": "Bookbay also has an index on `status`. Say `status` has three values, `pending`, `paid` and `cancelled`, and 95 of every 100 orders are `paid`. A report asks for every paid order. Remember that the table's rows stand in the order they arrived, not by status.",
+      "guess": true,
+      "turn": {
+        "type": "turn",
+        "id": "tn-delivered-report",
+        "form": "pick",
+        "prompt_md": "Which way is less work for the database?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Follow the index, which lists exactly the paid orders",
+              "why_md": "It lists them, but each entry sends the database off to a row, about 57,000,000 times."
+            },
+            {
+              "id": "b",
+              "md": "Read the table once, from the first page to the last",
+              "why_md": "Yes. It is one pass, and nearly every row on each page is wanted.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "Either: both end with the same rows",
+              "why_md": "The answer is the same, but the work to reach it is not."
+            }
+          ]
+        },
+        "explain_md": "An index that points at most of the table saves nothing."
+      },
+      "after_md": "**Read the table.** You might think an index at least always helps a read. It doesn't. Through the index, the database visits the table once for each matching row: about 57,000,000 visits (95 in 100 of 60,000,000), many to pages it has just left. Straight through, it reads 600,000 pages once. A good **planner** (the part that picks the way) ignores your index here, and is right. It knows how rare a value is only because the database counts now and then (the command is `ANALYZE`); without those counts it can choose badly.\n\nAsk for a rare value, say `cancelled` at 1 in 1,000, and it is about 60,000 rows: now the index earns its keep. So an index on a column with few values helps only when what you ask for is rare."
+    },
+    {
+      "id": "s-choose-indexes",
+      "title": "Choose Bookbay's indexes",
+      "layout": "wide",
+      "md": "Now design from the start. `orders` has 60,000,000 rows and the columns `order_id` (its primary key, so it already has an index), `user_id`, `book_id`, `ordered_on` and `status`. In the busiest second, 40 new orders arrive.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "What reads orders",
+          "columns": [
+            "screen",
+            "what it asks for",
+            "how often"
+          ],
+          "rows": [
+            [
+              "My orders",
+              "one user's orders, newest first",
+              "800 a second"
+            ],
+            [
+              "Orders of a book",
+              "every order of one book, about 300",
+              "1 a second"
+            ],
+            [
+              "Staff screen",
+              "the 100 newest orders in the shop",
+              "every 5 seconds"
+            ],
+            [
+              "Cancellations report",
+              "every order with status cancelled",
+              "once a month"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-choose-indexes",
+        "form": "open",
+        "prompt_md": "Which indexes do you make, in which column order, and what do you refuse? Give each a reason.",
+        "spec": {
+          "lines": 8,
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "`(user_id, ordered_on)`, user first, for My orders"
+            },
+            {
+              "id": "r2",
+              "md": "`(book_id)` for the orders of a book"
+            },
+            {
+              "id": "r3",
+              "md": "`(ordered_on)` for the staff screen: the first index orders dates only inside a user"
+            },
+            {
+              "id": "r4",
+              "md": "No index on `status`: it helps only a monthly report, and every order pays"
+            },
+            {
+              "id": "r5",
+              "md": "Says the price: three more entries per order, 120 a second at the busiest"
+            }
+          ],
+          "model_md": "`(user_id, ordered_on)` for My orders. `(book_id)` for a book's orders: 300 rows out of 60,000,000. `(ordered_on)` for the staff screen, which reads the newest 100 entries from the end; the first index can't, as its dates are in order only inside each user. No index on `status`: it would help the cancellations report, as cancellations are rare, but once a month a 6-second scan is fine, and the index would be written at every order and change of status. Nothing for `order_id`, the primary key. Price: 120 extra entries a second at the busiest.",
+          "pushback": {
+            "md": "A colleague says: “Put an index on every column. Then everything is fast.” Answer them.",
+            "model_md": "An index helps only a question that looks for, or sorts by, its first columns. Four single ones, on user, book, date and status, would not give My orders its newest-first order as the pair does, and the one on status serves only a monthly report. Each is written for every new order: 160 entries a second at the busiest instead of 120, and more disk. Add one when a screen needs it, and check with `EXPLAIN` that it is used."
+          }
+        },
+        "carry": "Your indexes"
+      }
+    },
+    {
+      "id": "s-mend-the-sentence",
+      "title": "Mend the sentence",
+      "md": "You will hear this for years: **“An index makes the database faster.”** You now know that it is not quite true, and why.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-mend-sentence",
+        "form": "open",
+        "prompt_md": "Rewrite that sentence so that it is true. Two or three sentences.",
+        "spec": {
+          "lines": 4,
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "Faster for questions that search or sort by its first columns"
+            },
+            {
+              "id": "r2",
+              "md": "Every write that touches it does more work"
+            },
+            {
+              "id": "r3",
+              "md": "It takes disk space"
+            },
+            {
+              "id": "r4",
+              "md": "The database may rightly ignore it, for instance when most rows match"
+            }
+          ],
+          "model_md": "An index makes some reads much faster: those that look for, or sort by, its first columns and want few of the rows. Every new row, and every change to what it lists, does a little more work, and it takes disk space. So it is worth it when an important question needs it.",
+          "pushback": {
+            "md": "Somebody adds an index and the slow screen is no faster. Name two possible reasons.",
+            "model_md": "The query asks by a column that is not first in the index, so it still reads everything. Or so many rows match that reading the whole table is cheaper, and the planner does that. `EXPLAIN` shows which."
+          }
+        }
+      },
+      "after_md": "My orders shows each book's title, but an order keeps only its `book_id`, so there is a second look-up for every row. Why not copy the title onto every order and be done? That question is where *Normalization: store each fact once* begins."
+    }
+  ],
+  "recap": {
+    "ask": "A screen that reads a big table is slow. What do you check, and what does your fix cost?",
+    "points": [
+      "An index is a sorted copy of a few columns; a tree of pages finds a row in a few reads.",
+      "`(user_id, ordered_on)` serves the user, and user and date, but not the date alone.",
+      "Every index is written for each new row, and the database may rightly ignore one."
+    ],
+    "pitfall": "Saying “add an index” without the query it serves, the column order and the cost to writes."
+  },
+  "deeper": [
+    {
+      "title": "Real trees, and what we measured",
+      "md": "The 250 and 500 are round figures chosen for this lesson. With full pages, three levels reach 250 × 500 × 500 = 62,500,000 entries, so Bookbay's 60,000,000 only just fit. Pages that split are left partly empty, and then a fourth level appears sooner. In a SQLite run on a laptop (2,000,000 orders, 4 KB pages) the index had three levels, and its bottom pages held 244 entries on average.\n\nIn that run, with everything in memory: My orders took about 46 ms without the index and about 0.03 ms with it. A question by date alone still scanned (about 49 ms) with only the composite index, and took under 0.01 ms once it had an index of its own. Inserting with four indexes ran at about a tenth of the speed with none, and the file grew from 26 MB to 95 MB. These are one laptop's figures, not a server's. The 10 ms of the cache lessons was a round figure for a whole database answer, network and all."
+    },
+    {
+      "title": "Is the table itself ever sorted?",
+      "md": "In MySQL's InnoDB, yes, by one key: it keeps each table's rows inside the index of the primary key, which it calls the clustered index. There an index entry holds the row's primary key, not its place, so reaching a row means walking the table's own tree as well. PostgreSQL works differently; its documentation says that “each index is stored separately from the table's main data area”. Either way there is only one order for the rows, and every other question needs its own index."
+    },
+    {
+      "title": "An index that can answer alone",
+      "md": "If a query wants only columns that are in the index, the table may not need to be visited. PostgreSQL calls this an index-only scan: it “supports index-only scans, which can answer queries from an index alone without any heap access”. (The heap is its name for the table.) A query for one user's order dates could be answered this way. It still visits the table for rows changed recently, because it must check that they are there to be seen."
+    },
+    {
+      "title": "When the database declines",
+      "md": "PostgreSQL's page says that the system “will use the index in queries when it thinks doing so would be more efficient than a sequential table scan”. It decides from statistics about your data, so an index that helped on a small table may be left alone on another, and the reverse. PostgreSQL keeps those statistics up to date by itself; SQLite waits to be asked. In our own run, with an index on `status` and 95 of 100 orders paid, SQLite used the index until `ANALYZE` had run, and read the whole table after it. Run `EXPLAIN` on real-sized data.\n\nOne more exception: PostgreSQL 18 can sometimes use `(user_id, ordered_on)` for a date alone, by trying each user in turn. That pays only when there are very few different users, which Bookbay is not."
+    },
+    {
+      "title": "Indexes help changes too",
+      "md": "An `UPDATE` must find its rows before it changes them. In MySQL's InnoDB, an `UPDATE` also locks the records it searches through. So without a suitable index it can hold far more rows than it changes, and keep others waiting."
+    }
+  ],
+  "exit_ticket": [
+    "sd-database-indexes/exit-1",
+    "sd-database-indexes/exit-2",
+    "sd-database-indexes/exit-3",
+    "sd-database-indexes/exit-4",
+    "sd-database-indexes/exit-5"
+  ],
+  "depth_threads": [],
+  "anticipated_doubts": [
+    {
+      "id": "d-sort-the-table",
+      "beat": "b-lesson",
+      "question": "Why not sort the table itself and skip the list?",
+      "match": [
+        "sort the table",
+        "keep the table sorted"
+      ],
+      "answer_md": "A table can stand in only one order at a time, and other questions want other orders. Some databases do keep the rows in primary-key order, and then every other order still needs a list of its own.",
+      "deeper_md": "One order for the rows; as many lists as you need.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "One pile, several lists",
+        "md": "The rows can be kept in one order. Each index gives another order, without moving a row.",
+        "verify": {
+          "id": "q-br-sort-table",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-index-lookup"
+          ],
+          "prompt_md": "A shop wants orders by customer and also by date. Can one table order serve both?",
+          "options": [
+            {
+              "id": "a",
+              "md": "No: one order serves one question, so the other needs an index",
+              "correct": true,
+              "why_md": "Right: a list can give a second order without moving rows."
+            },
+            {
+              "id": "b",
+              "md": "Yes, if the table is sorted by customer and then by date the whole time",
+              "correct": false,
+              "why_md": "Then dates are in order only inside one customer."
+            },
+            {
+              "id": "c",
+              "md": "Yes, the database re-sorts the table for each query that it runs",
+              "correct": false,
+              "why_md": "Re-sorting on each query would cost more than reading."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-how-many",
+      "beat": "b-lesson",
+      "question": "How many indexes is too many?",
+      "match": [
+        "too many indexes",
+        "how many indexes"
+      ],
+      "answer_md": "There is no number. Each one is paid for on every new row and every change to what it lists, and takes space. Keep the ones that serve a query that matters, and drop the ones that `EXPLAIN` never shows.",
+      "deeper_md": "An index should pay back its writes.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Ask of each one",
+        "md": "For each index, name the query it serves and how often it runs. If you can't, it only costs.",
+        "verify": {
+          "id": "q-br-many",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-index-write-cost"
+          ],
+          "prompt_md": "A table has an index that no query has used in a year. What does it cost?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Every new row is written into it, and it takes space",
+              "correct": true,
+              "why_md": "Right: an unused index is still kept right for every row."
+            },
+            {
+              "id": "b",
+              "md": "Nothing at all, because no query has read from it in that whole year",
+              "correct": false,
+              "why_md": "The database keeps every index up to date whether or not it is read."
+            },
+            {
+              "id": "c",
+              "md": "Only a little disk space and no extra work",
+              "correct": false,
+              "why_md": "New rows must be written into it too."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-both-columns",
+      "beat": "b-lesson",
+      "question": "Can one index serve user alone and date alone?",
+      "match": [
+        "date alone",
+        "both columns"
+      ],
+      "answer_md": "Not from one list. It is sorted by the first column, so it serves that one, or the first and second together. A question by the second column alone needs an index that starts with it.",
+      "deeper_md": "The first column decides where every entry stands.",
+      "bridge": {
+        "kind": "analogy",
+        "title": "A telephone book",
+        "md": "Surname then first name: quick for all the Raos, no help with all the Ashas.",
+        "verify": {
+          "id": "q-br-both",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-composite-index-order"
+          ],
+          "prompt_md": "An index is on `(city, surname)`. Which question can't use it to go straight to entries?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Everyone whose surname is Rao",
+              "correct": true,
+              "why_md": "Right: Raos are spread through every city."
+            },
+            {
+              "id": "b",
+              "md": "Everyone who lives in the city of Pune this year",
+              "correct": false,
+              "why_md": "Pune's entries stand together."
+            },
+            {
+              "id": "c",
+              "md": "Everyone in Pune whose surname is Rao or Roy",
+              "correct": false,
+              "why_md": "Pune first, then the surnames inside it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-explain-differs",
+      "beat": "b-lesson",
+      "question": "Does the plan look the same in PostgreSQL?",
+      "match": [
+        "postgres explain",
+        "mysql explain"
+      ],
+      "answer_md": "No. The idea is the same, but the words differ: PostgreSQL prints a tree of steps with cost figures, and MySQL a table of rows. Look for whether it reads the whole table or goes through an index.",
+      "deeper_md": "Learn to find two things: what is read, and whether a sort follows.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Same question, other words",
+        "md": "Every database can tell you how it means to run a query. Read it for what gets scanned and what gets sorted.",
+        "verify": {
+          "id": "q-br-explain",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-index-lookup"
+          ],
+          "prompt_md": "You meet a plan from another database. What do you look for first?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Whether it reads the whole table or goes through an index",
+              "correct": true,
+              "why_md": "Right: that is where the time usually goes."
+            },
+            {
+              "id": "b",
+              "md": "Whether it prints the word `SEARCH` somewhere in the output",
+              "correct": false,
+              "why_md": "The words differ from database to database."
+            },
+            {
+              "id": "c",
+              "md": "How many lines of text the plan has in total",
+              "correct": false,
+              "why_md": "A short plan can still read everything."
+            }
+          ]
+        }
+      }
+    }
   ],
   "problem_ideas": [
-    "A 100M-row users table is queried by email 5,000 times a second with no index: estimate rows read per query with and without a B-tree",
-    "Given an index on (user_id, created_at), predict which of five WHERE clauses can use it",
-    "A write-heavy logging table has six secondary indexes; estimate how many index updates one insert causes and propose which to drop",
-    "Pick the indexes for a URL shortener table queried by short_code and by owner_id",
-    "A query filters on status, which has only three values: argue whether an index on it helps",
-    "Predict the change in insert throughput after adding two indexes to a table taking 20k writes/s"
+    "Search a small table by hand, then write the list that would have saved the work",
+    "Write the missing index for a slow query and read the plan before and after",
+    "Measure what each extra index does to the speed of inserts",
+    "Sort which questions a composite index can answer",
+    "Choose the indexes for four screens of a shop and say what each costs",
+    "Say why an index on a column with few values is often useless"
   ],
   "sources": [
     {
@@ -65,5 +1420,1330 @@
       "entry": "dense-index/dense-index"
     }
   ],
-  "status": "stub"
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "sd-u11-build-sd-database-indexes",
+    "note": "Rebuilt as a screen lesson from design.md and the build brief (IX-1 to IX-9). The first-pass stub is retired."
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Database indexes and what they cost writes",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Database indexes and what they cost writes",
+          "kcs": [
+            "kc-index-lookup",
+            "kc-index-write-cost",
+            "kc-composite-index-order"
+          ],
+          "est_minutes": 48,
+          "blocks": [
+            {
+              "id": "blk-sd-database-indexes-recall-01",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-which-row",
+                "form": "pick",
+                "prompt_md": "In *Relational databases, ACID and transactions*, how did `... WHERE book_id = 812` say which row to change?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "By the book's title, which each row carries",
+                      "why_md": "The statement never mentions a title."
+                    },
+                    {
+                      "id": "b",
+                      "md": "By `book_id`, the primary key: one row has it",
+                      "why_md": "Yes. No two books share it.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "By the row's position: the 812th row of the table",
+                      "why_md": "A row has no fixed position; its key names it."
+                    }
+                  ]
+                },
+                "explain_md": "The primary key names exactly one row."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-six-seconds-01",
+              "block": {
+                "type": "prose",
+                "title": "The same screen, six seconds slower",
+                "md": "A Bookbay reader opens **My orders** and sees their own orders, newest first. Behind the screen is one query:\n\n```sql\nSELECT * FROM orders WHERE user_id = 4821 ORDER BY ordered_on DESC;\n```\n\nRead it as: every column of every order whose `user_id` is 4821, and `DESC` puts the biggest date, the newest, first. The `orders` table holds 60,000,000 rows, and this reader owns 15 of them.\n\nNobody has ever had to think about this screen. This morning it takes **6 seconds**."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-one-line-shorter-01",
+              "block": {
+                "type": "prose",
+                "title": "One line shorter",
+                "md": "The query has not changed. Neither has the number of rows, nor the computer. One thing happened: last night somebody rebuilt the `orders` table, which means made it anew and copied every row into it. The script finished without an error, and every order is there.\n\nBut it is one line shorter than the script that made the old table. My orders is asked for about 800 times a second, and each request is now six seconds of work for the database. New ones arrive far faster than any one computer can finish them, so they pile up, and soon every other screen of the shop is waiting too.\n\nYou will find that line, and see what it had been doing for you all along. To find it, do the database's job yourself."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-you-are-the-database-01",
+              "block": {
+                "type": "prose",
+                "title": "You are the database",
+                "md": "Here is a small `orders` table of 20 rows, standing in the order in which the orders arrived, with short names instead of user numbers to make it easy to read. Somebody asks for **Anu's orders**, and you are the database."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-you-are-the-database-11",
+              "block": {
+                "type": "code",
+                "lang": "text",
+                "code": "row  customer  date    book      row  customer  date    book\n1    Fay       1 Dec   790       11   Cy        11 Dec  815\n2    Dev       2 Dec   812       12   Eli       12 Dec  801\n3    Anu       3 Dec   815       13   Anu       13 Dec  790\n4    Cy        4 Dec   801       14   Fay       14 Dec  812\n5    Bo        5 Dec   812       15   Dev       15 Dec  815\n6    Eli       6 Dec   790       16   Eli       16 Dec  812\n7    Fay       7 Dec   815       17   Anu       17 Dec  801\n8    Anu       8 Dec   812       18   Cy        18 Dec  790\n9    Dev       9 Dec   801       19   Bo        19 Dec  815\n10   Bo        10 Dec  790       20   Fay       21 Dec  801",
+                "caption_md": "`orders`, in the order the rows arrived: left column first, then the right."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-you-are-the-database-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-scan-pile",
+                "form": "pick",
+                "prompt_md": "Find all of Anu's orders. How far down did you have to read before you could be sure you had them all?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Only 4 rows: the ones that carry Anu's name",
+                      "why_md": "That is how many of Anu's orders there are. To know that you have them all, you had to look further."
+                    },
+                    {
+                      "id": "b",
+                      "md": "17 rows, stopping at Anu's last order",
+                      "why_md": "Row 17 is Anu's last, but you can't know that until you have checked the rows after it."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Every one of them, down to the last row",
+                      "why_md": "Yes. Nothing says where Anu's orders are, or how many there are.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "Nothing in the table says where Anu's orders are, or how many there are, so you can't stop early."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-you-are-the-database-04",
+              "block": {
+                "type": "prose",
+                "md": "**All 20.** A database with nothing to help it does the same: it reads every row. This is a **full scan**.\n\nIt does not read rows one by one. It reads blocks of the disk called **pages**. Here a page holds 100 orders, so 60,000,000 orders fill **600,000 pages** (8 KB each, about 4.8 GB in all), and the scan reads every one of them to find 15 rows. A page that is already in memory takes about a hundredth of a millisecond to look through, so 600,000 pages take 6 seconds.\n\nThat is this morning. Yet yesterday nobody noticed that My orders took any time. The database must have had something better than reading everything."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-make-a-list-01",
+              "block": {
+                "type": "prose",
+                "title": "Make yourself a list",
+                "md": "Reading the whole table for every question is hopeless, and this one is asked 800 times a second. So here is an offer. You may do some work **once** and keep a second list beside the table. From then on, whenever somebody asks for one customer's orders, newest first, you use your list.\n\nTake paper and two minutes. Write your list for the 20 orders you have just searched, or at least its first few lines. Then answer."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-make-a-list-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-your-list",
+                "form": "open",
+                "prompt_md": "What do you write on each line, in which order do the lines stand, and how does that save you work?",
+                "spec": {
+                  "lines": 5,
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "Each line starts with the customer, and the lines are sorted so one customer's stand together"
+                    },
+                    {
+                      "id": "r2",
+                      "md": "Inside one customer, the lines are in date order"
+                    },
+                    {
+                      "id": "r3",
+                      "md": "Each line says where its order is (the row number), not the whole order again"
+                    },
+                    {
+                      "id": "r4",
+                      "md": "You go to the customer, read until the name changes, and fetch only those rows"
+                    }
+                  ],
+                  "model_md": "Each line: customer, date, row number. The lines are sorted by customer, and inside one customer by date. For Anu I go to the A's, read lines until the name changes, and fetch only those rows. Newest first is the same lines read from the bottom up.",
+                  "pushback": {
+                    "md": "A colleague says: “Why keep a second list? Sort the table itself by customer and the orders are together.” Do you agree?",
+                    "model_md": "It would work for this question. But a table can stand in only one order at a time, and somebody else wants the newest orders of the whole shop, by date. And every new order would have to be squeezed into the middle. A second list gives each question its own order, while the table stays as it arrived."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-make-a-list-04",
+              "block": {
+                "type": "prose",
+                "md": "What you made is an **index**: a second, sorted copy of a few columns, with each entry saying where its row is.\n\nIts power is not that it is short: it has as many lines as the table. Its power is that it is **sorted**, so you can go straight to the place you want and stop when you are past it, as you do in a telephone book or in the index at the back of a book.\n\nA table can be kept in one order (MySQL's InnoDB keeps rows in primary-key order). Every other order needs a list of its own."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-a-new-order-01",
+              "block": {
+                "type": "prose",
+                "title": "A new order arrives",
+                "md": "Here is the list in full: customer, then date, then the row in the table. To find Anu's orders you read lines 1 to 4, see that line 5 says Bo, and stop. Then you fetch rows 3, 8, 13 and 17. You looked at 5 lines and 4 rows, not 20 rows.\n\nNow **Cy** places an order on **22 December**. It goes into the table at the end, as row 21. The list has to stay right, or the next question about Cy gets a wrong answer."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-a-new-order-11",
+              "block": {
+                "type": "code",
+                "lang": "text",
+                "code": "line  customer  date    row      line  customer  date    row\n1     Anu       3 Dec   3        11    Dev       2 Dec   2\n2     Anu       8 Dec   8        12    Dev       9 Dec   9\n3     Anu       13 Dec  13       13    Dev       15 Dec  15\n4     Anu       17 Dec  17       14    Eli       6 Dec   6\n5     Bo        5 Dec   5        15    Eli       12 Dec  12\n6     Bo        10 Dec  10       16    Eli       16 Dec  16\n7     Bo        19 Dec  19       17    Fay       1 Dec   1\n8     Cy        4 Dec   4        18    Fay       7 Dec   7\n9     Cy        11 Dec  11       19    Fay       14 Dec  14\n10    Cy        18 Dec  18       20    Fay       21 Dec  20",
+                "caption_md": "The list, sorted by customer, then by date. The last column says which row of `orders` it points to."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-a-new-order-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-where-new-line",
+                "form": "pick",
+                "prompt_md": "The list will now have one line more. Where does the new line go?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "At the very end of the list, after the last line",
+                      "why_md": "Then Cy's lines would not stand together, and a search would stop before reaching this one."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Right before Cy's first line in the list",
+                      "why_md": "Cy's lines are in date order, and this order is the newest of them."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Right after Cy's latest order so far",
+                      "why_md": "Yes. It is the newest of Cy's, and before the first of Dev's.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "The new line goes where the sorting puts it: after Cy's latest order so far, and before the first of Dev's."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-a-new-order-04",
+              "block": {
+                "type": "prose",
+                "md": "**It becomes line 11.** You had to find that place, and every line below it moved down. (A real database moves far less: its list is cut into pages, and as a rule only one of them changes.)"
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-a-new-order-06",
+              "block": {
+                "type": "turn",
+                "id": "tn-three-lists",
+                "form": "number",
+                "prompt_md": "The shop likes your idea and keeps two more lists, one sorted by book and one by date. For this one new order, how many things must be written, the row in the table included?",
+                "spec": {
+                  "typed": true,
+                  "answer": 4,
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 1,
+                      "why_md": "That writes the order and leaves all three lists wrong."
+                    },
+                    {
+                      "value": 3,
+                      "why_md": "Those are the three lists. The order itself goes into the table too."
+                    }
+                  ]
+                },
+                "explain_md": "The row, and one entry in each of the three lists."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-a-new-order-07",
+              "block": {
+                "type": "prose",
+                "md": "**Four writes for one order.** Each list you keep adds a write to every new order, for as long as the list exists. That is the price of an index."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-sixty-million-01",
+              "block": {
+                "type": "prose",
+                "title": "Sixty million lines",
+                "md": "Bookbay's list has 60,000,000 lines. On the disk it is cut into pages, like the table. Here a page of the list holds 250 entries, so the list fills **240,000 pages**.\n\nYou can't read 240,000 pages one by one to find the right one. But they are in order. So make a list **of the pages**: for each page, its first entry and where the page is. These lines are short, and a page of them holds 500."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-sixty-million-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-level-1",
+                "kind": "image",
+                "title": "The list, cut into pages",
+                "alt": "The list's 240,000 sorted pages above the table's 600,000 pages. Above them is a dashed box: a list of these pages, how many pages is it?",
+                "spec": {
+                  "src": "atlas/assets/sd-database-indexes-level-1.svg",
+                  "credit": "Drawn for Adhyayan",
+                  "licence": "CC0",
+                  "width": 960,
+                  "height": 420
+                }
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-sixty-million-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-list-of-pages",
+                "form": "number",
+                "prompt_md": "How many pages does that list of pages need?",
+                "spec": {
+                  "typed": true,
+                  "answer": 480,
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 240000,
+                      "why_md": "That is how many lines it has. A page holds 500 of them."
+                    },
+                    {
+                      "value": 500,
+                      "why_md": "That is how many lines fit on one page. Divide the lines by it."
+                    }
+                  ],
+                  "unit": "pages"
+                },
+                "explain_md": "240,000 lines, 500 to a page: 240,000 ÷ 500 = 480."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-sixty-million-04",
+              "block": {
+                "type": "prose",
+                "md": "**480 pages.** A list of 240,000 lines has shrunk to 480, but 480 pages are still too many to read through one by one."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-list-of-the-list-01",
+              "block": {
+                "type": "prose",
+                "title": "A list of that list",
+                "md": "Here are the 480 pages, drawn above the 240,000 they point to. They are in order too, so you know what to do: the same again, one line for each of the 480, with 500 lines to a page."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-list-of-the-list-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-level-2",
+                "kind": "image",
+                "title": "One level up",
+                "alt": "480 pages of 500 lines each, above the 240,000 pages of the list and the table's 600,000 pages. Above the 480 is a dashed box: a list of those, how many pages is it?",
+                "spec": {
+                  "src": "atlas/assets/sd-database-indexes-level-2.svg",
+                  "credit": "Drawn for Adhyayan",
+                  "licence": "CC0",
+                  "width": 960,
+                  "height": 420
+                }
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-list-of-the-list-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-top-page",
+                "form": "number",
+                "prompt_md": "How many pages does this new list need?",
+                "spec": {
+                  "typed": true,
+                  "answer": 1,
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 480,
+                      "why_md": "That is how many lines it has, one for each page below. The question is how many pages it takes to hold them."
+                    },
+                    {
+                      "value": 2,
+                      "why_md": "A page holds 500 lines, and there are only 480 to place. Check whether they really need a second page."
+                    }
+                  ]
+                },
+                "explain_md": "480 lines, and a page holds 500."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-list-of-the-list-04",
+              "block": {
+                "type": "prose",
+                "md": "**One page.** Nothing is left to search through: you start here."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-list-of-the-list-06",
+              "block": {
+                "type": "turn",
+                "id": "tn-pages-read",
+                "form": "number",
+                "prompt_md": "You start at that single page at the top. How many pages do you read to reach one order, counting the page of the table that holds its row?",
+                "spec": {
+                  "typed": true,
+                  "answer": 4,
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 3,
+                      "why_md": "Those are the pages of the list. The row itself is on a page of the table."
+                    },
+                    {
+                      "value": 26,
+                      "why_md": "That is how often you halve a list of 60,000,000. A page does not halve: it picks one out of hundreds."
+                    },
+                    {
+                      "value": 481,
+                      "why_md": "You don't read all 480: the page above tells you which one you need."
+                    }
+                  ],
+                  "unit": "pages"
+                },
+                "explain_md": "One top page, one middle page, one bottom page, then the table page with the row."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-list-of-the-list-07",
+              "block": {
+                "type": "prose",
+                "md": "**4 pages, and not 600,000.** Three down the list, and one in the table."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-what-you-built-01",
+              "block": {
+                "type": "prose",
+                "title": "What you have just built",
+                "md": "Each page says which page to read next, down to the row. Pages that point to pages like this are called a **B-tree**, and interviewers use the word.\n\nYou may have heard “about 26 steps”. That is halving a sorted list one look at a time. A page holds hundreds of entries, so one page read picks one out of hundreds."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-what-you-built-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-tree",
+                "kind": "image",
+                "title": "The index, and the path to one order",
+                "alt": "A tree: one top page, 480 middle pages, 240,000 bottom pages and the table's 600,000 pages. The path to user 4821's newest order is marked: the top page, middle page 1, bottom page 290, then one page of the table.",
+                "spec": {
+                  "src": "atlas/assets/sd-database-indexes-tree.svg",
+                  "credit": "Drawn for Adhyayan",
+                  "licence": "CC0",
+                  "width": 960,
+                  "height": 430
+                }
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-walk-down-01",
+              "block": {
+                "type": "prose",
+                "title": "Walking down the list",
+                "md": "You have the shape. Now watch a look-up happen. Somebody asks for user 4821's orders, and because the user numbers are in order, each page can say which page to read next.\n\nPress **Next message** and follow the newest order down."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-walk-down-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-walk-down",
+                "kind": "sequence",
+                "title": "One order, four page reads",
+                "alt": "The database reads the top page of the index, then one middle page, then one bottom page, then one page of the table, and has the order.",
+                "start": 1,
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "db",
+                      "label": "Database"
+                    },
+                    {
+                      "id": "top",
+                      "label": "Top page"
+                    },
+                    {
+                      "id": "mid",
+                      "label": "Middle page"
+                    },
+                    {
+                      "id": "bot",
+                      "label": "Bottom page"
+                    },
+                    {
+                      "id": "tbl",
+                      "label": "Table page"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "db",
+                      "to": "top",
+                      "label": "read the top"
+                    },
+                    {
+                      "from": "top",
+                      "to": "db",
+                      "label": "4821: middle 1",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "db",
+                      "to": "mid",
+                      "label": "read middle 1"
+                    },
+                    {
+                      "from": "mid",
+                      "to": "db",
+                      "label": "4821: bottom 290",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "db",
+                      "to": "bot",
+                      "label": "read bottom 290"
+                    },
+                    {
+                      "from": "bot",
+                      "to": "db",
+                      "label": "15 entries, 15 places",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "db",
+                      "to": "tbl",
+                      "label": "read one place"
+                    },
+                    {
+                      "from": "tbl",
+                      "to": "db",
+                      "label": "the newest order",
+                      "kind": "reply"
+                    }
+                  ]
+                },
+                "pauses": [
+                  {
+                    "before": 7,
+                    "guess": true,
+                    "turn": {
+                      "type": "turn",
+                      "id": "tn-rows-together",
+                      "form": "pick",
+                      "prompt_md": "The bottom page now says where all 15 of this user's orders are. Are those 15 rows likely to sit on one page of the table?",
+                      "spec": {
+                        "options": [
+                          {
+                            "id": "a",
+                            "md": "Yes: they belong to one user, so they are kept together",
+                            "why_md": "The table has no idea who belongs with whom. Its rows went in as they arrived."
+                          },
+                          {
+                            "id": "b",
+                            "md": "Yes: making the index moves them next to each other",
+                            "why_md": "An index is a copy. It leaves the table's rows where they are."
+                          },
+                          {
+                            "id": "c",
+                            "md": "No: each row went in when its order arrived",
+                            "why_md": "Yes. A user's orders are spread over weeks of arrivals.",
+                            "correct": true
+                          }
+                        ]
+                      },
+                      "explain_md": "The table keeps rows in the order they arrived, so one user's orders are spread through it."
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-three-down-01",
+              "block": {
+                "type": "prose",
+                "title": "Three down, fifteen across",
+                "md": "All 15 of this user's entries stand next to one another on a bottom page, which is what sorting buys. The rows are scattered in the table, so the 15 rows take up to 15 table pages. That is 3 pages down the tree and up to 15 across the table, at most 18, against 600,000."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-three-down-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-fan",
+                "kind": "image",
+                "title": "Three down, up to fifteen across",
+                "alt": "Bottom page 290, with the 15 entries of user 4821, points with 15 arrows to 15 different pages scattered along the table.",
+                "spec": {
+                  "src": "atlas/assets/sd-database-indexes-fan.svg",
+                  "credit": "Drawn for Adhyayan",
+                  "licence": "CC0",
+                  "width": 960,
+                  "height": 330
+                }
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-ten-times-01",
+              "block": {
+                "type": "prose",
+                "title": "Ten times more orders",
+                "md": "Now let the shop grow. Each level of the tree reaches 500 times as many entries as the one below it. So a table ten times bigger makes a full scan ten times longer, and a look-up one page longer at most.\n\n(Here the pages are counted full. Real pages are often partly empty, so a real tree can be a level taller.)\n\nThe tree you built, where an entry says where its row is, is PostgreSQL's way. MySQL's InnoDB keeps the table itself in a tree, ordered by primary key, and an index entry holds the row's primary key, not its place. So after the index comes a second, short walk down the table's own tree: about 6 or 7 pages for one order, not 4. Against 600,000, nothing changes."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-ten-times-11",
+              "block": {
+                "type": "compare",
+                "title": "The table grows, the look-up hardly does",
+                "columns": [
+                  "orders in the table",
+                  "pages a full scan reads",
+                  "pages to reach one order"
+                ],
+                "rows": [
+                  [
+                    "60,000",
+                    "600",
+                    "3"
+                  ],
+                  [
+                    "600,000",
+                    "6,000",
+                    "4"
+                  ],
+                  [
+                    "6,000,000",
+                    "60,000",
+                    "4"
+                  ],
+                  [
+                    "60,000,000",
+                    "600,000",
+                    "4"
+                  ],
+                  [
+                    "600,000,000",
+                    "6,000,000",
+                    "5"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-six-seconds-08",
+              "block": {
+                "type": "remember",
+                "ask": "Why does a look-up through an index read a few pages and not 600,000?",
+                "points": [
+                  "An index is a sorted copy of a few columns, plus each row's place.",
+                  "A page holds hundreds of entries, so a few levels reach millions.",
+                  "Every new row also has to be written into every index."
+                ],
+                "pitfall": "Saying that an index look-up takes about 26 steps."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-two-columns-01",
+              "block": {
+                "type": "prose",
+                "title": "A list sorted by two columns",
+                "md": "Go back to the small shop and the list you know, sorted by **customer** first and by **date** only inside one customer. Here is a piece of it. Read down the date column and see what that does.\n\nA list sorted by two columns like this is a **composite index**, and we write it `(customer, date)`, the columns in the order they sort by."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-two-columns-11",
+              "block": {
+                "type": "compare",
+                "title": "A piece of the index (customer, date)",
+                "columns": [
+                  "customer",
+                  "date"
+                ],
+                "rows": [
+                  [
+                    "Anu",
+                    "13 Dec"
+                  ],
+                  [
+                    "Anu",
+                    "17 Dec"
+                  ],
+                  [
+                    "Bo",
+                    "5 Dec"
+                  ],
+                  [
+                    "Bo",
+                    "10 Dec"
+                  ],
+                  [
+                    "Bo",
+                    "19 Dec"
+                  ],
+                  [
+                    "Cy",
+                    "4 Dec"
+                  ],
+                  [
+                    "Cy",
+                    "11 Dec"
+                  ],
+                  [
+                    "Cy",
+                    "18 Dec"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-which-questions-01",
+              "block": {
+                "type": "prose",
+                "title": "Which questions can it answer?",
+                "md": "Now put the piece of the index to work. For each question, decide whether `(customer, date)` lets the database go straight to the entries it needs."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-which-questions-11",
+              "block": {
+                "type": "compare",
+                "title": "A piece of the index (customer, date)",
+                "columns": [
+                  "customer",
+                  "date"
+                ],
+                "rows": [
+                  [
+                    "Anu",
+                    "13 Dec"
+                  ],
+                  [
+                    "Anu",
+                    "17 Dec"
+                  ],
+                  [
+                    "Bo",
+                    "5 Dec"
+                  ],
+                  [
+                    "Bo",
+                    "10 Dec"
+                  ],
+                  [
+                    "Bo",
+                    "19 Dec"
+                  ],
+                  [
+                    "Cy",
+                    "4 Dec"
+                  ],
+                  [
+                    "Cy",
+                    "11 Dec"
+                  ],
+                  [
+                    "Cy",
+                    "18 Dec"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-which-questions-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-queries",
+                "form": "sort",
+                "prompt_md": "Sort each question. Can this index take the database straight to the entries it needs?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "go",
+                      "label": "Goes straight to them"
+                    },
+                    {
+                      "id": "all",
+                      "label": "Must read everything"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "q1",
+                      "md": "Anu's orders, newest first",
+                      "bucket": "go",
+                      "why_md": "Anu's entries stand together, already in date order."
+                    },
+                    {
+                      "id": "q2",
+                      "md": "Everybody's orders since 14 December",
+                      "bucket": "all",
+                      "why_md": "Late dates turn up inside every customer's stretch, all over the index."
+                    },
+                    {
+                      "id": "q3",
+                      "md": "Cy's orders since 10 December",
+                      "bucket": "go",
+                      "why_md": "Go to Cy, then to 10 December inside Cy's stretch."
+                    },
+                    {
+                      "id": "q4",
+                      "md": "Every order of book 812",
+                      "bucket": "all",
+                      "why_md": "The book is not written in this index at all."
+                    }
+                  ]
+                },
+                "explain_md": "The first column decides where an entry stands. The second only sorts inside it."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-which-questions-04",
+              "block": {
+                "type": "prose",
+                "md": "`(customer, date)` answers a question about a customer, or about a customer and a date, and hands over the dates already in order. It does not answer a question about the date alone: the orders of one week are scattered through every customer's stretch. The order of the two columns is the whole difference.\n\nA telephone book sorted by surname, then first name, is quick for “everybody called Rao” and useless for “everybody called Asha”."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-explain-01",
+              "block": {
+                "type": "prose",
+                "title": "Ask the database what it will do",
+                "md": "You don't have to wait for a slow morning to learn that a line is missing. Put `EXPLAIN` in front of a query and the database tells you how it means to run it. PostgreSQL and MySQL have the same word, with answers that look different.\n\nHere we use SQLite, a small database that runs on your own computer. It spells it `EXPLAIN QUERY PLAN`. This is what it printed for the slow query:\n\n```sql\nEXPLAIN QUERY PLAN\nSELECT * FROM orders WHERE user_id = 4821 ORDER BY ordered_on DESC;\n```\n\n```text\nSCAN orders\nUSE TEMP B-TREE FOR ORDER BY\n```\n\n**`SCAN orders`** means: read every row of `orders`, one after another. It is your search through the 20 rows, done on 60,000,000.\n\n**`USE TEMP B-TREE FOR ORDER BY`** means: the rows found are not in date order, so the database sorts them in a small temporary tree, made for this one query and thrown away afterwards.\n\nTwo things in this plan are what an index can take away: it reads everything, and then it sorts. The reading is what costs six seconds; sorting 15 rows is small change. A healthy plan says `SEARCH`: go straight to the entries you need."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-forgotten-line-01",
+              "block": {
+                "type": "prose",
+                "title": "The line the script forgot",
+                "md": "Back to this morning. Last night's script made the `orders` table anew, copied the 60,000,000 rows, and made `order_id` the primary key, as before. The old script had one more line, and you are going to write it.\n\nThe program beside these words builds a small copy of the table, 6,000 orders, runs your line, and prints the plan of the slow query. **Write the line that takes both `SCAN` and `TEMP B-TREE` out of the plan.** A line that makes an index has this shape:\n\n```sql\nCREATE INDEX books_by_title ON books (title);\n```\n\nThat is a name for the index, then the table, then the column or columns, separated by commas. The first run takes a few seconds, while SQLite loads."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-forgotten-line-11",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-forgotten-line",
+                "lang": "python",
+                "code": "import sqlite3\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"\"\"CREATE TABLE orders (\n    order_id INTEGER PRIMARY KEY, user_id INTEGER,\n    book_id INTEGER, ordered_on TEXT)\"\"\")\nrows = [(4600 + n % 500, 800 + n % 40,\n         f\"2026-12-{n % 28 + 1:02d}\") for n in range(6000)]\ndb.executemany(\n    \"INSERT INTO orders (user_id, book_id, ordered_on) \"\n    \"VALUES (?, ?, ?)\", rows)\n\nline = \"\"   # your CREATE INDEX line goes in the quotes\nif line:\n    db.execute(line)\n\nquery = \"\"\"SELECT * FROM orders\nWHERE user_id = 4821\nORDER BY ordered_on DESC\"\"\"\nfor row in db.execute(\"EXPLAIN QUERY PLAN \" + query):\n    print(row[-1])",
+                "file": "morning.py",
+                "goal_md": "Write your line between the quotes, then **Run and check**.",
+                "locked": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6,
+                  7,
+                  8,
+                  9,
+                  10,
+                  11,
+                  13,
+                  14,
+                  15,
+                  16,
+                  17,
+                  18,
+                  19,
+                  20
+                ],
+                "check": {
+                  "tests": [
+                    {
+                      "id": "helps",
+                      "name": "the plan is different from before",
+                      "code": "steps = [r[-1] for r in db.execute(\"EXPLAIN QUERY PLAN \" + query)]\nassert steps != [\"SCAN orders\", \"USE TEMP B-TREE FOR ORDER BY\"], \"the same plan\"",
+                      "fail_md": "The plan is the same as before, so the query can't use that line. Which column does its `WHERE` name?"
+                    },
+                    {
+                      "id": "no-scan",
+                      "name": "the plan has no SCAN",
+                      "code": "steps = [r[-1] for r in db.execute(\"EXPLAIN QUERY PLAN \" + query)]\nassert not any(s.startswith(\"SCAN\") for s in steps), \"there is still a SCAN\"",
+                      "fail_md": "`SCAN ... USING INDEX` means it walks your whole index, one entry after another. Which column does the query fix? Which column stands first in your index?"
+                    },
+                    {
+                      "id": "no-sort",
+                      "name": "nothing is left to sort",
+                      "code": "steps = [r[-1] for r in db.execute(\"EXPLAIN QUERY PLAN \" + query)]\nassert not any(\"TEMP B-TREE\" in s for s in steps), \"it still sorts\"",
+                      "fail_md": "It searches now, but it still sorts: look at the second line. In which order would the entries have to stand inside one user?"
+                    },
+                    {
+                      "id": "any-user",
+                      "name": "any user is found through the index",
+                      "code": "steps = [r[-1] for r in db.execute(\"EXPLAIN QUERY PLAN \" + query.replace(\"4821\", \"4700\"))]\nassert steps and all(s.startswith(\"SEARCH\") and \"user_id\" in s for s in steps), \"only one user is served\"",
+                      "fail_md": "Every user opens My orders, so the index must serve any `user_id`. Which line of yours names one user?"
+                    }
+                  ]
+                },
+                "hints": [
+                  "The query fixes one column and sorts by another. Which of the two must your list be sorted by first?",
+                  "In this table the customer is called `user_id` and the date `ordered_on`."
+                ],
+                "solution": "import sqlite3\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"\"\"CREATE TABLE orders (\n    order_id INTEGER PRIMARY KEY, user_id INTEGER,\n    book_id INTEGER, ordered_on TEXT)\"\"\")\nrows = [(4600 + n % 500, 800 + n % 40,\n         f\"2026-12-{n % 28 + 1:02d}\") for n in range(6000)]\ndb.executemany(\n    \"INSERT INTO orders (user_id, book_id, ordered_on) \"\n    \"VALUES (?, ?, ?)\", rows)\n\nline = \"CREATE INDEX orders_user_date ON orders (user_id, ordered_on)\"\nif line:\n    db.execute(line)\n\nquery = \"\"\"SELECT * FROM orders\nWHERE user_id = 4821\nORDER BY ordered_on DESC\"\"\"\nfor row in db.execute(\"EXPLAIN QUERY PLAN \" + query):\n    print(row[-1])",
+                "success_md": "`SEARCH`, and no second line. The database goes straight to the entries of user 4821, which already stand in date order, so there is nothing left to sort."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-the-answer-line-01",
+              "block": {
+                "type": "prose",
+                "title": "What the line had been doing",
+                "md": "**`CREATE INDEX orders_user_date ON orders (user_id, ordered_on);`**\n\nWithout it, every visit to My orders read 600,000 pages. With it, a visit reads 3 pages down the tree and up to 15 of the table, and no sorting afterwards, because the entries are already in date order. That is the whole of this morning.\n\nNewest first is the same entries read from the end, so the index needs no `DESC`.\n\nIn *Relational databases, ACID and transactions*, `UPDATE ... WHERE book_id = 812` asked the same kind of question: a row must be found before it can be changed. Nothing was forgotten there, because `book_id` is the primary key of `books`, and the database builds the means to find a primary key by itself."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-what-it-did-01",
+              "block": {
+                "type": "prose",
+                "title": "One more condition",
+                "md": "One more question for the plan. A colleague adds a condition to the query:\n\n```sql\n... WHERE user_id = 4821 AND book_id = 812\nORDER BY ordered_on DESC\n```\n\n`EXPLAIN` answers: `SEARCH orders USING INDEX orders_user_date (user_id=?)`. The `?` stands for the value you asked for."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-what-it-did-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-read-the-plan",
+                "form": "pick",
+                "prompt_md": "What happens about the book?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The user's rows are found by the index, then each is checked for the book",
+                      "why_md": "Yes: the brackets say what the index is used for.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "The index finds book 812, and the rows of other users are dropped",
+                      "why_md": "The index has no book in it, so it can't find a book."
+                    },
+                    {
+                      "id": "c",
+                      "md": "The whole table is read, since the index has no book column",
+                      "why_md": "`SEARCH` says it goes to some entries, not all of them."
+                    }
+                  ]
+                },
+                "explain_md": "The brackets, `(user_id=?)`, name the part of the question that the index answers."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-what-it-did-04",
+              "block": {
+                "type": "prose",
+                "md": "**The index finds the user's rows, then the book is checked on each.** Checking 15 rows is cheap, so this is a good plan without a second column."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-what-writes-pay-01",
+              "block": {
+                "type": "prose",
+                "title": "What every write pays",
+                "md": "You paid this price by hand: one order, four writes. Now work out who else pays it."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-what-writes-pay-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-writes",
+                "form": "sort",
+                "prompt_md": "`orders` has three indexes: `(user_id, ordered_on)`, `(book_id)` and `(status)`. In MySQL and SQLite, how many of them must change for each event?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "all",
+                      "label": "All three"
+                    },
+                    {
+                      "id": "one",
+                      "label": "Only one"
+                    },
+                    {
+                      "id": "none",
+                      "label": "None"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "e1",
+                      "md": "A new order arrives",
+                      "bucket": "all",
+                      "why_md": "Every index needs an entry for the new row."
+                    },
+                    {
+                      "id": "e2",
+                      "md": "An order's status changes to `paid`",
+                      "bucket": "one",
+                      "why_md": "Only the index on `status` holds that column. PostgreSQL does this differently."
+                    },
+                    {
+                      "id": "e3",
+                      "md": "A user opens My orders",
+                      "bucket": "none",
+                      "why_md": "A read changes nothing."
+                    },
+                    {
+                      "id": "e4",
+                      "md": "An old order is deleted",
+                      "bucket": "all",
+                      "why_md": "Its entry leaves every index, though the database may tidy it away a little later."
+                    },
+                    {
+                      "id": "e5",
+                      "md": "A book's title is corrected in `books`",
+                      "bucket": "none",
+                      "why_md": "These indexes are on `orders`, and no order changed."
+                    }
+                  ]
+                },
+                "explain_md": "An index is rewritten only when the rows or the columns it lists change."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-what-writes-pay-04",
+              "block": {
+                "type": "prose",
+                "md": "A new or deleted row touches every index on the table. In MySQL and SQLite, a change to one column touches only the indexes that hold it."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-one-row-three-lists-01",
+              "block": {
+                "type": "prose",
+                "title": "One row, three lists",
+                "md": "An entry is not free. It has to go into its sorted place, and when the page there is full it splits into two, which is more writing. Every index also takes disk space.\n\nA change to one column is where databases differ. MySQL and SQLite change only the lists that hold the column. PostgreSQL writes a whole new copy of the changed row, so as soon as one indexed column changes, **every** index gets an entry for the new copy. So an index on a column that changes all the time, like a status, is dear.\n\nAt Bookbay, 40 orders arrive in the busiest second. With three indexes, that is 120 entries to place each second, on top of the 40 rows."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-one-row-three-lists-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-writes",
+                "kind": "image",
+                "title": "Who gets a new entry",
+                "alt": "Three indexes, (user_id, ordered_on), (book_id) and (status). A new order: all three get an entry. A status change in MySQL or SQLite: only the status index. In PostgreSQL: all three. Reading My orders: none.",
+                "spec": {
+                  "src": "atlas/assets/sd-database-indexes-writes.svg",
+                  "credit": "Drawn for Adhyayan",
+                  "licence": "CC0",
+                  "width": 960,
+                  "height": 390
+                }
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-measure-01",
+              "block": {
+                "type": "prose",
+                "title": "Measure it yourself",
+                "md": "Counting entries is one thing. How much slower does it make the writing? The program beside these words makes a table, writes 20,000 new orders into it with no index and then with four, and prints both times. Only `guess` and `n` are yours to change. The rest is the clockwork, and you don't have to read it.\n\nBefore you run it, write your guess into `guess`: with four indexes, how many times as long as with none? Then **run it**. After that, change `n` to 1, then 2, and run again, and watch what each index adds. Then answer the question."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-measure-11",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-write-cost",
+                "lang": "python",
+                "code": "import sqlite3, time\n\nguess = 2    # with 4 indexes, how many times as long?\nn = 4        # how many indexes: 0 to 4\ncolumns = [\"customer\", \"city\", \"total\", \"day\"]   # one each\n\n# The rest makes a table and times 20,000 new rows.\nrows = [(i, i * 7919 % 1000, f\"city{i % 50}\",\n         i * 31 % 5000, i % 365) for i in range(20000)]\n\ndef insert_time(how_many):\n    db = sqlite3.connect(\":memory:\")\n    db.execute(\"\"\"CREATE TABLE orders (\n        id INTEGER PRIMARY KEY, customer INTEGER,\n        city TEXT, total INTEGER, day INTEGER)\"\"\")\n    for c in columns[:how_many]:\n        db.execute(f\"CREATE INDEX by_{c} ON orders ({c})\")\n    start = time.perf_counter()\n    with db:\n        db.executemany(\n            \"INSERT INTO orders VALUES (?,?,?,?,?)\", rows)\n    return time.perf_counter() - start\n\nruns = [(insert_time(0), insert_time(n)) for go in range(3)]\nnone = min(a for a, b in runs)\nmine = min(b for a, b in runs)\nprint(f\"no index:   {none * 1000:.0f} ms\")\nprint(f\"indexes: {n}   {mine * 1000:.0f} ms\")\nratio = mine / none\nprint(f\"{ratio:.1f} times as long (your guess: {guess})\")",
+                "file": "write_cost.py",
+                "caption_md": "Each time is the best of three runs, the two cases taken in turns, because one timing on a busy computer can mislead. One index alone can still hide in that noise: add a second."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-measure-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-who-pays-most",
+                "form": "pick",
+                "prompt_md": "Two of Bookbay's tables are waiting for an index. Which one would you be more careful about?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "A log: 5,000 new rows a second, read once a day",
+                      "why_md": "Yes. It pays the price thousands of times a second and collects the gain once a day.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "`orders`: 40 new rows a second, read 800 times a second",
+                      "why_md": "It pays 40 times a second for a gain collected 800 times a second, which is a good trade."
+                    }
+                  ]
+                },
+                "explain_md": "The price is paid by every insert; the gain only by the reads that use the index."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-measure-04",
+              "block": {
+                "type": "prose",
+                "md": "**The log.** Each index adds work to every insert, so the time climbs with every one you add. By how much depends on the machine, and on whether new entries land at the end of the list or all over it, so your figures will not match anyone else's.\n\nThat is the judgement to take with you. At 40 orders a second the price is small beside what the index saves 800 times a second. For a table that takes thousands of new rows a second and is read once a day, it is the other way round."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-wrong-index-01",
+              "block": {
+                "type": "prose",
+                "title": "Every paid order",
+                "md": "Bookbay also has an index on `status`. Say `status` has three values, `pending`, `paid` and `cancelled`, and 95 of every 100 orders are `paid`. A report asks for every paid order. Remember that the table's rows stand in the order they arrived, not by status."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-wrong-index-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-delivered-report",
+                "form": "pick",
+                "prompt_md": "Which way is less work for the database?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Follow the index, which lists exactly the paid orders",
+                      "why_md": "It lists them, but each entry sends the database off to a row, about 57,000,000 times."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Read the table once, from the first page to the last",
+                      "why_md": "Yes. It is one pass, and nearly every row on each page is wanted.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Either: both end with the same rows",
+                      "why_md": "The answer is the same, but the work to reach it is not."
+                    }
+                  ]
+                },
+                "explain_md": "An index that points at most of the table saves nothing."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-wrong-index-04",
+              "block": {
+                "type": "prose",
+                "md": "**Read the table.** You might think an index at least always helps a read. It doesn't. Through the index, the database visits the table once for each matching row: about 57,000,000 visits (95 in 100 of 60,000,000), many to pages it has just left. Straight through, it reads 600,000 pages once. A good **planner** (the part that picks the way) ignores your index here, and is right. It knows how rare a value is only because the database counts now and then (the command is `ANALYZE`); without those counts it can choose badly.\n\nAsk for a rare value, say `cancelled` at 1 in 1,000, and it is about 60,000 rows: now the index earns its keep. So an index on a column with few values helps only when what you ask for is rare."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-choose-indexes-01",
+              "block": {
+                "type": "prose",
+                "title": "Choose Bookbay's indexes",
+                "md": "Now design from the start. `orders` has 60,000,000 rows and the columns `order_id` (its primary key, so it already has an index), `user_id`, `book_id`, `ordered_on` and `status`. In the busiest second, 40 new orders arrive."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-choose-indexes-11",
+              "block": {
+                "type": "compare",
+                "title": "What reads orders",
+                "columns": [
+                  "screen",
+                  "what it asks for",
+                  "how often"
+                ],
+                "rows": [
+                  [
+                    "My orders",
+                    "one user's orders, newest first",
+                    "800 a second"
+                  ],
+                  [
+                    "Orders of a book",
+                    "every order of one book, about 300",
+                    "1 a second"
+                  ],
+                  [
+                    "Staff screen",
+                    "the 100 newest orders in the shop",
+                    "every 5 seconds"
+                  ],
+                  [
+                    "Cancellations report",
+                    "every order with status cancelled",
+                    "once a month"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-choose-indexes-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-choose-indexes",
+                "form": "open",
+                "prompt_md": "Which indexes do you make, in which column order, and what do you refuse? Give each a reason.",
+                "spec": {
+                  "lines": 8,
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "`(user_id, ordered_on)`, user first, for My orders"
+                    },
+                    {
+                      "id": "r2",
+                      "md": "`(book_id)` for the orders of a book"
+                    },
+                    {
+                      "id": "r3",
+                      "md": "`(ordered_on)` for the staff screen: the first index orders dates only inside a user"
+                    },
+                    {
+                      "id": "r4",
+                      "md": "No index on `status`: it helps only a monthly report, and every order pays"
+                    },
+                    {
+                      "id": "r5",
+                      "md": "Says the price: three more entries per order, 120 a second at the busiest"
+                    }
+                  ],
+                  "model_md": "`(user_id, ordered_on)` for My orders. `(book_id)` for a book's orders: 300 rows out of 60,000,000. `(ordered_on)` for the staff screen, which reads the newest 100 entries from the end; the first index can't, as its dates are in order only inside each user. No index on `status`: it would help the cancellations report, as cancellations are rare, but once a month a 6-second scan is fine, and the index would be written at every order and change of status. Nothing for `order_id`, the primary key. Price: 120 extra entries a second at the busiest.",
+                  "pushback": {
+                    "md": "A colleague says: “Put an index on every column. Then everything is fast.” Answer them.",
+                    "model_md": "An index helps only a question that looks for, or sorts by, its first columns. Four single ones, on user, book, date and status, would not give My orders its newest-first order as the pair does, and the one on status serves only a monthly report. Each is written for every new order: 160 entries a second at the busiest instead of 120, and more disk. Add one when a screen needs it, and check with `EXPLAIN` that it is used."
+                  }
+                },
+                "carry": "Your indexes"
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-mend-the-sentence-01",
+              "block": {
+                "type": "prose",
+                "title": "Mend the sentence",
+                "md": "You will hear this for years: **“An index makes the database faster.”** You now know that it is not quite true, and why."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-mend-the-sentence-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-mend-sentence",
+                "form": "open",
+                "prompt_md": "Rewrite that sentence so that it is true. Two or three sentences.",
+                "spec": {
+                  "lines": 4,
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "Faster for questions that search or sort by its first columns"
+                    },
+                    {
+                      "id": "r2",
+                      "md": "Every write that touches it does more work"
+                    },
+                    {
+                      "id": "r3",
+                      "md": "It takes disk space"
+                    },
+                    {
+                      "id": "r4",
+                      "md": "The database may rightly ignore it, for instance when most rows match"
+                    }
+                  ],
+                  "model_md": "An index makes some reads much faster: those that look for, or sort by, its first columns and want few of the rows. Every new row, and every change to what it lists, does a little more work, and it takes disk space. So it is worth it when an important question needs it.",
+                  "pushback": {
+                    "md": "Somebody adds an index and the slow screen is no faster. Name two possible reasons.",
+                    "model_md": "The query asks by a column that is not first in the index, so it still reads everything. Or so many rows match that reading the whole table is cheaper, and the planner does that. `EXPLAIN` shows which."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-mend-the-sentence-04",
+              "block": {
+                "type": "prose",
+                "md": "My orders shows each book's title, but an order keeps only its `book_id`, so there is a second look-up for every row. Why not copy the title onto every order and be done? That question is where *Normalization: store each fact once* begins."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A screen that reads a big table is slow. What do you check, and what does your fix cost?",
+                "points": [
+                  "An index is a sorted copy of a few columns; a tree of pages finds a row in a few reads.",
+                  "`(user_id, ordered_on)` serves the user, and user and date, but not the date alone.",
+                  "Every index is written for each new row, and the database may rightly ignore one."
+                ],
+                "pitfall": "Saying “add an index” without the query it serves, the column order and the cost to writes."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Real trees, and what we measured",
+                "md": "The 250 and 500 are round figures chosen for this lesson. With full pages, three levels reach 250 × 500 × 500 = 62,500,000 entries, so Bookbay's 60,000,000 only just fit. Pages that split are left partly empty, and then a fourth level appears sooner. In a SQLite run on a laptop (2,000,000 orders, 4 KB pages) the index had three levels, and its bottom pages held 244 entries on average.\n\nIn that run, with everything in memory: My orders took about 46 ms without the index and about 0.03 ms with it. A question by date alone still scanned (about 49 ms) with only the composite index, and took under 0.01 ms once it had an index of its own. Inserting with four indexes ran at about a tenth of the speed with none, and the file grew from 26 MB to 95 MB. These are one laptop's figures, not a server's. The 10 ms of the cache lessons was a round figure for a whole database answer, network and all."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Is the table itself ever sorted?",
+                "md": "In MySQL's InnoDB, yes, by one key: it keeps each table's rows inside the index of the primary key, which it calls the clustered index. There an index entry holds the row's primary key, not its place, so reaching a row means walking the table's own tree as well. PostgreSQL works differently; its documentation says that “each index is stored separately from the table's main data area”. Either way there is only one order for the rows, and every other question needs its own index."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "An index that can answer alone",
+                "md": "If a query wants only columns that are in the index, the table may not need to be visited. PostgreSQL calls this an index-only scan: it “supports index-only scans, which can answer queries from an index alone without any heap access”. (The heap is its name for the table.) A query for one user's order dates could be answered this way. It still visits the table for rows changed recently, because it must check that they are there to be seen."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-deeper4-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "When the database declines",
+                "md": "PostgreSQL's page says that the system “will use the index in queries when it thinks doing so would be more efficient than a sequential table scan”. It decides from statistics about your data, so an index that helped on a small table may be left alone on another, and the reverse. PostgreSQL keeps those statistics up to date by itself; SQLite waits to be asked. In our own run, with an index on `status` and 95 of 100 orders paid, SQLite used the index until `ANALYZE` had run, and read the whole table after it. Run `EXPLAIN` on real-sized data.\n\nOne more exception: PostgreSQL 18 can sometimes use `(user_id, ordered_on)` for a date alone, by trying each user in turn. That pays only when there are very few different users, which Bookbay is not."
+              }
+            },
+            {
+              "id": "blk-sd-database-indexes-deeper5-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Indexes help changes too",
+                "md": "An `UPDATE` must find its rows before it changes them. In MySQL's InnoDB, an `UPDATE` also locks the records it searches through. So without a suitable index it can hold far more rows than it changes, and keep others waiting."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
