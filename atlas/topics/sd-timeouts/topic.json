@@ -1,317 +1,545 @@
 {
-  "hook": {
-    "md": "A web server handles each request on one of its 200 worker threads, and a thread is busy until its request finishes. Each request calls a recommendations service. That service hangs and never answers. 50 requests per second keep arriving. How many seconds until no thread is free?",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-pool",
-      "form": "number",
-      "prompt_md": "Seconds until all 200 threads are busy?",
-      "spec": {
-        "min": 0,
-        "max": 20,
-        "step": 1,
-        "unit": "s",
-        "start": 10,
-        "answer": 4,
-        "tolerance": 0
-      },
-      "explain_md": "Each second, 50 new requests each take a thread, and none come back. 200 threads ÷ 50 per second = 4 seconds."
+  "schema": "adhy.topic/2",
+  "id": "sd-timeouts",
+  "version": 2,
+  "title": "Timeouts and cascading failures",
+  "size": "standard",
+  "est_min": 20,
+  "kcs": [
+    {
+      "id": "kc-cascade",
+      "version": 2,
+      "statement": "A call that waits keeps one of the caller's places, so a slow dependency can use up the places that every other request needs, and the trouble moves up to the caller."
+    },
+    {
+      "id": "kc-timeout-choose",
+      "version": 2,
+      "statement": "A time limit is chosen from both sides: above what healthy slow calls take, and low enough that arrivals × (own time + limit) stays well inside the places."
+    },
+    {
+      "id": "kc-timeout-unknown",
+      "version": 2,
+      "statement": "A time limit says only that the caller stopped waiting: the work may still happen, so a chain passes on the time left, and a write is not assumed failed."
     }
-  },
-  "answer": "A **timeout** is a limit on how long a caller waits for a remote call before giving up. Without one, a hung service ties up threads until the caller fails too, a **cascading failure**.",
-  "flow": [
+  ],
+  "mode_hint": "quiz",
+  "mode": "quiz",
+  "requires": [],
+  "suggests": [
+    "sd-latency-throughput"
+  ],
+  "confusable_with": [
+    "sd-circuit-breaker"
+  ],
+  "introduces": [
+    "cascading failure",
+    "timeout"
+  ],
+  "uses": [
+    "throughput",
+    "latency",
+    "percentile",
+    "deadline",
+    "idempotency key"
+  ],
+  "misconceptions": [
     {
-      "id": "s-hung-call-fills-pool",
-      "kind": "example",
-      "title": "A hung call fills the thread pool",
-      "md": "Every request that calls the hung service keeps its thread. The server starts with 200 free threads and loses 50 each second. After 4 seconds all 200 are busy, and every new request has to wait.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-busy-threads",
-        "kind": "chart",
-        "title": "Busy threads with no timeout",
-        "alt": "Busy threads against time. With no timeout, the count rises by 50 each second: 50 at 1 second, 100 at 2, 150 at 3, and 200 at 4 seconds, where it stays full.",
-        "spec": {
-          "type": "line",
-          "x": {
-            "label": "Time",
-            "unit": "s",
-            "min": 0,
-            "max": 6
+      "id": "mc-long-limit-safe",
+      "statement": "A generous time limit is the safe choice.",
+      "tags": [
+        "kc-timeout-choose"
+      ]
+    },
+    {
+      "id": "mc-slow-like-dead",
+      "statement": "A slow dependency is less harmful than a dead one.",
+      "tags": [
+        "kc-cascade"
+      ]
+    },
+    {
+      "id": "mc-limit-cancels",
+      "statement": "When the caller times out, the work has stopped.",
+      "tags": [
+        "kc-timeout-unknown"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "cascading failure",
+      "md": "One service's trouble making its callers fail, and their callers after them."
+    },
+    {
+      "term": "timeout",
+      "md": "The longest a caller waits for a reply before it goes on without it."
+    }
+  ],
+  "format": "before-pain-after",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-timeout",
+      "form": "pick",
+      "prompt_md": "In *HTTP: requests, status codes and the lost reply*, a browser gives up waiting for a payment. What does that tell you about the server?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "It tells you that the server did not take the payment.",
+            "why_md": "The browser cannot know that: it only stopped listening."
           },
-          "y": {
-            "label": "Busy threads",
-            "unit": "threads",
-            "min": 0,
-            "max": 220
+          {
+            "id": "b",
+            "md": "It tells you nothing, because the server may have done the work.",
+            "why_md": "Giving up is the browser's own decision.",
+            "correct": true
           },
-          "series": [
-            {
-              "label": "Busy threads",
-              "points": [
-                [
-                  0,
-                  0
-                ],
-                [
-                  1,
-                  50
-                ],
-                [
-                  2,
-                  100
-                ],
-                [
-                  3,
-                  150
-                ],
-                [
-                  4,
-                  200
-                ],
-                [
-                  6,
-                  200
-                ]
-              ]
-            }
-          ],
-          "annotations": [
-            {
-              "x": 4,
-              "y": 200,
-              "label": "Pool full at 4 s"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "s-failure-spreads-upstream",
-      "beside": "s-hung-call-fills-pool",
-      "kind": "explain",
-      "title": "The failure spreads to the callers above",
-      "md": "With no free thread, the server cannot answer anything, not even pages that skip the recommendations service. Whoever calls this server now waits on it too, and their threads fill up. One slow dependency spreads trouble up the chain.\n\nA timeout breaks the chain. After the limit, the call gives up and the thread is free again."
-    },
-    {
-      "id": "s-busy-threads-with-timeout",
-      "kind": "try",
-      "title": "Count the busy threads with a timeout",
-      "md": "The service still hangs, but each call now gives up after 0.2 seconds. Requests still arrive at 50 per second.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-busy-with-timeout",
-        "form": "number",
-        "prompt_md": "About how many threads are busy at any moment?",
-        "spec": {
-          "min": 0,
-          "max": 200,
-          "step": 5,
-          "unit": "threads",
-          "start": 100,
-          "answer": 10
-        },
-        "explain_md": "Each request holds a thread for 0.2 s, and 50 start every second. 50 × 0.2 = 10 threads busy, far below 200."
-      }
-    },
-    {
-      "id": "s-timeout-above-p99",
-      "kind": "explain",
-      "title": "Set it a little above the dependency's p99",
-      "md": "The **p99** of a service is the time that 99 out of 100 calls beat. If it is 120 ms, a timeout of 150 ms cuts off fewer than 1 healthy call in 100.\n\nThe timeout must also fit inside the caller's own deadline. A page that must answer in 500 ms and makes 3 calls in a row has room for 3 × 150 ms = 450 ms, leaving 50 ms to fall back.",
-      "block": {
-        "type": "compare",
-        "title": "Timeout choices for a 120 ms p99",
-        "columns": [
-          "Timeout",
-          "What happens"
-        ],
-        "rows": [
-          [
-            "Below p99, such as 80 ms",
-            "More than 1 in 100 healthy calls are cut off"
-          ],
-          [
-            "A little above, 150 ms",
-            "Dead calls free their thread quickly"
-          ],
-          [
-            "Far above, 30 seconds",
-            "A hung call holds a thread for 30 seconds"
-          ]
+          {
+            "id": "c",
+            "md": "It tells you that the server is down and will not answer.",
+            "why_md": "A slow server and a dead one look the same from the browser."
+          }
         ]
-      }
-    },
+      },
+      "explain_md": "A time limit is a decision made by the one who waits."
+    }
+  ],
+  "screens": [
     {
-      "id": "s-pick-timeout-for-deadline",
-      "kind": "try",
-      "title": "Pick a timeout that fits the deadline",
-      "md": "A page must answer within 400 ms. It makes 2 calls in a row, and each dependency has a p99 of 100 ms.",
+      "id": "s-the-shop-closes",
+      "title": "The suggestions turn slow",
+      "md": "A busy evening at Bookbay. Under every book page stands *you may also like*, filled by the **recommendations service**, a service of its own. From second 20 to 40 it turns ten times slower. Nothing else breaks. (All figures invented.)\n\nThe program plays it and nothing else: 300 book pages a second, web servers that hold 300 requests at once (6 with 50 places each), and a recommendations service good for 500 calls a second.",
+      "layout": "wide",
+      "blocks": [
+        {
+          "type": "code_cell",
+          "id": "cc-untouched",
+          "lang": "python",
+          "file": "tonight.py",
+          "code": "import evening\n\nevening.show(evening.run())",
+          "given": [
+            {
+              "name": "evening.py",
+              "code": "# Bookbay's evening: what your program calls.\nfrom servers import PAGES, play\n\nSLOW = (20, 40)        # seconds in which suggestions are 10x slower\nlast, _seen = {}, {}   # the settings last asked for; evenings played\n\ndef run(slow=SLOW, flaky=0.0, end=90, **settings):\n    last.clear()\n    last.update(settings)\n    key = repr((slow, flaky, end, sorted(settings.items())))\n    if key not in _seen:\n        _seen[key] = play(slow, flaky, end, **settings)\n    return _seen[key]\n\ndef back(rows):   # second from which suggestions are there again\n    gone = [i for i, x in enumerate(rows) if i and x[\"ok\"] < PAGES / 2]\n    return gone[-1] + 1 if gone else 0\n\ndef show(rows):\n    print(\"seconds  with without failed places calls/s waiting\")\n    for a in range(0, len(rows), 10):\n        p = rows[a:a + 10]\n        s = {k: sum(x[k] for x in p) for k in p[0]}\n        print(f\"{a:2}-{a + 10:<3} {s['ok']:6} {s['without']:7}\"\n              f\" {s['failed']:6} {max(x['places'] for x in p):6}\"\n              f\" {s['calls'] // 10:7} {p[-1]['line']:7}\")\n    all_ = {k: sum(x[k] for x in rows) for k in (\"ok\", \"without\", \"failed\")}\n    missed = 100 * all_[\"without\"] / sum(all_.values())\n    print(f\"in all: {all_['failed']} pages failed, \"\n          f\"{missed:.1f} in 100 without suggestions\")",
+              "note_md": "What your program calls: run an evening, show it."
+            },
+            {
+              "name": "servers.py",
+              "code": "# The servers of Bookbay's evening, played. They stand in; they are not them.\nimport heapq, random\nfrom collections import deque\n\nPAGES = 300        # book pages asked for each second\nPLACES = 300       # requests the web servers can hold at once\nOWN = 0.1          # seconds a page needs besides suggestions\nWORKERS = 50       # suggestions service: calls it works on at once\n\ndef play(slow, flaky, end, limit=None, tries=1, wait=0.0,\n         jitter=False, budget=None, cap=None, breaker=None,\n         drop_late=False):\n    r, rnd = random.Random(7), random.Random(1)\n    times = [min(0.4, r.lognormvariate(-2.39, 0.45)) for _ in range(997)]\n    events, line = [], deque()\n    n, idle, used, out, first, again = 0, WORKERS, 0, 0, 0, 0\n    until, good, seen = None, 0, deque()       # what the breaker knows\n    trying, fails = False, 0                   # a trial out; recent bad\n    rows = [dict(ok=0, without=0, failed=0, places=0, calls=0, line=0)\n            for _ in range(end)]\n\n    def at(t, kind, x):\n        nonlocal n\n        n += 1\n        heapq.heappush(events, (t, n, kind, x))\n\n    def note(t, bad, trial):       # what the breaker learns\n        nonlocal until, good, trying, fails\n        if not breaker:\n            return\n        share, rest = breaker          # share of bad tries, seconds\n        if until is not None:          # open: only trials count\n            if trial:                  # one bad: wait again\n                trying = False\n                good = 0 if bad else good + 1\n                if bad or good >= 5:   # five good: closed\n                    until, good = (t + rest if bad else None), 0\n            return\n        seen.append((t, bad))\n        fails += bad\n        while seen[0][0] < t - 2:\n            fails -= seen.popleft()[1]\n        if len(seen) >= 20 and fails > share * len(seen):\n            until, fails = t + rest, 0\n            seen.clear()\n\n    def call(t, page):             # one try at the suggestions service\n        nonlocal out, trying\n        trial = until is not None and t >= until and not trying  # half-open\n        if trial:\n            trying = True              # one trial at a time\n        elif until is not None or (cap is not None and out >= cap):\n            return at(t + OWN, \"page\", (page, \"without\"))\n        out += 1\n        rows[int(t)][\"calls\"] += 1\n        c = {\"page\": page, \"try\": page[\"tries\"],\n             \"over\": False, \"trial\": trial,\n             \"until\": None if limit is None else t + limit}\n        if limit is not None:\n            at(t + limit, \"gave up\", c)\n        if rnd.random() < flaky:\n            return at(t + 0.01, \"error\", c)\n        line.append(c)\n        serve(t)\n\n    def serve(t):                  # a free worker takes the oldest call\n        nonlocal idle\n        while idle and line:\n            c = line.popleft()     # it can't tell who has given up,\n            if drop_late and t >= c[\"until\"]:\n                continue           # unless the caller said how long\n            idle -= 1\n            d = times[(c[\"page\"][\"i\"] + c[\"try\"] * 131) % 997]\n            at(t + (d * 10 if slow[0] <= t < slow[1] else d), \"done\", c)\n\n    for i in range(PAGES * end):\n        at(i / PAGES, \"arrive\", i)\n    while events:\n        t, _, kind, x = heapq.heappop(events)\n        if t >= end:\n            break\n        row = rows[int(t)]\n        if kind == \"arrive\":\n            if used >= PLACES:\n                row[\"failed\"] += 1     # no place: the page fails\n                continue\n            used, first = used + 1, first + 1\n            call(t, {\"i\": x, \"tries\": 0})\n        elif kind == \"again\":\n            call(t, x)\n        elif kind == \"page\":\n            row[x[1]] += 1\n            used -= 1\n        elif kind == \"done\":\n            idle += 1\n            if not x[\"over\"]:\n                x[\"over\"], out = True, out - 1\n                note(t, False, x[\"trial\"])\n                at(t + OWN, \"page\", (x[\"page\"], \"ok\"))\n            serve(t)\n        elif not x[\"over\"]:            # gave up waiting, or an error\n            x[\"over\"], out = True, out - 1\n            note(t, True, x[\"trial\"])\n            page = x[\"page\"]\n            page[\"tries\"] += 1\n            if page[\"tries\"] < tries and (\n                    budget is None or again < budget * first):\n                again += 1\n                d = wait * 2 ** (page[\"tries\"] - 1)\n                at(t + (rnd.uniform(0, d) if jitter else d), \"again\", page)\n            else:\n                at(t + OWN, \"page\", (page, \"without\"))\n        row[\"places\"], row[\"line\"] = max(row[\"places\"], used), len(line)\n    return rows",
+              "note_md": "The servers it plays. Read it when you want to know the rules."
+            }
+          ],
+          "readonly": true
+        }
+      ],
       "turn": {
         "type": "turn",
-        "id": "tn-pick-timeout",
+        "id": "tn-checkout",
         "form": "pick",
-        "prompt_md": "Which timeout should each call use?",
+        "prompt_md": "While the suggestions are slow, what happens to a reader who is at the checkout?",
         "spec": {
           "options": [
             {
               "id": "a",
-              "md": "60 ms",
-              "why_md": "Below the p99, so more than 1 healthy call in 100 would time out.",
-              "misconception": "mc-timeout-below-p99"
+              "md": "Nothing changes for them, because checkout never asks for suggestions.",
+              "why_md": "It never asks for them. But it needs a place on a web server, like every other request. Run it and look at the failed column."
             },
             {
               "id": "b",
-              "md": "120 ms",
-              "why_md": "Just above the 100 ms p99. Two calls take at most 240 ms, leaving 160 ms of the deadline.",
+              "md": "Many of them can't get in at all for as long as the service is slow.",
+              "why_md": "The places fill with book pages that are waiting, and a new request, whatever it is for, finds none.",
               "correct": true
             },
             {
               "id": "c",
-              "md": "250 ms",
-              "why_md": "Two calls could take 500 ms, over the 400 ms deadline, so the page would be late.",
-              "misconception": "mc-timeout-long-safe"
+              "md": "Their pages get a little slower, because the web servers have more to do.",
+              "why_md": "A page that waits uses no processor, so the servers aren't busier. What runs out is something else. Look at the places column."
             }
           ]
         },
-        "explain_md": "The timeout should sit a little above the p99 and, added up over the calls in a row, stay below 400 ms."
-      }
+        "explain_md": "Every request on a web server needs a place, whatever page it is for."
+      },
+      "guess": true,
+      "after_md": "Read the table (press **Run** if you haven't). In seconds 20 to 40, places stand at 300 of 300 and thousands of requests are turned away. Checkout asks for no suggestions, but it needs one of those places like everything else. The part of the page that nobody would miss has closed the part that earns the money. That is a **cascading failure**: one slow service makes its callers fail, and their callers after them.",
+      "introduces": [
+        "cascading failure"
+      ]
+    },
+    {
+      "id": "s-places-run-out",
+      "title": "Counting who is waiting",
+      "md": "Look at the places column of that evening. It stands at 300 while the service is slow, and 300 is all there is. *Latency, throughput and bandwidth* gave the rule that explains it: the number in progress is how many arrive a second, times how long each one stays.\n\nOn a calm evening a book page stays about 0.2 s: 0.1 s for its own work and about 0.1 s waiting for suggestions. At 300 a second that is 60 places. Now let the suggestions take 2 seconds: the same pages need 630, and there are 300.\n\nNotice what did **not** happen. No server crashed, no processor is busy, and nothing logs an error. Each waiting page is simply holding on. A service that is *down* would have been kinder: it refuses at once, the page goes on without suggestions, and its place is free again in a moment. **Slow is worse than dead.**",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-places",
+          "kind": "chart",
+          "title": "Places that 300 pages a second need",
+          "alt": "A bar chart. A calm evening needs 60 places. With suggestions taking 2 seconds, 630 are needed. The web servers have 300.",
+          "spec": {
+            "type": "bar",
+            "x": {
+              "label": "evening",
+              "categories": [
+                "calm evening",
+                "slow: 2 s",
+                "there is"
+              ]
+            },
+            "y": {
+              "label": "in use at once",
+              "unit": "places"
+            },
+            "series": [
+              {
+                "label": "Places",
+                "values": [
+                  60,
+                  630,
+                  300
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-one-second",
+      "title": "A limit of one second",
+      "md": "A limit on how long a caller waits is a **timeout**. You have set time limits twice before: 20 ms on a silent cache in *Cache-aside: the default caching pattern*, and one on the mail call. So give this call one too. After it, the page stops waiting and goes out without suggestions.\n\nA colleague proposes **1 second**: \"Calls take about a tenth of that, so a second is generous.\" Take the worst case, a service that answers nothing at all. Every page does its 0.1 s of work, waits out the limit, and leaves.\n\nWork it out on paper first: this is the sum you will do at a whiteboard, where there is no program to run.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-places",
+        "form": "number",
+        "prompt_md": "With the service silent and a limit of 1 second, how many places do 300 book pages a second hold at once?",
+        "spec": {
+          "typed": true,
+          "answer": 330,
+          "unit": "places",
+          "tolerance": 0,
+          "common_wrong": [
+            {
+              "value": 300,
+              "why_md": "That counts the second spent waiting and forgets that the page has its own 0.1 s of work as well, and holds its place for both."
+            },
+            {
+              "value": 30,
+              "why_md": "That is the page's own work alone. The place is held while it waits, too."
+            },
+            {
+              "value": 60,
+              "why_md": "That is the calm evening's figure. Here every page waits out the whole limit."
+            }
+          ]
+        },
+        "explain_md": "Arrivals a second × seconds each one stays: 300 × (0.1 + 1)."
+      },
+      "introduces": [
+        "timeout"
+      ],
+      "after_md": "**330 places are wanted and 300 exist**, so the limit is there and the shop still closes. Played on the busy evening, a limit of 1 s turns 1,097 pages away. Turn the sum round to find the most you may wait: 300 ÷ 300 = 1 s a page, less 0.1 s of work, is 0.9 s. At 0.9 there is nothing to spare, and the program still turns 44 pages away. Leave room."
+    },
+    {
+      "id": "s-the-other-edge",
+      "title": "A colleague says 150 ms",
+      "md": "Why not be brisk, then? A second colleague says: \"A call takes 90 ms. Give it 150.\"\n\nThat 90 ms is the **typical** call: half are faster. In the table, *99 in 100 within 271 ms* is the **99th percentile**, or p99, from *Latency, throughput and bandwidth*: one call in a hundred takes longer, with nothing wrong.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Healthy calls to recommendations",
+          "columns": [
+            "How long",
+            "Time"
+          ],
+          "rows": [
+            [
+              "typical (half are faster)",
+              "90 ms"
+            ],
+            [
+              "99 in 100 within",
+              "271 ms"
+            ],
+            [
+              "the slowest",
+              "400 ms"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-brisk",
+        "form": "pick",
+        "prompt_md": "With a limit of 150 ms, what happens on a calm evening, with nothing wrong?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Almost every page still gets its suggestions, because 150 ms is well over the usual 90.",
+              "why_md": "90 is only the middle of the calls. Many healthy ones take longer than 150 ms, and each of those is now cut off."
+            },
+            {
+              "id": "b",
+              "md": "About one page in a hundred loses them, since one call in a hundred is slow.",
+              "why_md": "That would be so at about 270 ms, where 99 calls in 100 have answered. 150 ms is much earlier."
+            },
+            {
+              "id": "c",
+              "md": "More than one page in ten loses them, on every such evening.",
+              "why_md": "Calls between 150 and 400 ms are healthy, and they are common. In the program it is 13.5 pages in 100.",
+              "correct": true
+            }
+          ]
+        },
+        "explain_md": "The typical call says nothing about the slow ones."
+      },
+      "guess": true,
+      "after_md": "A limit only ever meets the slow calls, so it is squeezed from two sides. **Above the slow healthy calls**, or you throw away good answers. **Well below the places**, or a slow service takes the shop. Start from the p99, add a margin, and check the sum of places."
+    },
+    {
+      "id": "s-choose-the-limit",
+      "title": "Choose the number",
+      "md": "Set the limit in `tonight.py`. It runs two evenings: a calm one of 30 seconds, and the busy one. Each table ends with its totals.\n\n1. Press **Run** with the limit at 1.0. Read two totals: pages **failed** on the busy evening, and pages in 100 **without** suggestions on the calm one.\n2. Change `limit`, and run again.\n3. Stop when the busy evening turns **nobody** away and the calm one leaves **at most 1 page in 100** without suggestions.\n\nMore than one value passes. Choose one you could defend.",
+      "layout": "wide",
+      "blocks": [
+        {
+          "type": "code_cell",
+          "id": "cc-limit",
+          "lang": "python",
+          "file": "tonight.py",
+          "code": "import evening\n\nlimit = 1.0      # seconds a page waits for suggestions\n\nprint(\"A calm evening\")\nevening.show(evening.run(limit=limit, slow=(0, 0), end=30))\nprint(\"The busy evening\")\nevening.show(evening.run(limit=limit))",
+          "given": [
+            {
+              "name": "evening.py",
+              "code": "# Bookbay's evening: what your program calls.\nfrom servers import PAGES, play\n\nSLOW = (20, 40)        # seconds in which suggestions are 10x slower\nlast, _seen = {}, {}   # the settings last asked for; evenings played\n\ndef run(slow=SLOW, flaky=0.0, end=90, **settings):\n    last.clear()\n    last.update(settings)\n    key = repr((slow, flaky, end, sorted(settings.items())))\n    if key not in _seen:\n        _seen[key] = play(slow, flaky, end, **settings)\n    return _seen[key]\n\ndef back(rows):   # second from which suggestions are there again\n    gone = [i for i, x in enumerate(rows) if i and x[\"ok\"] < PAGES / 2]\n    return gone[-1] + 1 if gone else 0\n\ndef show(rows):\n    print(\"seconds  with without failed places calls/s waiting\")\n    for a in range(0, len(rows), 10):\n        p = rows[a:a + 10]\n        s = {k: sum(x[k] for x in p) for k in p[0]}\n        print(f\"{a:2}-{a + 10:<3} {s['ok']:6} {s['without']:7}\"\n              f\" {s['failed']:6} {max(x['places'] for x in p):6}\"\n              f\" {s['calls'] // 10:7} {p[-1]['line']:7}\")\n    all_ = {k: sum(x[k] for x in rows) for k in (\"ok\", \"without\", \"failed\")}\n    missed = 100 * all_[\"without\"] / sum(all_.values())\n    print(f\"in all: {all_['failed']} pages failed, \"\n          f\"{missed:.1f} in 100 without suggestions\")",
+              "note_md": "What your program calls: run an evening, show it."
+            },
+            {
+              "name": "servers.py",
+              "code": "# The servers of Bookbay's evening, played. They stand in; they are not them.\nimport heapq, random\nfrom collections import deque\n\nPAGES = 300        # book pages asked for each second\nPLACES = 300       # requests the web servers can hold at once\nOWN = 0.1          # seconds a page needs besides suggestions\nWORKERS = 50       # suggestions service: calls it works on at once\n\ndef play(slow, flaky, end, limit=None, tries=1, wait=0.0,\n         jitter=False, budget=None, cap=None, breaker=None,\n         drop_late=False):\n    r, rnd = random.Random(7), random.Random(1)\n    times = [min(0.4, r.lognormvariate(-2.39, 0.45)) for _ in range(997)]\n    events, line = [], deque()\n    n, idle, used, out, first, again = 0, WORKERS, 0, 0, 0, 0\n    until, good, seen = None, 0, deque()       # what the breaker knows\n    trying, fails = False, 0                   # a trial out; recent bad\n    rows = [dict(ok=0, without=0, failed=0, places=0, calls=0, line=0)\n            for _ in range(end)]\n\n    def at(t, kind, x):\n        nonlocal n\n        n += 1\n        heapq.heappush(events, (t, n, kind, x))\n\n    def note(t, bad, trial):       # what the breaker learns\n        nonlocal until, good, trying, fails\n        if not breaker:\n            return\n        share, rest = breaker          # share of bad tries, seconds\n        if until is not None:          # open: only trials count\n            if trial:                  # one bad: wait again\n                trying = False\n                good = 0 if bad else good + 1\n                if bad or good >= 5:   # five good: closed\n                    until, good = (t + rest if bad else None), 0\n            return\n        seen.append((t, bad))\n        fails += bad\n        while seen[0][0] < t - 2:\n            fails -= seen.popleft()[1]\n        if len(seen) >= 20 and fails > share * len(seen):\n            until, fails = t + rest, 0\n            seen.clear()\n\n    def call(t, page):             # one try at the suggestions service\n        nonlocal out, trying\n        trial = until is not None and t >= until and not trying  # half-open\n        if trial:\n            trying = True              # one trial at a time\n        elif until is not None or (cap is not None and out >= cap):\n            return at(t + OWN, \"page\", (page, \"without\"))\n        out += 1\n        rows[int(t)][\"calls\"] += 1\n        c = {\"page\": page, \"try\": page[\"tries\"],\n             \"over\": False, \"trial\": trial,\n             \"until\": None if limit is None else t + limit}\n        if limit is not None:\n            at(t + limit, \"gave up\", c)\n        if rnd.random() < flaky:\n            return at(t + 0.01, \"error\", c)\n        line.append(c)\n        serve(t)\n\n    def serve(t):                  # a free worker takes the oldest call\n        nonlocal idle\n        while idle and line:\n            c = line.popleft()     # it can't tell who has given up,\n            if drop_late and t >= c[\"until\"]:\n                continue           # unless the caller said how long\n            idle -= 1\n            d = times[(c[\"page\"][\"i\"] + c[\"try\"] * 131) % 997]\n            at(t + (d * 10 if slow[0] <= t < slow[1] else d), \"done\", c)\n\n    for i in range(PAGES * end):\n        at(i / PAGES, \"arrive\", i)\n    while events:\n        t, _, kind, x = heapq.heappop(events)\n        if t >= end:\n            break\n        row = rows[int(t)]\n        if kind == \"arrive\":\n            if used >= PLACES:\n                row[\"failed\"] += 1     # no place: the page fails\n                continue\n            used, first = used + 1, first + 1\n            call(t, {\"i\": x, \"tries\": 0})\n        elif kind == \"again\":\n            call(t, x)\n        elif kind == \"page\":\n            row[x[1]] += 1\n            used -= 1\n        elif kind == \"done\":\n            idle += 1\n            if not x[\"over\"]:\n                x[\"over\"], out = True, out - 1\n                note(t, False, x[\"trial\"])\n                at(t + OWN, \"page\", (x[\"page\"], \"ok\"))\n            serve(t)\n        elif not x[\"over\"]:            # gave up waiting, or an error\n            x[\"over\"], out = True, out - 1\n            note(t, True, x[\"trial\"])\n            page = x[\"page\"]\n            page[\"tries\"] += 1\n            if page[\"tries\"] < tries and (\n                    budget is None or again < budget * first):\n                again += 1\n                d = wait * 2 ** (page[\"tries\"] - 1)\n                at(t + (rnd.uniform(0, d) if jitter else d), \"again\", page)\n            else:\n                at(t + OWN, \"page\", (page, \"without\"))\n        row[\"places\"], row[\"line\"] = max(row[\"places\"], used), len(line)\n    return rows",
+              "note_md": "The servers it plays. Read it when you want to know the rules."
+            }
+          ],
+          "check": {
+            "tests": [
+              {
+                "id": "only",
+                "name": "Only the limit is set",
+                "code": "assert set(evening.last) <= {\"limit\"}, \"extra\"",
+                "fail_md": "This screen is about the limit alone. Take the other settings out of the two calls."
+              },
+              {
+                "id": "open",
+                "name": "The busy evening turns nobody away",
+                "code": "rows = evening.run(**evening.last)\nassert sum(r[\"failed\"] for r in rows) == 0, \"failed\"",
+                "fail_md": "On the busy evening some pages were turned away: all 300 places were taken. A page holds its place for 0.1 s of its own work plus as long as it waits. How long may that be, with room to spare?"
+              },
+              {
+                "id": "healthy",
+                "name": "A calm evening keeps its suggestions",
+                "code": "rows = evening.run(slow=(0, 0), end=30, **evening.last)\nlost = sum(r[\"without\"] + r[\"failed\"] for r in rows)\nassert lost <= 0.01 * (lost + sum(r[\"ok\"] for r in rows)), \"cut\"",
+                "fail_md": "On a calm evening, with nothing wrong, more than 1 page in 100 lost its suggestions. The limit is cutting off calls that would have answered. How long do the slow but healthy ones take?"
+              }
+            ]
+          },
+          "solution": "import evening\n\nlimit = 0.5      # seconds a page waits for suggestions\n\nprint(\"A calm evening\")\nevening.show(evening.run(limit=limit, slow=(0, 0), end=30))\nprint(\"The busy evening\")\nevening.show(evening.run(limit=limit))",
+          "hints": [
+            "The calm evening's total counts the healthy calls you cut off. It falls as the limit rises.",
+            "Places wanted are 300 × (0.1 + limit). Stay well under 300."
+          ],
+          "success_md": "The shop stays open and the calm evening keeps its suggestions. A lower number frees places sooner; a higher one cuts off fewer slow healthy calls. Somewhere from 0.3 to 0.85 s both are true."
+        }
+      ]
+    },
+    {
+      "id": "s-still-nothing",
+      "title": "Why are there still no suggestions?",
+      "md": "Now a limit of 0.3 s on the busy evening. No page is turned away, against 4,813 with no limit. But the service is well from second 40, and suggestions are not back until second **66**. With no limit, pages had them again at second 40.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The busy evening, limit 0.3 s",
+          "columns": [
+            "Seconds",
+            "With suggestions",
+            "Calls a second",
+            "Calls waiting at the service"
+          ],
+          "rows": [
+            [
+              "20-30",
+              "62",
+              "300",
+              "2,468"
+            ],
+            [
+              "30-40",
+              "0",
+              "300",
+              "4,976"
+            ],
+            [
+              "40-50",
+              "0",
+              "300",
+              "3,205"
+            ],
+            [
+              "50-60",
+              "0",
+              "300",
+              "1,203"
+            ],
+            [
+              "60-70",
+              "1,280",
+              "300",
+              "0"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-forgotten",
+        "form": "pick",
+        "prompt_md": "The service is well again at second 40. Why does no page have suggestions until about second 66?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "It is still working through calls whose pages stopped waiting long ago.",
+              "why_md": "At second 40 about 5,000 calls stand in line, and the service takes the oldest first.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "It stays slow for a while after its trouble, as a server does while it recovers.",
+              "why_md": "It is at full speed from second 40: the line falls by about 200 a second, which is what its spare speed allows."
+            },
+            {
+              "id": "c",
+              "md": "The web servers' places are still full of pages that were waiting.",
+              "why_md": "With a 0.3 s limit they never filled: 121 at most. That was the point of the limit."
+            }
+          ]
+        },
+        "explain_md": "Count what stands in the line at second 40, and how fast it shrinks."
+      },
+      "after_md": "At second 40 the line holds about 5,000 calls. The service does 500 a second and 300 new ones arrive, so the line shrinks by 200 a second: 25 seconds. Every new call waits behind the old ones, gives up after 0.3 s, and joins the pile of forgotten work. The evening with no limit had no such pile: its line could never be longer than the 300 places."
+    },
+    {
+      "id": "s-limits-inside-limits",
+      "title": "A limit inside a limit",
+      "md": "So here is the next question: couldn't the service **throw away** a call whose page has given up? It can, if it knows when that will be. So send the time that is left along with the call: *you have 0.3 s*. Before a worker takes a call from the line, it looks, and drops one that is already over.\n\nIn the program that is two more lines, and the same evening has its suggestions back at second **41** instead of 66. The time sent along is the **deadline** you met in *RPC: calling a function on another machine*.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The busy evening, limit 0.3 s",
+          "columns": [
+            "",
+            "Late calls are still worked on",
+            "Late calls are dropped"
+          ],
+          "rows": [
+            [
+              "Calls waiting at second 40",
+              "4,976",
+              "89"
+            ],
+            [
+              "Suggestions back at second",
+              "66",
+              "41"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-further-down",
+      "title": "Further down the chain",
+      "md": "Recommendations asks its own database, and its limit there is 2 seconds. A page that gives up after 0.3 s leaves it waiting up to 1.7 s more, for an answer that nobody will read. So an inner limit is never longer than the time that is left.\n\nMany things can't be told: another company's service, or a database query that runs on whether anybody waits or not. Then your limit frees your own place and nothing else. And, as *HTTP: requests, status codes and the lost reply* said, giving up says nothing about what the other side did. For suggestions that costs nothing. For a card charge the money may have moved, which is why a charge carries an **idempotency key**.\n\nOne more idea is to try a failed call again, so that a page which gave up might still get an answer. *Retries with exponential backoff and jitter* shows what that does here.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-inner-limit",
+          "kind": "sequence",
+          "title": "Nobody is waiting for this answer",
+          "alt": "The book page calls recommendations with a 0.3 second limit; recommendations calls its database with a 2 second limit. The page gives up at 0.3 seconds; the database call goes on until 2 seconds.",
+          "spec": {
+            "participants": [
+              {
+                "id": "p",
+                "label": "Book page"
+              },
+              {
+                "id": "r",
+                "label": "Recommendations"
+              },
+              {
+                "id": "d",
+                "label": "Its database"
+              }
+            ],
+            "messages": [
+              {
+                "from": "p",
+                "to": "r",
+                "label": "suggestions, please"
+              },
+              {
+                "from": "r",
+                "to": "d",
+                "label": "query, limit 2 s"
+              },
+              {
+                "from": "p",
+                "to": "p",
+                "label": "0.3 s: gives up"
+              },
+              {
+                "from": "d",
+                "to": "r",
+                "label": "answer at 2 s"
+              },
+              {
+                "from": "r",
+                "to": "p",
+                "label": "too late"
+              }
+            ]
+          }
+        }
+      ]
     }
   ],
   "recap": {
-    "ask": "Why can a hung dependency take down a service that never crashed itself?",
+    "ask": "A slow service takes your whole shop down. What do you set, and how do you choose the number?",
     "points": [
-      "A call with no timeout holds a thread until the dependency answers, so a hung dependency fills the pool.",
-      "A timeout frees the thread after a set wait: busy threads ≈ requests per second × wait.",
-      "Set it a little above the dependency's p99 and under the caller's deadline."
+      "A waiting call holds a place; places run out long before processors do.",
+      "Choose a limit above the slow healthy calls and well inside arrivals × (own time + limit).",
+      "A limit only stops your waiting: pass on the time left, and don't assume a write failed."
     ],
-    "pitfall": "A long default such as 30 seconds is almost no timeout: threads still pile up long before it fires.",
-    "formula": "busy threads ≈ requests per second × seconds each call holds a thread"
+    "pitfall": "A generous limit, such as a second or thirty, that the places cannot carry."
   },
   "deeper": [
     {
-      "title": "A timeout does not say what happened",
-      "md": "When a call times out, the caller only knows it got no answer in time. The dependency may have finished the work, partly finished it, or never started. For a read, asking again is safe. For a write, such as charging a card, asking again could do the work twice. A retry of a write needs an idempotency key so that a repeat is recognised."
+      "title": "Two limits: to connect, and to answer",
+      "md": "Many clients let you set a short limit for opening a connection and a longer one for the answer. A machine that is gone usually shows itself while connecting, so a short first limit finds it quickly."
     },
     {
-      "title": "Passing the deadline down",
-      "md": "A deadline can travel with the request. Say the page has 400 ms and the first service spends 380 ms. When it calls the next service, only 20 ms remain. A good next service sees that and fails fast, or returns a fallback, instead of starting a call that takes 150 ms. Each service then uses the smaller of its own timeout and the time left."
+      "title": "What the program leaves out",
+      "md": "Real readers press reload, which adds load when the site is slow. Real calls also fail in more ways than being slow. The program keeps only what this lesson needs."
     }
   ],
-  "visual_fit": {
-    "kind": "chart",
-    "why": "A chart shows busy threads climbing to the pool limit at 4 seconds, which prose cannot show as clearly."
-  },
-  "glossary": [
-    {
-      "term": "timeout",
-      "md": "A limit on how long a caller waits for a remote call. After it, the call is given up and its thread is freed."
-    },
-    {
-      "term": "cascading failure",
-      "md": "A failure that spreads: one slow or failed dependency exhausts its callers, which then fail their own callers."
-    }
-  ],
-  "misconceptions": [
-    {
-      "id": "mc-timeout-long-safe",
-      "statement": "A long timeout is safe because the call will finish eventually.",
-      "tags": [
-        "kc-timeout-needed",
-        "kc-timeout-setting"
-      ]
-    },
-    {
-      "id": "mc-timeout-below-p99",
-      "statement": "A tighter timeout is always better, even below the dependency's p99.",
-      "tags": [
-        "kc-timeout-setting"
-      ]
-    }
-  ],
-  "anticipated_doubts": [
-    {
-      "id": "d-why-not-wait-longer",
-      "beat": "b-lesson",
-      "question": "Why not wait longer so the call can succeed?",
-      "match": [
-        "wait longer",
-        "longer timeout",
-        "why give up",
-        "eventually"
-      ],
-      "answer_md": "A hung service may never answer. Waiting longer only holds the thread longer, so the pool fills faster than it frees. A timeout above p99 already lets nearly every healthy call finish.",
-      "deeper_md": "Healthy calls finish within the p99. Calls that take far longer are rarely worth the thread they hold.",
-      "bridge": {
-        "kind": "worked-example",
-        "title": "Threads held by a long wait",
-        "md": "At 50 requests per second, a 10 s wait holds 50 × 10 = 500 threads, more than a pool of 200. A 0.2 s wait holds 50 × 0.2 = 10.",
-        "verify": {
-          "id": "q-br-long-wait",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-timeout-needed"
-          ],
-          "prompt_md": "At 20 requests per second, each call waits 5 seconds. How many threads are busy?",
-          "options": [
-            {
-              "id": "a",
-              "md": "100",
-              "correct": true,
-              "why_md": "Right. 20 × 5 = 100 threads."
-            },
-            {
-              "id": "b",
-              "md": "25",
-              "correct": false,
-              "why_md": "That divides 20 by 5 instead of multiplying."
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "d-after-timeout",
-      "beat": "b-lesson",
-      "question": "What does the caller do when a timeout fires?",
-      "match": [
-        "timeout fires",
-        "after the timeout",
-        "what happens next",
-        "timed out"
-      ],
-      "answer_md": "It gets an error and decides what to do: return a fallback such as saved data, show a clear message, or try again. The timeout only frees the thread and gives control back.",
-      "deeper_md": "Later topics cover retries and fallbacks in detail.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "Waiting versus giving up",
-        "md": "Without a timeout, the caller is stuck and can do nothing. With one, it gets control back after 150 ms and can answer the user with something.",
-        "verify": {
-          "id": "q-br-after-timeout",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-timeout-needed"
-          ],
-          "prompt_md": "What does a timeout give back to the caller?",
-          "options": [
-            {
-              "id": "a",
-              "md": "Control and a free thread, to respond or fall back",
-              "correct": true,
-              "why_md": "Right. The caller can now decide what to do."
-            },
-            {
-              "id": "b",
-              "md": "The result of the call",
-              "correct": false,
-              "why_md": "A timeout means the call produced no result in time."
-            }
-          ]
-        }
-      }
-    }
+  "exit_ticket": [
+    "sd-timeouts/exit-1",
+    "sd-timeouts/exit-2",
+    "sd-timeouts/exit-3"
   ],
   "depth_threads": [
     {
@@ -329,40 +557,87 @@
       "status": "stub"
     }
   ],
-  "schema": "adhy.topic/2",
-  "id": "sd-timeouts",
-  "version": 1,
-  "title": "Timeouts and cascading failures",
-  "size": "standard",
-  "est_min": 18,
-  "kcs": [
+  "anticipated_doubts": [
     {
-      "id": "kc-timeout-needed",
-      "version": 1,
-      "statement": "Every remote call needs a timeout; without one, a hung dependency holds threads or connections until the caller's pool is exhausted and the failure cascades upstream."
+      "id": "d-timeout-servers",
+      "beat": "b-lesson",
+      "question": "Couldn't we just add web servers?",
+      "match": [
+        "more servers",
+        "add servers",
+        "scale"
+      ],
+      "answer_md": "More places buy time only. A service that takes ten times as long needs ten times the places, and nobody knows how slow the next bad day will be.",
+      "deeper_md": "A limit makes the number of places you need depend on your own choice, not on your neighbour's trouble.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Places or a limit",
+        "md": "More servers: the same trouble a little later. A limit: the places needed stay known.",
+        "verify": {
+          "id": "q-br-timeout-servers",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-cascade"
+          ],
+          "prompt_md": "What does a time limit fix that more servers do not?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The longest a page can hold a place",
+              "correct": true,
+              "why_md": "Yes."
+            },
+            {
+              "id": "b",
+              "md": "The speed of the slow service",
+              "correct": false,
+              "why_md": "More places buy time only. A service that takes ten times as long needs ten times the places, and nobody knows how slow the next bad day will be."
+            }
+          ]
+        }
+      }
     },
     {
-      "id": "kc-timeout-setting",
-      "version": 1,
-      "statement": "Set a call's timeout from the dependency's tail latency (a little above its p99) and below the caller's own deadline, so the caller still has time to respond or fall back."
+      "id": "d-timeout-default",
+      "beat": "b-lesson",
+      "question": "Don't the libraries have a default limit?",
+      "match": [
+        "default",
+        "library",
+        "built in"
+      ],
+      "answer_md": "Some wait very long by default and some for ever. Set it yourself for every call, from that call's own figures.",
+      "deeper_md": "A limit chosen for one neighbour is wrong for another: each has its own slow calls.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Set it per call",
+        "md": "Look up what your client does when you set nothing.",
+        "verify": {
+          "id": "q-br-timeout-default",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-cascade"
+          ],
+          "prompt_md": "Why set the limit for each call separately?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Each neighbour has its own slow calls",
+              "correct": true,
+              "why_md": "Yes."
+            },
+            {
+              "id": "b",
+              "md": "Libraries forbid one shared limit",
+              "correct": false,
+              "why_md": "Some wait very long by default and some for ever. Set it yourself for every call, from that call's own figures."
+            }
+          ]
+        }
+      }
     }
-  ],
-  "mode_hint": "quiz",
-  "requires": [],
-  "suggests": [
-    "sd-latency-throughput"
-  ],
-  "confusable_with": [
-    "sd-circuit-breaker"
-  ],
-  "introduces": [
-    "timeout",
-    "cascading failure"
-  ],
-  "uses": [
-    "latency",
-    "tail latency",
-    "synchronous communication"
   ],
   "problem_ideas": [
     "200 threads, a dependency hangs, 50 req/s arrive: how many seconds until the pool is exhausted?",
@@ -382,16 +657,11 @@
       "entry": "performance-antipatterns/synchronous-i-o"
     }
   ],
-  "mode": "quiz",
-  "exit_ticket": [
-    "sd-timeouts/exit-1",
-    "sd-timeouts/exit-2",
-    "sd-timeouts/exit-3"
-  ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-timeouts"
+    "origin": "static",
+    "job": "sd-u21-build-sd-timeouts",
+    "note": "Rebuilt as a screen lesson from design.md and the build order. The first-pass lesson is retired."
   },
   "parts": [
     {
@@ -402,234 +672,520 @@
           "id": "b-lesson",
           "title": "Timeouts and cascading failures",
           "kcs": [
-            "kc-timeout-needed",
-            "kc-timeout-setting"
+            "kc-cascade",
+            "kc-timeout-choose",
+            "kc-timeout-unknown"
           ],
-          "est_minutes": 15,
+          "est_minutes": 17,
           "blocks": [
             {
-              "id": "blk-sd-timeouts-hook-01",
-              "block": {
-                "type": "prose",
-                "md": "A web server handles each request on one of its 200 worker threads, and a thread is busy until its request finishes. Each request calls a recommendations service. That service hangs and never answers. 50 requests per second keep arriving. How many seconds until no thread is free?"
-              }
-            },
-            {
-              "id": "blk-sd-timeouts-hook-02",
+              "id": "blk-sd-timeouts-recall-01",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-pool",
-                "form": "number",
-                "prompt_md": "Seconds until all 200 threads are busy?",
+                "id": "tn-recall-timeout",
+                "form": "pick",
+                "prompt_md": "In *HTTP: requests, status codes and the lost reply*, a browser gives up waiting for a payment. What does that tell you about the server?",
                 "spec": {
-                  "min": 0,
-                  "max": 20,
-                  "step": 1,
-                  "unit": "s",
-                  "start": 10,
-                  "answer": 4,
-                  "tolerance": 0
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "It tells you that the server did not take the payment.",
+                      "why_md": "The browser cannot know that: it only stopped listening."
+                    },
+                    {
+                      "id": "b",
+                      "md": "It tells you nothing, because the server may have done the work.",
+                      "why_md": "Giving up is the browser's own decision.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "It tells you that the server is down and will not answer.",
+                      "why_md": "A slow server and a dead one look the same from the browser."
+                    }
+                  ]
                 },
-                "explain_md": "Each second, 50 new requests each take a thread, and none come back. 200 threads ÷ 50 per second = 4 seconds."
+                "explain_md": "A time limit is a decision made by the one who waits."
               }
             },
             {
-              "id": "blk-sd-timeouts-hook-03",
+              "id": "blk-sd-timeouts-the-shop-closes-01",
               "block": {
                 "type": "prose",
-                "md": "A **timeout** is a limit on how long a caller waits for a remote call before giving up. Without one, a hung service ties up threads until the caller fails too, a **cascading failure**."
+                "title": "The suggestions turn slow",
+                "md": "A busy evening at Bookbay. Under every book page stands *you may also like*, filled by the **recommendations service**, a service of its own. From second 20 to 40 it turns ten times slower. Nothing else breaks. (All figures invented.)\n\nThe program plays it and nothing else: 300 book pages a second, web servers that hold 300 requests at once (6 with 50 places each), and a recommendations service good for 500 calls a second."
               }
             },
             {
-              "id": "blk-sd-timeouts-hung-call-fills-pool-01",
+              "id": "blk-sd-timeouts-the-shop-closes-11",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-untouched",
+                "lang": "python",
+                "file": "tonight.py",
+                "code": "import evening\n\nevening.show(evening.run())",
+                "given": [
+                  {
+                    "name": "evening.py",
+                    "code": "# Bookbay's evening: what your program calls.\nfrom servers import PAGES, play\n\nSLOW = (20, 40)        # seconds in which suggestions are 10x slower\nlast, _seen = {}, {}   # the settings last asked for; evenings played\n\ndef run(slow=SLOW, flaky=0.0, end=90, **settings):\n    last.clear()\n    last.update(settings)\n    key = repr((slow, flaky, end, sorted(settings.items())))\n    if key not in _seen:\n        _seen[key] = play(slow, flaky, end, **settings)\n    return _seen[key]\n\ndef back(rows):   # second from which suggestions are there again\n    gone = [i for i, x in enumerate(rows) if i and x[\"ok\"] < PAGES / 2]\n    return gone[-1] + 1 if gone else 0\n\ndef show(rows):\n    print(\"seconds  with without failed places calls/s waiting\")\n    for a in range(0, len(rows), 10):\n        p = rows[a:a + 10]\n        s = {k: sum(x[k] for x in p) for k in p[0]}\n        print(f\"{a:2}-{a + 10:<3} {s['ok']:6} {s['without']:7}\"\n              f\" {s['failed']:6} {max(x['places'] for x in p):6}\"\n              f\" {s['calls'] // 10:7} {p[-1]['line']:7}\")\n    all_ = {k: sum(x[k] for x in rows) for k in (\"ok\", \"without\", \"failed\")}\n    missed = 100 * all_[\"without\"] / sum(all_.values())\n    print(f\"in all: {all_['failed']} pages failed, \"\n          f\"{missed:.1f} in 100 without suggestions\")",
+                    "note_md": "What your program calls: run an evening, show it."
+                  },
+                  {
+                    "name": "servers.py",
+                    "code": "# The servers of Bookbay's evening, played. They stand in; they are not them.\nimport heapq, random\nfrom collections import deque\n\nPAGES = 300        # book pages asked for each second\nPLACES = 300       # requests the web servers can hold at once\nOWN = 0.1          # seconds a page needs besides suggestions\nWORKERS = 50       # suggestions service: calls it works on at once\n\ndef play(slow, flaky, end, limit=None, tries=1, wait=0.0,\n         jitter=False, budget=None, cap=None, breaker=None,\n         drop_late=False):\n    r, rnd = random.Random(7), random.Random(1)\n    times = [min(0.4, r.lognormvariate(-2.39, 0.45)) for _ in range(997)]\n    events, line = [], deque()\n    n, idle, used, out, first, again = 0, WORKERS, 0, 0, 0, 0\n    until, good, seen = None, 0, deque()       # what the breaker knows\n    trying, fails = False, 0                   # a trial out; recent bad\n    rows = [dict(ok=0, without=0, failed=0, places=0, calls=0, line=0)\n            for _ in range(end)]\n\n    def at(t, kind, x):\n        nonlocal n\n        n += 1\n        heapq.heappush(events, (t, n, kind, x))\n\n    def note(t, bad, trial):       # what the breaker learns\n        nonlocal until, good, trying, fails\n        if not breaker:\n            return\n        share, rest = breaker          # share of bad tries, seconds\n        if until is not None:          # open: only trials count\n            if trial:                  # one bad: wait again\n                trying = False\n                good = 0 if bad else good + 1\n                if bad or good >= 5:   # five good: closed\n                    until, good = (t + rest if bad else None), 0\n            return\n        seen.append((t, bad))\n        fails += bad\n        while seen[0][0] < t - 2:\n            fails -= seen.popleft()[1]\n        if len(seen) >= 20 and fails > share * len(seen):\n            until, fails = t + rest, 0\n            seen.clear()\n\n    def call(t, page):             # one try at the suggestions service\n        nonlocal out, trying\n        trial = until is not None and t >= until and not trying  # half-open\n        if trial:\n            trying = True              # one trial at a time\n        elif until is not None or (cap is not None and out >= cap):\n            return at(t + OWN, \"page\", (page, \"without\"))\n        out += 1\n        rows[int(t)][\"calls\"] += 1\n        c = {\"page\": page, \"try\": page[\"tries\"],\n             \"over\": False, \"trial\": trial,\n             \"until\": None if limit is None else t + limit}\n        if limit is not None:\n            at(t + limit, \"gave up\", c)\n        if rnd.random() < flaky:\n            return at(t + 0.01, \"error\", c)\n        line.append(c)\n        serve(t)\n\n    def serve(t):                  # a free worker takes the oldest call\n        nonlocal idle\n        while idle and line:\n            c = line.popleft()     # it can't tell who has given up,\n            if drop_late and t >= c[\"until\"]:\n                continue           # unless the caller said how long\n            idle -= 1\n            d = times[(c[\"page\"][\"i\"] + c[\"try\"] * 131) % 997]\n            at(t + (d * 10 if slow[0] <= t < slow[1] else d), \"done\", c)\n\n    for i in range(PAGES * end):\n        at(i / PAGES, \"arrive\", i)\n    while events:\n        t, _, kind, x = heapq.heappop(events)\n        if t >= end:\n            break\n        row = rows[int(t)]\n        if kind == \"arrive\":\n            if used >= PLACES:\n                row[\"failed\"] += 1     # no place: the page fails\n                continue\n            used, first = used + 1, first + 1\n            call(t, {\"i\": x, \"tries\": 0})\n        elif kind == \"again\":\n            call(t, x)\n        elif kind == \"page\":\n            row[x[1]] += 1\n            used -= 1\n        elif kind == \"done\":\n            idle += 1\n            if not x[\"over\"]:\n                x[\"over\"], out = True, out - 1\n                note(t, False, x[\"trial\"])\n                at(t + OWN, \"page\", (x[\"page\"], \"ok\"))\n            serve(t)\n        elif not x[\"over\"]:            # gave up waiting, or an error\n            x[\"over\"], out = True, out - 1\n            note(t, True, x[\"trial\"])\n            page = x[\"page\"]\n            page[\"tries\"] += 1\n            if page[\"tries\"] < tries and (\n                    budget is None or again < budget * first):\n                again += 1\n                d = wait * 2 ** (page[\"tries\"] - 1)\n                at(t + (rnd.uniform(0, d) if jitter else d), \"again\", page)\n            else:\n                at(t + OWN, \"page\", (page, \"without\"))\n        row[\"places\"], row[\"line\"] = max(row[\"places\"], used), len(line)\n    return rows",
+                    "note_md": "The servers it plays. Read it when you want to know the rules."
+                  }
+                ],
+                "readonly": true
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-the-shop-closes-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-checkout",
+                "form": "pick",
+                "prompt_md": "While the suggestions are slow, what happens to a reader who is at the checkout?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Nothing changes for them, because checkout never asks for suggestions.",
+                      "why_md": "It never asks for them. But it needs a place on a web server, like every other request. Run it and look at the failed column."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Many of them can't get in at all for as long as the service is slow.",
+                      "why_md": "The places fill with book pages that are waiting, and a new request, whatever it is for, finds none.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Their pages get a little slower, because the web servers have more to do.",
+                      "why_md": "A page that waits uses no processor, so the servers aren't busier. What runs out is something else. Look at the places column."
+                    }
+                  ]
+                },
+                "explain_md": "Every request on a web server needs a place, whatever page it is for."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-the-shop-closes-04",
               "block": {
                 "type": "prose",
-                "title": "A hung call fills the thread pool",
-                "md": "Every request that calls the hung service keeps its thread. The server starts with 200 free threads and loses 50 each second. After 4 seconds all 200 are busy, and every new request has to wait."
+                "md": "Read the table (press **Run** if you haven't). In seconds 20 to 40, places stand at 300 of 300 and thousands of requests are turned away. Checkout asks for no suggestions, but it needs one of those places like everything else. The part of the page that nobody would miss has closed the part that earns the money. That is a **cascading failure**: one slow service makes its callers fail, and their callers after them."
               }
             },
             {
-              "id": "blk-sd-timeouts-hung-call-fills-pool-02",
+              "id": "blk-sd-timeouts-places-run-out-01",
+              "block": {
+                "type": "prose",
+                "title": "Counting who is waiting",
+                "md": "Look at the places column of that evening. It stands at 300 while the service is slow, and 300 is all there is. *Latency, throughput and bandwidth* gave the rule that explains it: the number in progress is how many arrive a second, times how long each one stays.\n\nOn a calm evening a book page stays about 0.2 s: 0.1 s for its own work and about 0.1 s waiting for suggestions. At 300 a second that is 60 places. Now let the suggestions take 2 seconds: the same pages need 630, and there are 300.\n\nNotice what did **not** happen. No server crashed, no processor is busy, and nothing logs an error. Each waiting page is simply holding on. A service that is *down* would have been kinder: it refuses at once, the page goes on without suggestions, and its place is free again in a moment. **Slow is worse than dead.**"
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-places-run-out-11",
               "block": {
                 "type": "diagram",
-                "id": "dg-busy-threads",
+                "id": "dg-places",
                 "kind": "chart",
-                "title": "Busy threads with no timeout",
-                "alt": "Busy threads against time. With no timeout, the count rises by 50 each second: 50 at 1 second, 100 at 2, 150 at 3, and 200 at 4 seconds, where it stays full.",
+                "title": "Places that 300 pages a second need",
+                "alt": "A bar chart. A calm evening needs 60 places. With suggestions taking 2 seconds, 630 are needed. The web servers have 300.",
                 "spec": {
-                  "type": "line",
+                  "type": "bar",
                   "x": {
-                    "label": "Time",
-                    "unit": "s",
-                    "min": 0,
-                    "max": 6
+                    "label": "evening",
+                    "categories": [
+                      "calm evening",
+                      "slow: 2 s",
+                      "there is"
+                    ]
                   },
                   "y": {
-                    "label": "Busy threads",
-                    "unit": "threads",
-                    "min": 0,
-                    "max": 220
+                    "label": "in use at once",
+                    "unit": "places"
                   },
                   "series": [
                     {
-                      "label": "Busy threads",
-                      "points": [
-                        [
-                          0,
-                          0
-                        ],
-                        [
-                          1,
-                          50
-                        ],
-                        [
-                          2,
-                          100
-                        ],
-                        [
-                          3,
-                          150
-                        ],
-                        [
-                          4,
-                          200
-                        ],
-                        [
-                          6,
-                          200
-                        ]
+                      "label": "Places",
+                      "values": [
+                        60,
+                        630,
+                        300
                       ]
-                    }
-                  ],
-                  "annotations": [
-                    {
-                      "x": 4,
-                      "y": 200,
-                      "label": "Pool full at 4 s"
                     }
                   ]
                 }
               }
             },
             {
-              "id": "blk-sd-timeouts-failure-spreads-upstream-01",
+              "id": "blk-sd-timeouts-one-second-01",
               "block": {
                 "type": "prose",
-                "title": "The failure spreads to the callers above",
-                "md": "With no free thread, the server cannot answer anything, not even pages that skip the recommendations service. Whoever calls this server now waits on it too, and their threads fill up. One slow dependency spreads trouble up the chain.\n\nA timeout breaks the chain. After the limit, the call gives up and the thread is free again."
+                "title": "A limit of one second",
+                "md": "A limit on how long a caller waits is a **timeout**. You have set time limits twice before: 20 ms on a silent cache in *Cache-aside: the default caching pattern*, and one on the mail call. So give this call one too. After it, the page stops waiting and goes out without suggestions.\n\nA colleague proposes **1 second**: \"Calls take about a tenth of that, so a second is generous.\" Take the worst case, a service that answers nothing at all. Every page does its 0.1 s of work, waits out the limit, and leaves.\n\nWork it out on paper first: this is the sum you will do at a whiteboard, where there is no program to run."
               }
             },
             {
-              "id": "blk-sd-timeouts-busy-threads-with-timeout-01",
-              "block": {
-                "type": "prose",
-                "title": "Count the busy threads with a timeout",
-                "md": "The service still hangs, but each call now gives up after 0.2 seconds. Requests still arrive at 50 per second."
-              }
-            },
-            {
-              "id": "blk-sd-timeouts-busy-threads-with-timeout-03",
+              "id": "blk-sd-timeouts-one-second-03",
               "block": {
                 "type": "turn",
-                "id": "tn-busy-with-timeout",
+                "id": "tn-places",
                 "form": "number",
-                "prompt_md": "About how many threads are busy at any moment?",
+                "prompt_md": "With the service silent and a limit of 1 second, how many places do 300 book pages a second hold at once?",
                 "spec": {
-                  "min": 0,
-                  "max": 200,
-                  "step": 5,
-                  "unit": "threads",
-                  "start": 100,
-                  "answer": 10
+                  "typed": true,
+                  "answer": 330,
+                  "unit": "places",
+                  "tolerance": 0,
+                  "common_wrong": [
+                    {
+                      "value": 300,
+                      "why_md": "That counts the second spent waiting and forgets that the page has its own 0.1 s of work as well, and holds its place for both."
+                    },
+                    {
+                      "value": 30,
+                      "why_md": "That is the page's own work alone. The place is held while it waits, too."
+                    },
+                    {
+                      "value": 60,
+                      "why_md": "That is the calm evening's figure. Here every page waits out the whole limit."
+                    }
+                  ]
                 },
-                "explain_md": "Each request holds a thread for 0.2 s, and 50 start every second. 50 × 0.2 = 10 threads busy, far below 200."
+                "explain_md": "Arrivals a second × seconds each one stays: 300 × (0.1 + 1)."
               }
             },
             {
-              "id": "blk-sd-timeouts-timeout-above-p99-01",
+              "id": "blk-sd-timeouts-one-second-04",
               "block": {
                 "type": "prose",
-                "title": "Set it a little above the dependency's p99",
-                "md": "The **p99** of a service is the time that 99 out of 100 calls beat. If it is 120 ms, a timeout of 150 ms cuts off fewer than 1 healthy call in 100.\n\nThe timeout must also fit inside the caller's own deadline. A page that must answer in 500 ms and makes 3 calls in a row has room for 3 × 150 ms = 450 ms, leaving 50 ms to fall back."
+                "md": "**330 places are wanted and 300 exist**, so the limit is there and the shop still closes. Played on the busy evening, a limit of 1 s turns 1,097 pages away. Turn the sum round to find the most you may wait: 300 ÷ 300 = 1 s a page, less 0.1 s of work, is 0.9 s. At 0.9 there is nothing to spare, and the program still turns 44 pages away. Leave room."
               }
             },
             {
-              "id": "blk-sd-timeouts-timeout-above-p99-02",
+              "id": "blk-sd-timeouts-the-other-edge-01",
+              "block": {
+                "type": "prose",
+                "title": "A colleague says 150 ms",
+                "md": "Why not be brisk, then? A second colleague says: \"A call takes 90 ms. Give it 150.\"\n\nThat 90 ms is the **typical** call: half are faster. In the table, *99 in 100 within 271 ms* is the **99th percentile**, or p99, from *Latency, throughput and bandwidth*: one call in a hundred takes longer, with nothing wrong."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-the-other-edge-11",
               "block": {
                 "type": "compare",
-                "title": "Timeout choices for a 120 ms p99",
+                "title": "Healthy calls to recommendations",
                 "columns": [
-                  "Timeout",
-                  "What happens"
+                  "How long",
+                  "Time"
                 ],
                 "rows": [
                   [
-                    "Below p99, such as 80 ms",
-                    "More than 1 in 100 healthy calls are cut off"
+                    "typical (half are faster)",
+                    "90 ms"
                   ],
                   [
-                    "A little above, 150 ms",
-                    "Dead calls free their thread quickly"
+                    "99 in 100 within",
+                    "271 ms"
                   ],
                   [
-                    "Far above, 30 seconds",
-                    "A hung call holds a thread for 30 seconds"
+                    "the slowest",
+                    "400 ms"
                   ]
                 ]
               }
             },
             {
-              "id": "blk-sd-timeouts-pick-timeout-for-deadline-01",
-              "block": {
-                "type": "prose",
-                "title": "Pick a timeout that fits the deadline",
-                "md": "A page must answer within 400 ms. It makes 2 calls in a row, and each dependency has a p99 of 100 ms."
-              }
-            },
-            {
-              "id": "blk-sd-timeouts-pick-timeout-for-deadline-03",
+              "id": "blk-sd-timeouts-the-other-edge-03",
               "block": {
                 "type": "turn",
-                "id": "tn-pick-timeout",
+                "id": "tn-brisk",
                 "form": "pick",
-                "prompt_md": "Which timeout should each call use?",
+                "prompt_md": "With a limit of 150 ms, what happens on a calm evening, with nothing wrong?",
                 "spec": {
                   "options": [
                     {
                       "id": "a",
-                      "md": "60 ms",
-                      "why_md": "Below the p99, so more than 1 healthy call in 100 would time out.",
-                      "misconception": "mc-timeout-below-p99"
+                      "md": "Almost every page still gets its suggestions, because 150 ms is well over the usual 90.",
+                      "why_md": "90 is only the middle of the calls. Many healthy ones take longer than 150 ms, and each of those is now cut off."
                     },
                     {
                       "id": "b",
-                      "md": "120 ms",
-                      "why_md": "Just above the 100 ms p99. Two calls take at most 240 ms, leaving 160 ms of the deadline.",
-                      "correct": true
+                      "md": "About one page in a hundred loses them, since one call in a hundred is slow.",
+                      "why_md": "That would be so at about 270 ms, where 99 calls in 100 have answered. 150 ms is much earlier."
                     },
                     {
                       "id": "c",
-                      "md": "250 ms",
-                      "why_md": "Two calls could take 500 ms, over the 400 ms deadline, so the page would be late.",
-                      "misconception": "mc-timeout-long-safe"
+                      "md": "More than one page in ten loses them, on every such evening.",
+                      "why_md": "Calls between 150 and 400 ms are healthy, and they are common. In the program it is 13.5 pages in 100.",
+                      "correct": true
                     }
                   ]
                 },
-                "explain_md": "The timeout should sit a little above the p99 and, added up over the calls in a row, stay below 400 ms."
+                "explain_md": "The typical call says nothing about the slow ones."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-the-other-edge-04",
+              "block": {
+                "type": "prose",
+                "md": "A limit only ever meets the slow calls, so it is squeezed from two sides. **Above the slow healthy calls**, or you throw away good answers. **Well below the places**, or a slow service takes the shop. Start from the p99, add a margin, and check the sum of places."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-choose-the-limit-01",
+              "block": {
+                "type": "prose",
+                "title": "Choose the number",
+                "md": "Set the limit in `tonight.py`. It runs two evenings: a calm one of 30 seconds, and the busy one. Each table ends with its totals.\n\n1. Press **Run** with the limit at 1.0. Read two totals: pages **failed** on the busy evening, and pages in 100 **without** suggestions on the calm one.\n2. Change `limit`, and run again.\n3. Stop when the busy evening turns **nobody** away and the calm one leaves **at most 1 page in 100** without suggestions.\n\nMore than one value passes. Choose one you could defend."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-choose-the-limit-11",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-limit",
+                "lang": "python",
+                "file": "tonight.py",
+                "code": "import evening\n\nlimit = 1.0      # seconds a page waits for suggestions\n\nprint(\"A calm evening\")\nevening.show(evening.run(limit=limit, slow=(0, 0), end=30))\nprint(\"The busy evening\")\nevening.show(evening.run(limit=limit))",
+                "given": [
+                  {
+                    "name": "evening.py",
+                    "code": "# Bookbay's evening: what your program calls.\nfrom servers import PAGES, play\n\nSLOW = (20, 40)        # seconds in which suggestions are 10x slower\nlast, _seen = {}, {}   # the settings last asked for; evenings played\n\ndef run(slow=SLOW, flaky=0.0, end=90, **settings):\n    last.clear()\n    last.update(settings)\n    key = repr((slow, flaky, end, sorted(settings.items())))\n    if key not in _seen:\n        _seen[key] = play(slow, flaky, end, **settings)\n    return _seen[key]\n\ndef back(rows):   # second from which suggestions are there again\n    gone = [i for i, x in enumerate(rows) if i and x[\"ok\"] < PAGES / 2]\n    return gone[-1] + 1 if gone else 0\n\ndef show(rows):\n    print(\"seconds  with without failed places calls/s waiting\")\n    for a in range(0, len(rows), 10):\n        p = rows[a:a + 10]\n        s = {k: sum(x[k] for x in p) for k in p[0]}\n        print(f\"{a:2}-{a + 10:<3} {s['ok']:6} {s['without']:7}\"\n              f\" {s['failed']:6} {max(x['places'] for x in p):6}\"\n              f\" {s['calls'] // 10:7} {p[-1]['line']:7}\")\n    all_ = {k: sum(x[k] for x in rows) for k in (\"ok\", \"without\", \"failed\")}\n    missed = 100 * all_[\"without\"] / sum(all_.values())\n    print(f\"in all: {all_['failed']} pages failed, \"\n          f\"{missed:.1f} in 100 without suggestions\")",
+                    "note_md": "What your program calls: run an evening, show it."
+                  },
+                  {
+                    "name": "servers.py",
+                    "code": "# The servers of Bookbay's evening, played. They stand in; they are not them.\nimport heapq, random\nfrom collections import deque\n\nPAGES = 300        # book pages asked for each second\nPLACES = 300       # requests the web servers can hold at once\nOWN = 0.1          # seconds a page needs besides suggestions\nWORKERS = 50       # suggestions service: calls it works on at once\n\ndef play(slow, flaky, end, limit=None, tries=1, wait=0.0,\n         jitter=False, budget=None, cap=None, breaker=None,\n         drop_late=False):\n    r, rnd = random.Random(7), random.Random(1)\n    times = [min(0.4, r.lognormvariate(-2.39, 0.45)) for _ in range(997)]\n    events, line = [], deque()\n    n, idle, used, out, first, again = 0, WORKERS, 0, 0, 0, 0\n    until, good, seen = None, 0, deque()       # what the breaker knows\n    trying, fails = False, 0                   # a trial out; recent bad\n    rows = [dict(ok=0, without=0, failed=0, places=0, calls=0, line=0)\n            for _ in range(end)]\n\n    def at(t, kind, x):\n        nonlocal n\n        n += 1\n        heapq.heappush(events, (t, n, kind, x))\n\n    def note(t, bad, trial):       # what the breaker learns\n        nonlocal until, good, trying, fails\n        if not breaker:\n            return\n        share, rest = breaker          # share of bad tries, seconds\n        if until is not None:          # open: only trials count\n            if trial:                  # one bad: wait again\n                trying = False\n                good = 0 if bad else good + 1\n                if bad or good >= 5:   # five good: closed\n                    until, good = (t + rest if bad else None), 0\n            return\n        seen.append((t, bad))\n        fails += bad\n        while seen[0][0] < t - 2:\n            fails -= seen.popleft()[1]\n        if len(seen) >= 20 and fails > share * len(seen):\n            until, fails = t + rest, 0\n            seen.clear()\n\n    def call(t, page):             # one try at the suggestions service\n        nonlocal out, trying\n        trial = until is not None and t >= until and not trying  # half-open\n        if trial:\n            trying = True              # one trial at a time\n        elif until is not None or (cap is not None and out >= cap):\n            return at(t + OWN, \"page\", (page, \"without\"))\n        out += 1\n        rows[int(t)][\"calls\"] += 1\n        c = {\"page\": page, \"try\": page[\"tries\"],\n             \"over\": False, \"trial\": trial,\n             \"until\": None if limit is None else t + limit}\n        if limit is not None:\n            at(t + limit, \"gave up\", c)\n        if rnd.random() < flaky:\n            return at(t + 0.01, \"error\", c)\n        line.append(c)\n        serve(t)\n\n    def serve(t):                  # a free worker takes the oldest call\n        nonlocal idle\n        while idle and line:\n            c = line.popleft()     # it can't tell who has given up,\n            if drop_late and t >= c[\"until\"]:\n                continue           # unless the caller said how long\n            idle -= 1\n            d = times[(c[\"page\"][\"i\"] + c[\"try\"] * 131) % 997]\n            at(t + (d * 10 if slow[0] <= t < slow[1] else d), \"done\", c)\n\n    for i in range(PAGES * end):\n        at(i / PAGES, \"arrive\", i)\n    while events:\n        t, _, kind, x = heapq.heappop(events)\n        if t >= end:\n            break\n        row = rows[int(t)]\n        if kind == \"arrive\":\n            if used >= PLACES:\n                row[\"failed\"] += 1     # no place: the page fails\n                continue\n            used, first = used + 1, first + 1\n            call(t, {\"i\": x, \"tries\": 0})\n        elif kind == \"again\":\n            call(t, x)\n        elif kind == \"page\":\n            row[x[1]] += 1\n            used -= 1\n        elif kind == \"done\":\n            idle += 1\n            if not x[\"over\"]:\n                x[\"over\"], out = True, out - 1\n                note(t, False, x[\"trial\"])\n                at(t + OWN, \"page\", (x[\"page\"], \"ok\"))\n            serve(t)\n        elif not x[\"over\"]:            # gave up waiting, or an error\n            x[\"over\"], out = True, out - 1\n            note(t, True, x[\"trial\"])\n            page = x[\"page\"]\n            page[\"tries\"] += 1\n            if page[\"tries\"] < tries and (\n                    budget is None or again < budget * first):\n                again += 1\n                d = wait * 2 ** (page[\"tries\"] - 1)\n                at(t + (rnd.uniform(0, d) if jitter else d), \"again\", page)\n            else:\n                at(t + OWN, \"page\", (page, \"without\"))\n        row[\"places\"], row[\"line\"] = max(row[\"places\"], used), len(line)\n    return rows",
+                    "note_md": "The servers it plays. Read it when you want to know the rules."
+                  }
+                ],
+                "check": {
+                  "tests": [
+                    {
+                      "id": "only",
+                      "name": "Only the limit is set",
+                      "code": "assert set(evening.last) <= {\"limit\"}, \"extra\"",
+                      "fail_md": "This screen is about the limit alone. Take the other settings out of the two calls."
+                    },
+                    {
+                      "id": "open",
+                      "name": "The busy evening turns nobody away",
+                      "code": "rows = evening.run(**evening.last)\nassert sum(r[\"failed\"] for r in rows) == 0, \"failed\"",
+                      "fail_md": "On the busy evening some pages were turned away: all 300 places were taken. A page holds its place for 0.1 s of its own work plus as long as it waits. How long may that be, with room to spare?"
+                    },
+                    {
+                      "id": "healthy",
+                      "name": "A calm evening keeps its suggestions",
+                      "code": "rows = evening.run(slow=(0, 0), end=30, **evening.last)\nlost = sum(r[\"without\"] + r[\"failed\"] for r in rows)\nassert lost <= 0.01 * (lost + sum(r[\"ok\"] for r in rows)), \"cut\"",
+                      "fail_md": "On a calm evening, with nothing wrong, more than 1 page in 100 lost its suggestions. The limit is cutting off calls that would have answered. How long do the slow but healthy ones take?"
+                    }
+                  ]
+                },
+                "solution": "import evening\n\nlimit = 0.5      # seconds a page waits for suggestions\n\nprint(\"A calm evening\")\nevening.show(evening.run(limit=limit, slow=(0, 0), end=30))\nprint(\"The busy evening\")\nevening.show(evening.run(limit=limit))",
+                "hints": [
+                  "The calm evening's total counts the healthy calls you cut off. It falls as the limit rises.",
+                  "Places wanted are 300 × (0.1 + limit). Stay well under 300."
+                ],
+                "success_md": "The shop stays open and the calm evening keeps its suggestions. A lower number frees places sooner; a higher one cuts off fewer slow healthy calls. Somewhere from 0.3 to 0.85 s both are true."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-still-nothing-01",
+              "block": {
+                "type": "prose",
+                "title": "Why are there still no suggestions?",
+                "md": "Now a limit of 0.3 s on the busy evening. No page is turned away, against 4,813 with no limit. But the service is well from second 40, and suggestions are not back until second **66**. With no limit, pages had them again at second 40."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-still-nothing-11",
+              "block": {
+                "type": "compare",
+                "title": "The busy evening, limit 0.3 s",
+                "columns": [
+                  "Seconds",
+                  "With suggestions",
+                  "Calls a second",
+                  "Calls waiting at the service"
+                ],
+                "rows": [
+                  [
+                    "20-30",
+                    "62",
+                    "300",
+                    "2,468"
+                  ],
+                  [
+                    "30-40",
+                    "0",
+                    "300",
+                    "4,976"
+                  ],
+                  [
+                    "40-50",
+                    "0",
+                    "300",
+                    "3,205"
+                  ],
+                  [
+                    "50-60",
+                    "0",
+                    "300",
+                    "1,203"
+                  ],
+                  [
+                    "60-70",
+                    "1,280",
+                    "300",
+                    "0"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-still-nothing-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-forgotten",
+                "form": "pick",
+                "prompt_md": "The service is well again at second 40. Why does no page have suggestions until about second 66?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "It is still working through calls whose pages stopped waiting long ago.",
+                      "why_md": "At second 40 about 5,000 calls stand in line, and the service takes the oldest first.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "It stays slow for a while after its trouble, as a server does while it recovers.",
+                      "why_md": "It is at full speed from second 40: the line falls by about 200 a second, which is what its spare speed allows."
+                    },
+                    {
+                      "id": "c",
+                      "md": "The web servers' places are still full of pages that were waiting.",
+                      "why_md": "With a 0.3 s limit they never filled: 121 at most. That was the point of the limit."
+                    }
+                  ]
+                },
+                "explain_md": "Count what stands in the line at second 40, and how fast it shrinks."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-still-nothing-04",
+              "block": {
+                "type": "prose",
+                "md": "At second 40 the line holds about 5,000 calls. The service does 500 a second and 300 new ones arrive, so the line shrinks by 200 a second: 25 seconds. Every new call waits behind the old ones, gives up after 0.3 s, and joins the pile of forgotten work. The evening with no limit had no such pile: its line could never be longer than the 300 places."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-limits-inside-limits-01",
+              "block": {
+                "type": "prose",
+                "title": "A limit inside a limit",
+                "md": "So here is the next question: couldn't the service **throw away** a call whose page has given up? It can, if it knows when that will be. So send the time that is left along with the call: *you have 0.3 s*. Before a worker takes a call from the line, it looks, and drops one that is already over.\n\nIn the program that is two more lines, and the same evening has its suggestions back at second **41** instead of 66. The time sent along is the **deadline** you met in *RPC: calling a function on another machine*."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-limits-inside-limits-11",
+              "block": {
+                "type": "compare",
+                "title": "The busy evening, limit 0.3 s",
+                "columns": [
+                  "",
+                  "Late calls are still worked on",
+                  "Late calls are dropped"
+                ],
+                "rows": [
+                  [
+                    "Calls waiting at second 40",
+                    "4,976",
+                    "89"
+                  ],
+                  [
+                    "Suggestions back at second",
+                    "66",
+                    "41"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-further-down-01",
+              "block": {
+                "type": "prose",
+                "title": "Further down the chain",
+                "md": "Recommendations asks its own database, and its limit there is 2 seconds. A page that gives up after 0.3 s leaves it waiting up to 1.7 s more, for an answer that nobody will read. So an inner limit is never longer than the time that is left.\n\nMany things can't be told: another company's service, or a database query that runs on whether anybody waits or not. Then your limit frees your own place and nothing else. And, as *HTTP: requests, status codes and the lost reply* said, giving up says nothing about what the other side did. For suggestions that costs nothing. For a card charge the money may have moved, which is why a charge carries an **idempotency key**.\n\nOne more idea is to try a failed call again, so that a page which gave up might still get an answer. *Retries with exponential backoff and jitter* shows what that does here."
+              }
+            },
+            {
+              "id": "blk-sd-timeouts-further-down-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-inner-limit",
+                "kind": "sequence",
+                "title": "Nobody is waiting for this answer",
+                "alt": "The book page calls recommendations with a 0.3 second limit; recommendations calls its database with a 2 second limit. The page gives up at 0.3 seconds; the database call goes on until 2 seconds.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "p",
+                      "label": "Book page"
+                    },
+                    {
+                      "id": "r",
+                      "label": "Recommendations"
+                    },
+                    {
+                      "id": "d",
+                      "label": "Its database"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "p",
+                      "to": "r",
+                      "label": "suggestions, please"
+                    },
+                    {
+                      "from": "r",
+                      "to": "d",
+                      "label": "query, limit 2 s"
+                    },
+                    {
+                      "from": "p",
+                      "to": "p",
+                      "label": "0.3 s: gives up"
+                    },
+                    {
+                      "from": "d",
+                      "to": "r",
+                      "label": "answer at 2 s"
+                    },
+                    {
+                      "from": "r",
+                      "to": "p",
+                      "label": "too late"
+                    }
+                  ]
+                }
               }
             },
             {
               "id": "blk-sd-timeouts-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "Why can a hung dependency take down a service that never crashed itself?",
+                "ask": "A slow service takes your whole shop down. What do you set, and how do you choose the number?",
                 "points": [
-                  "A call with no timeout holds a thread until the dependency answers, so a hung dependency fills the pool.",
-                  "A timeout frees the thread after a set wait: busy threads ≈ requests per second × wait.",
-                  "Set it a little above the dependency's p99 and under the caller's deadline."
+                  "A waiting call holds a place; places run out long before processors do.",
+                  "Choose a limit above the slow healthy calls and well inside arrivals × (own time + limit).",
+                  "A limit only stops your waiting: pass on the time left, and don't assume a write failed."
                 ],
-                "pitfall": "A long default such as 30 seconds is almost no timeout: threads still pile up long before it fires.",
-                "formula": "busy threads ≈ requests per second × seconds each call holds a thread"
+                "pitfall": "A generous limit, such as a second or thirty, that the places cannot carry."
               }
             },
             {
@@ -637,8 +1193,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "A timeout does not say what happened",
-                "md": "When a call times out, the caller only knows it got no answer in time. The dependency may have finished the work, partly finished it, or never started. For a read, asking again is safe. For a write, such as charging a card, asking again could do the work twice. A retry of a write needs an idempotency key so that a repeat is recognised."
+                "title": "Two limits: to connect, and to answer",
+                "md": "Many clients let you set a short limit for opening a connection and a longer one for the answer. A machine that is gone usually shows itself while connecting, so a short first limit finds it quickly."
               }
             },
             {
@@ -646,8 +1202,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Passing the deadline down",
-                "md": "A deadline can travel with the request. Say the page has 400 ms and the first service spends 380 ms. When it calls the next service, only 20 ms remain. A good next service sees that and fails fast, or returns a fallback, instead of starting a call that takes 150 ms. Each service then uses the smaller of its own timeout and the time left."
+                "title": "What the program leaves out",
+                "md": "Real readers press reload, which adds load when the site is slow. Real calls also fail in more ways than being slow. The program keeps only what this lesson needs."
               }
             }
           ]
