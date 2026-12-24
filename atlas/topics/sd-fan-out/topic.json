@@ -1,483 +1,32 @@
 {
-  "hook": {
-    "md": "A social network keeps each user's timeline, the list of recent posts they see, ready-made. Every new post is copied into the timeline of each follower. It gets 5,000 posts per second, and each author has 200 followers. How many timeline writes per second is that?",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-writes",
-      "form": "number",
-      "prompt_md": "How many timeline writes per second?",
-      "spec": {
-        "min": 0,
-        "max": 2000000,
-        "step": 50000,
-        "unit": "writes per second",
-        "start": 200000,
-        "answer": 1000000,
-        "tolerance": 50000
-      },
-      "explain_md": "Each post is written once per follower: 200 writes. 5,000 posts per second × 200 = 1,000,000 timeline writes per second."
-    }
-  },
-  "answer": "**Fan-out on write** copies each new post into every follower's timeline when it is posted. **Fan-out on read** builds a timeline only when someone opens it, by fetching recent posts from every account they follow.",
-  "flow": [
-    {
-      "id": "s-one-post-becomes-200-writes",
-      "kind": "example",
-      "title": "One post becomes 200 writes",
-      "md": "A user with 200 followers posts.\n\n1. The post goes on a queue.\n2. Workers take it from the queue.\n3. Workers write its id into each follower's timeline: 200 writes.\n4. A follower opens the app and reads their timeline with one lookup.\n\nAt 5,000 posts per second: 5,000 × 200 = 1,000,000 writes per second.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-fan-out-write",
-        "kind": "architecture",
-        "title": "Fan-out on write",
-        "alt": "An author's post goes onto a queue. Workers take it and write its id into the timelines of 200 followers. A follower opening the app reads their own timeline with one lookup.",
-        "spec": {
-          "nodes": [
-            {
-              "id": "a",
-              "type": "user",
-              "label": "Author"
-            },
-            {
-              "id": "q",
-              "type": "queue",
-              "label": "Fan-out queue"
-            },
-            {
-              "id": "w",
-              "type": "service",
-              "label": "Workers"
-            },
-            {
-              "id": "t",
-              "type": "cache",
-              "label": "Follower timelines",
-              "sub": "200 of them"
-            },
-            {
-              "id": "r",
-              "type": "client",
-              "label": "Follower"
-            }
-          ],
-          "edges": [
-            {
-              "from": "a",
-              "to": "q",
-              "label": "new post",
-              "step": 1
-            },
-            {
-              "from": "q",
-              "to": "w",
-              "step": 2
-            },
-            {
-              "from": "w",
-              "to": "t",
-              "label": "200 writes",
-              "step": 3
-            },
-            {
-              "from": "r",
-              "to": "t",
-              "label": "one lookup",
-              "step": 4
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "s-fan-out-on-read-flips-cost",
-      "kind": "explain",
-      "title": "Fan-out on read flips the cost",
-      "md": "With fan-out on read, a post is written once. The timeline is built when it is opened: fetch the latest posts of each account the user follows, then merge them by time. A user who follows 400 accounts makes 400 fetches per read.",
-      "block": {
-        "type": "compare",
-        "title": "Same network, two designs",
-        "columns": [
-          "",
-          "On write",
-          "On read"
-        ],
-        "rows": [
-          [
-            "Cost per post",
-            "200 timeline writes",
-            "1 write"
-          ],
-          [
-            "Cost per read",
-            "1 lookup",
-            "400 fetches, then a merge"
-          ],
-          [
-            "At 5,000 posts/s",
-            "1,000,000 writes/s",
-            "5,000 writes/s"
-          ],
-          [
-            "At 300,000 reads/s",
-            "300,000 lookups/s",
-            "120 million fetches/s"
-          ]
-        ]
-      }
-    },
-    {
-      "id": "s-celebrity-post-takes-80-seconds",
-      "kind": "worked",
-      "title": "A celebrity post takes 80 seconds",
-      "md": "Fan-out on write has a weak spot: accounts with huge followings.",
-      "block": {
-        "type": "worked_example",
-        "title": "The celebrity problem",
-        "problem_md": "An account with 80,000,000 followers posts. The cluster can do 1,000,000 timeline writes per second. How long until the last follower has it?",
-        "steps": [
-          {
-            "md": "One timeline write per follower: **80,000,000 writes**.",
-            "why_md": "Fan-out on write costs one write for every follower, however many there are."
-          },
-          {
-            "md": "The cluster does **1,000,000 writes per second**, and other posts queue behind this one."
-          }
-        ],
-        "answer_md": "Time = writes ÷ writes per second."
-      },
-      "turn": {
-        "type": "turn",
-        "id": "tn-celebrity-seconds",
-        "form": "fill",
-        "prompt_md": "Finish the calculation.",
-        "spec": {
-          "text": "The last follower gets the post after about {{1}} seconds.",
-          "blanks": [
-            {
-              "id": "1",
-              "answer": "80",
-              "numeric": true,
-              "tolerance": 1
-            }
-          ]
-        },
-        "explain_md": "80,000,000 ÷ 1,000,000 = 80 seconds. The burst of writes is the celebrity problem."
-      }
-    },
-    {
-      "id": "s-hybrid-splits-by-follower-count",
-      "beside": "s-celebrity-post-takes-80-seconds",
-      "kind": "explain",
-      "title": "Hybrid splits accounts by follower count",
-      "md": "**Hybrid fan-out** uses both. Ordinary accounts fan out on write. Accounts above a follower limit, say 1 million, are skipped at write time. When a user opens the timeline, the app reads the ready-made list and merges in the latest posts of the few celebrities they follow."
-    },
-    {
-      "id": "s-sort-the-accounts",
-      "kind": "try",
-      "title": "Sort the accounts",
-      "md": "The hybrid rule here: fan out on write below 1 million followers, on read at or above it.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-sort-accounts",
-        "form": "sort",
-        "prompt_md": "How is each account's post delivered?",
-        "spec": {
-          "buckets": [
-            {
-              "id": "write",
-              "label": "Fan-out on write"
-            },
-            {
-              "id": "read",
-              "label": "Fan-out on read"
-            }
-          ],
-          "items": [
-            {
-              "id": "a",
-              "md": "300 followers",
-              "bucket": "write",
-              "why_md": "Far below 1 million: 300 writes per post is cheap."
-            },
-            {
-              "id": "b",
-              "md": "40 million followers",
-              "bucket": "read",
-              "why_md": "40 million writes per post would flood the cluster."
-            },
-            {
-              "id": "c",
-              "md": "950,000 followers",
-              "bucket": "write",
-              "why_md": "Just under the limit, so it still fans out on write."
-            },
-            {
-              "id": "d",
-              "md": "8 million followers",
-              "bucket": "read",
-              "why_md": "Above the limit: followers fetch its posts when they read."
-            }
-          ]
-        },
-        "explain_md": "The limit moves heavy accounts to read time, so a post costs at most about a million writes."
-      }
-    }
-  ],
-  "recap": {
-    "ask": "Which account needs fan-out on read: 300 followers or 50 million? Why does it save write work?",
-    "points": [
-      "Fan-out on write: one write per follower, so each read is one lookup.",
-      "Fan-out on read: one write per post, but each read fetches from every followee.",
-      "Hybrid: write for ordinary accounts, read for celebrities, merged when the timeline opens."
-    ],
-    "pitfall": "Neither design is free: the cost moves between writes and reads. Choose by follower counts and the read-to-write ratio.",
-    "formula": "timeline writes per second = posts per second × average followers"
-  },
-  "deeper": [
-    {
-      "title": "What unfollowing costs each design",
-      "md": "With fan-out on read, unfollowing is easy: the next read stops fetching from that account. With fan-out on write, the unfollowed account's post ids are already in the timeline. Remove them, or filter them out when the timeline is read. Many designs filter at read time, because deleting from a precomputed list is extra work."
-    },
-    {
-      "title": "Memory for precomputed timelines",
-      "md": "Fan-out on write keeps a list of recent post ids per user. Keep 800 ids of 8 bytes each: 6,400 bytes per user. For 300 million users that is 300,000,000 × 6,400 bytes, about 1.9 TB. It is held in a cache or fast key-value store, so memory is part of the price of cheap reads."
-    },
-    {
-      "title": "Picking the follower limit",
-      "md": "Choose the limit so one post's write burst stays short. At 1,000,000 writes per second, a 1 million follower account takes about 1 second and an 80 million one takes 80 seconds. In an interview, state the limit, show this arithmetic, and say the number is tuned from measured follower counts."
-    }
-  ],
-  "visual_fit": {
-    "kind": "architecture",
-    "why": "Fan-out on write is a path through parts of a system: queue, workers and timelines; an architecture diagram shows where the writes happen."
-  },
-  "glossary": [
-    {
-      "term": "fan-out on write",
-      "md": "Copying each new post into every follower's timeline when it is posted, so reads are one lookup."
-    },
-    {
-      "term": "fan-out on read",
-      "md": "Building a timeline when it is opened, by fetching and merging recent posts from every account the user follows."
-    },
-    {
-      "term": "hybrid fan-out",
-      "md": "Fan-out on write for ordinary accounts and fan-out on read for accounts with millions of followers, merged when the timeline is read."
-    },
-    {
-      "term": "celebrity problem",
-      "md": "The burst of timeline writes when an account with millions of followers posts under fan-out on write."
-    }
-  ],
-  "misconceptions": [
-    {
-      "id": "mc-fanout-write-always-cheaper",
-      "statement": "Fan-out on write is always the cheaper design because reads become fast.",
-      "tags": [
-        "kc-fan-out-on-write",
-        "kc-hybrid-fan-out"
-      ]
-    },
-    {
-      "id": "mc-fanout-read-free",
-      "statement": "Fan-out on read costs nothing extra because nothing is precomputed.",
-      "tags": [
-        "kc-fan-out-on-read"
-      ]
-    },
-    {
-      "id": "mc-fanout-celebrity-same",
-      "statement": "A post by an account with 80 million followers costs the same to fan out as any other post.",
-      "tags": [
-        "kc-hybrid-fan-out"
-      ]
-    }
-  ],
-  "anticipated_doubts": [
-    {
-      "id": "d-fanout-everyone-write",
-      "beat": "b-lesson",
-      "question": "Why not fan out on write for every account?",
-      "match": [
-        "every account",
-        "everyone",
-        "why not write for all",
-        "celebrities too"
-      ],
-      "answer_md": "One post from an account with 80 million followers means 80 million writes. At 1,000,000 writes per second that takes 80 seconds, and it delays other posts. Hybrid moves those accounts to read time.",
-      "deeper_md": "Reads for a few celebrities are cheap: a user follows only a handful of them.",
-      "bridge": {
-        "kind": "worked-example",
-        "title": "Writes per post by account size",
-        "md": "300 followers: 300 writes. 950,000 followers: 950,000 writes. 80,000,000 followers: 80,000,000 writes. Cost grows with followers, so only the largest accounts cause a burst.",
-        "verify": {
-          "id": "q-br-fanout-everyone",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-hybrid-fan-out"
-          ],
-          "prompt_md": "Why does hybrid fan-out skip fan-out on write for an account with 50 million followers?",
-          "options": [
-            {
-              "id": "a",
-              "md": "One post would need 50 million timeline writes",
-              "correct": true,
-              "why_md": "Right. Write cost grows with follower count, so huge accounts cause a burst."
-            },
-            {
-              "id": "b",
-              "md": "Its followers never read their timelines",
-              "correct": false,
-              "why_md": "They do read; the issue is the write burst, not the readers."
-            },
-            {
-              "id": "c",
-              "md": "Reads would become slower for everyone",
-              "correct": false,
-              "why_md": "Reads of ordinary accounts stay a single lookup."
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "d-fanout-timeline-store",
-      "beat": "b-lesson",
-      "question": "Where is a ready-made timeline kept?",
-      "match": [
-        "where is the timeline",
-        "timeline stored",
-        "timeline store",
-        "where kept"
-      ],
-      "answer_md": "Usually in a fast store such as a cache or key-value store, keyed by user, holding the ids of recent posts. A read fetches that list, then loads the posts by id.",
-      "deeper_md": "Keeping only ids keeps each entry small: 800 ids of 8 bytes is 6,400 bytes per user.",
-      "bridge": {
-        "kind": "zoom-in",
-        "title": "What one timeline holds",
-        "md": "User 42's timeline: a list of 800 post ids, newest first. A new post by someone they follow is added at the front. Opening the app reads this one list.",
-        "verify": {
-          "id": "q-br-fanout-store",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-fan-out-on-write"
-          ],
-          "prompt_md": "What does fan-out on write put into a follower's timeline?",
-          "options": [
-            {
-              "id": "a",
-              "md": "The id of the new post",
-              "correct": true,
-              "why_md": "Right. A small id keeps the precomputed list compact."
-            },
-            {
-              "id": "b",
-              "md": "A fetch of every followed account",
-              "correct": false,
-              "why_md": "That is fan-out on read, done at read time."
-            },
-            {
-              "id": "c",
-              "md": "Nothing until the follower opens the app",
-              "correct": false,
-              "why_md": "That describes fan-out on read."
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "d-hybrid-read-path",
-      "beat": "b-lesson",
-      "question": "What does a reader do under hybrid fan-out?",
-      "match": [
-        "hybrid read",
-        "what does the reader do",
-        "merge at read",
-        "read path"
-      ],
-      "answer_md": "The app reads the ready-made timeline, which holds posts from ordinary accounts. It also fetches the latest posts of the celebrities the user follows. It merges both lists by time.",
-      "deeper_md": "A user follows few celebrities, so this extra fetch stays small.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "Two lists, one timeline",
-        "md": "Ready-made list: posts from ordinary accounts, written when posted. Live fetch: latest posts from 3 followed celebrities, read now. The app merges them newest first.",
-        "verify": {
-          "id": "q-br-fanout-hybrid-read",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-hybrid-fan-out"
-          ],
-          "prompt_md": "Under hybrid fan-out, when are a celebrity's posts added to a follower's view?",
-          "options": [
-            {
-              "id": "a",
-              "md": "When the follower reads the timeline",
-              "correct": true,
-              "why_md": "Right. Celebrity posts are fetched and merged at read time."
-            },
-            {
-              "id": "b",
-              "md": "When the celebrity posts, one write per follower",
-              "correct": false,
-              "why_md": "That is fan-out on write, which hybrid avoids for celebrities."
-            },
-            {
-              "id": "c",
-              "md": "Never, followers must visit the profile",
-              "correct": false,
-              "why_md": "Merging brings those posts into the timeline."
-            }
-          ]
-        }
-      }
-    }
-  ],
-  "depth_threads": [
-    {
-      "id": "dt-fanout-limit-tuning",
-      "kind": "math",
-      "title": "Tuning the follower limit from data",
-      "level": 2,
-      "status": "stub"
-    },
-    {
-      "id": "dt-fanout-ranking",
-      "kind": "adjacent",
-      "title": "Ranking a timeline instead of sorting by time",
-      "level": 3,
-      "status": "stub"
-    }
-  ],
   "schema": "adhy.topic/2",
   "id": "sd-fan-out",
-  "version": 1,
+  "version": 2,
   "title": "Fan-out on write vs fan-out on read",
   "size": "standard",
-  "est_min": 28,
+  "est_min": 18,
   "kcs": [
     {
-      "id": "kc-fan-out-on-write",
-      "version": 1,
-      "statement": "Fan-out on write pushes each new post id into every follower's precomputed timeline at write time, making reads a single cheap lookup but costing one write per follower."
+      "id": "kc-fan-out-on-read",
+      "version": 2,
+      "statement": "Building a page when it is opened (fan-out on read) keeps a post in one place, and its cost grows with openings × authors followed. It is the simple design, and it is right until that product is more than the database can carry."
     },
     {
-      "id": "kc-fan-out-on-read",
-      "version": 1,
-      "statement": "Fan-out on read assembles a timeline at read time by fetching and merging recent posts from every followed account, making writes cheap but each read cost proportional to the number of followees."
+      "id": "kc-fan-out-on-write",
+      "version": 2,
+      "statement": "Copying each new post's number onto every follower's ready-made page (fan-out on write) makes an opening one read, and costs one write for every follower of every post. The page is a copy that can be rebuilt from the posts and follows."
     },
     {
       "id": "kc-hybrid-fan-out",
-      "version": 1,
-      "statement": "Hybrid fan-out uses fan-out on write for ordinary accounts and fan-out on read for celebrity accounts with millions of followers, merging both at read time to avoid million-write bursts."
+      "version": 2,
+      "statement": "An author with very many followers makes one post take too long to copy, so their posts are not copied but read and merged when a page is opened. The line between the two comes from how late a post may be and what the page store has spare."
     }
   ],
   "mode_hint": "prediction",
+  "mode": "prediction",
   "requires": [
-    "sd-message-queues"
+    "sd-message-queues",
+    "sd-pub-sub"
   ],
   "suggests": [
     "sd-denormalization",
@@ -487,24 +36,750 @@
     "sd-pub-sub"
   ],
   "introduces": [
-    "fan-out on write",
     "fan-out on read",
-    "hybrid fan-out",
-    "celebrity problem"
+    "fan-out on write",
+    "ready-made page",
+    "celebrity problem",
+    "hybrid fan-out"
   ],
   "uses": [
-    "read-to-write ratio",
     "message queue",
+    "read-to-write ratio",
     "distributed cache",
     "denormalization"
   ],
+  "misconceptions": [
+    {
+      "id": "mc-fanout-write-always-cheaper",
+      "statement": "Copying at posting is always the cheaper design because opening the page is fast.",
+      "tags": [
+        "kc-fan-out-on-write",
+        "kc-hybrid-fan-out"
+      ]
+    },
+    {
+      "id": "mc-fanout-read-free",
+      "statement": "Building the page at opening costs nothing extra because nothing is prepared.",
+      "tags": [
+        "kc-fan-out-on-read"
+      ]
+    },
+    {
+      "id": "mc-fanout-celebrity-same",
+      "statement": "A post by an author with a huge following costs the same to copy as any other post.",
+      "tags": [
+        "kc-hybrid-fan-out"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "fan-out on read",
+      "md": "Gathering a page's posts when it is opened."
+    },
+    {
+      "term": "fan-out on write",
+      "md": "Copying each new post's number into every follower's ready-made page when it is posted."
+    },
+    {
+      "term": "celebrity problem",
+      "md": "One post by an author with a huge following means a huge number of copies, and everyone else's posts wait behind them."
+    },
+    {
+      "term": "ready-made page",
+      "md": "A reader's list of post numbers, filled when authors post and read when the tab is opened."
+    },
+    {
+      "term": "hybrid fan-out",
+      "md": "Copying ordinary authors' posts when posted and reading the famous ones when the page is opened."
+    }
+  ],
+  "format": "tinker-lab",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-topic",
+      "form": "pick",
+      "prompt_md": "In *Publish/subscribe: one event, many consumers*, a topic had three teams' queues on it. What happened to one published message?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "One of the three teams took it, whichever asked first",
+            "why_md": "That is one shared queue. A topic fills a queue for each."
+          },
+          {
+            "id": "b",
+            "md": "Each of the three queues got a copy of its own",
+            "why_md": "Yes. One publish, a copy for every subscriber.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "It stayed in the topic until all three had read it",
+            "why_md": "The topic keeps nothing for later. It copies into the queues at once."
+          }
+        ]
+      },
+      "explain_md": "A topic gives every subscribed queue a copy of its own."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-followers",
+      "form": "pick",
+      "prompt_md": "In *Replication lag and read-your-writes*, Bookbay's followers took over reads. What can't adding followers do?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Take reads of a reader's own orders off the leader",
+            "why_md": "They can, with care for readers who have just written."
+          },
+          {
+            "id": "b",
+            "md": "Keep a spare ready for the day the leader dies",
+            "why_md": "That was the first reason for having one."
+          },
+          {
+            "id": "c",
+            "md": "Take writes off any machine",
+            "why_md": "Yes. Every follower applies every write.",
+            "correct": true
+          }
+        ]
+      },
+      "explain_md": "A follower takes reads off the leader, and still applies every write."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-the-following-page",
+      "title": "The newest from authors you follow",
+      "guess": true,
+      "md": "Bookbay readers can now **follow** authors, and a tab called *Following* shows their newest posts. Opening it runs this query. (Bookbay and every figure here are invented.)",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "sql",
+          "code": "-- newest posts from the 40 authors Nia follows\nSELECT id, author_id, title, created_at\nFROM posts\nWHERE author_id IN (12, 31, 58, ... 40 of them ...)\nORDER BY created_at DESC\nLIMIT 20;"
+        },
+        {
+          "type": "prose",
+          "md": "One query, but 40 **look-ups**: with an index on author and date, the database finds each author's newest posts in turn. Count each as one ordinary query. At the busiest second the tab is opened **20 times**, so **800 look-ups a second**, and the two database followers have room for about **3,600** more reads."
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-change-anything",
+        "form": "pick",
+        "prompt_md": "The team has heard that big sites prepare these pages in advance. What should Bookbay change now?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Prepare each reader's page when an author posts",
+              "why_md": "That would work, and it brings a second copy, a queue's work and a store to look after. Nothing here needs them yet."
+            },
+            {
+              "id": "b",
+              "md": "Add a database follower first, for the new tab",
+              "why_md": "A follower is a fair answer to more reads. These reads fit in the room that is already there."
+            },
+            {
+              "id": "c",
+              "md": "Nothing yet: asking at each opening fits easily",
+              "why_md": "Yes. 800 look-ups go into room for 3,600, and there is no second copy to keep right.",
+              "correct": true
+            }
+          ]
+        },
+        "explain_md": "Compare what the tab asks for, 800 look-ups a second, with the room the followers have, about 3,600."
+      },
+      "after_md": "**Nothing.** Building the page when somebody asks for it is called **fan-out on read**: the post is stored once, and the work of gathering happens at each reading. Its price grows with *how often the page is opened* × *how many authors each reader follows*. Both are about to move.",
+      "introduces": [
+        "fan-out on read"
+      ]
+    },
+    {
+      "id": "s-the-app-opens-here",
+      "title": "The app now opens on that tab",
+      "md": "The team makes *Following* the first screen of the app. The busiest second goes from 20 openings to **300**, so from 800 look-ups to **12,000**. One database machine is planned for 3,500 queries a second.\n\nThe first thing a careful engineer says is: **add database followers.** Those are the copies from *Replication lag and read-your-writes*, there to take reads. Work it out.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "How many followers would that take?",
+          "columns": [
+            "Step",
+            "Each second"
+          ],
+          "rows": [
+            [
+              "One database follower's plan",
+              "3,500"
+            ],
+            [
+              "Less the writes it must apply, like every follower",
+              "600, leaving **2,900** for reading"
+            ],
+            [
+              "Reads they carry today",
+              "2,200"
+            ],
+            [
+              "The new tab's look-ups",
+              "12,000"
+            ],
+            [
+              "To be carried",
+              "14,200 ÷ 2,900 = **5 of them**"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "So five database followers instead of two. **That is a real design**, and for some teams the right one: nothing new to build. You pay for three more machines, each holding the whole database and applying all 600 writes, and a post can show a moment late, as any follower's answer can."
+        },
+        {
+          "type": "prose",
+          "md": "What it can't do is keep up cheaply. If openings triple, the same sum says **14**. And a reader who follows 200 authors costs five times as many look-ups as Nia. The cost grows with every opening, even when nobody has posted anything since the last one."
+        },
+        {
+          "type": "prose",
+          "md": "*Couldn't each author's newest posts sit in the cache, and the app merge 40 of them?* It could, and cache reads are cheap. It still does 40 reads and a merge at every opening, 12,000 a second. Fair too. There is one more idea, which turns the work round."
+        }
+      ]
+    },
+    {
+      "id": "s-copy-when-posted",
+      "title": "Do the work once, when a post is written",
+      "md": "A post is written far less often than pages are opened. So do the gathering then.\n\nEvery reader gets a **ready-made page**: a short list of post numbers, kept in a key-value store under the reader's id. When an author posts, a job goes into the queue, and a worker adds the new post's number to the page of every follower. **Press Next** to follow one post.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-copy-on-post",
+          "kind": "sequence",
+          "title": "One post, copied to its followers",
+          "alt": "An author sends a post to Bookbay's server, which saves the post and its job together. A worker takes the job and adds the post's number to each follower's page in the page store. Later a reader opens the tab and the server reads one ready-made page.",
+          "spec": {
+            "participants": [
+              {
+                "id": "au",
+                "label": "Author",
+                "type": "client"
+              },
+              {
+                "id": "sv",
+                "label": "Server",
+                "type": "server"
+              },
+              {
+                "id": "wk",
+                "label": "Worker",
+                "type": "service"
+              },
+              {
+                "id": "ps",
+                "label": "Page store",
+                "type": "db"
+              },
+              {
+                "id": "nia",
+                "label": "Nia",
+                "type": "client"
+              }
+            ],
+            "messages": [
+              {
+                "from": "au",
+                "label": "new post",
+                "to": "sv"
+              },
+              {
+                "from": "sv",
+                "label": "post 9021 and its job saved together",
+                "kind": "note"
+              },
+              {
+                "from": "sv",
+                "label": "job: fan out 9021",
+                "to": "wk",
+                "kind": "async"
+              },
+              {
+                "from": "wk",
+                "label": "add 9021, follower 1",
+                "to": "ps"
+              },
+              {
+                "from": "wk",
+                "label": "add 9021, follower 2",
+                "to": "ps"
+              },
+              {
+                "from": "wk",
+                "label": "and so on, for 400",
+                "kind": "note"
+              },
+              {
+                "from": "nia",
+                "label": "open Following",
+                "to": "sv"
+              },
+              {
+                "from": "sv",
+                "label": "read Nia's page",
+                "to": "ps"
+              },
+              {
+                "from": "sv",
+                "label": "20 newest posts",
+                "to": "nia",
+                "kind": "reply"
+              }
+            ]
+          },
+          "start": 1
+        },
+        {
+          "type": "prose",
+          "md": "This is **fan-out on write**, one post fanned out into many places, as a topic filled three queues. A job can be run twice, so the worker adds the number **only if it isn't there** already."
+        }
+      ],
+      "introduces": [
+        "fan-out on write",
+        "ready-made page"
+      ]
+    },
+    {
+      "id": "s-what-copying-costs",
+      "title": "What does copying cost?",
+      "md": "The million readers who use the tab each follow 40 authors: 40,000,000 follows, spread over 100,000 authors. So an author has **400 followers on average**.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The busiest second",
+          "columns": [
+            "",
+            "Copy at posting",
+            "Ask at opening"
+          ],
+          "rows": [
+            [
+              "Posts written",
+              "5",
+              "5"
+            ],
+            [
+              "Writes to ready-made pages",
+              "5 × 400 = **2,000**",
+              "0"
+            ],
+            [
+              "Tab openings",
+              "300 reads",
+              "12,000 look-ups"
+            ],
+            [
+              "In all",
+              "about **2,300**",
+              "about **12,000**"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Either way, the words of the 20 posts are then fetched by number, mostly from the cache."
+        },
+        {
+          "type": "prose",
+          "md": "The price of copying: a second store to run (a million pages of 200 numbers is about 1.6 GB), posts that arrive a moment after they are written, and pages filled for people who may never look. In return, how many authors you follow no longer slows your opening."
+        }
+      ]
+    },
+    {
+      "id": "s-a-famous-author",
+      "title": "Then Ines Vale posts",
+      "md": "400 is an average, and averages hide people. Ines Vale, the novelist of that Friday evening, is followed by **900,000** readers.\n\nThe page store takes **20,000 writes a second**. Ordinary posts already use 2,000 of them.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-ines",
+        "form": "number",
+        "prompt_md": "Ines posts once. How many seconds until the last of her followers has it?",
+        "spec": {
+          "typed": true,
+          "answer": 50,
+          "unit": "seconds",
+          "rel_tolerance": 0.05,
+          "common_wrong": [
+            {
+              "value": 45,
+              "why_md": "That gives her post the whole store. Ordinary posts are still arriving and using part of it."
+            },
+            {
+              "value": 2250,
+              "why_md": "That divides her followers by 400, the average. What limits the copying is how many writes the store has free."
+            },
+            {
+              "value": 450,
+              "why_md": "Check what is free: take the 2,000 away from 20,000, then divide her followers by what is left."
+            }
+          ]
+        },
+        "explain_md": "900,000 writes ÷ 18,000 spare writes a second = 50 s."
+      },
+      "after_md": "**About 50 seconds, for one post.** And her 900,000 writes are in the same queue and the same store as everybody else's. While they run, a post by an author with 40 followers waits behind them: the growing line of *Back pressure: when the queue keeps growing*. If she posts twice a minute, that is 100 seconds of her writes in every 60, and the store never catches up. Adding workers doesn't help, because the store is the limit. This is often called the **celebrity problem**.",
+      "introduces": [
+        "celebrity problem"
+      ]
+    },
+    {
+      "id": "s-leave-the-famous-out",
+      "title": "Don't copy the famous",
+      "md": "The two designs are bad at opposite things. Copying is bad for an author with many followers. Asking is bad for a reader with many openings. So use each where it is good.\n\n**An ordinary author's post is copied** to the followers' pages. **A famous author's post is only saved.** When a reader opens the tab, the app reads the ready-made page, then asks for the latest posts of each famous author that reader follows, and merges the two, newest first.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Three designs for one page",
+          "columns": [
+            "",
+            "Ask at opening",
+            "Copy at posting",
+            "Both"
+          ],
+          "rows": [
+            [
+              "One opening costs",
+              "40 look-ups",
+              "1 read",
+              "1 read + 1 per famous author"
+            ],
+            [
+              "Ines's post costs",
+              "1 write",
+              "900,000 writes",
+              "1 write"
+            ],
+            [
+              "An ordinary post",
+              "1 write",
+              "about 400 writes",
+              "about 400 writes"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Say 10 authors are famous, and a reader follows two of them. So an opening is 3 reads. The two extra ones ask for the same two lists that hundreds of thousands of others ask for, which you know as a hot key: keep a copy of *Ines's latest* close, as in *Hot keys and the thundering herd*."
+        },
+        {
+          "type": "prose",
+          "md": "This mixture is often called a **hybrid**. Now write it."
+        }
+      ],
+      "introduces": [
+        "hybrid fan-out"
+      ]
+    },
+    {
+      "id": "s-write-the-two-halves",
+      "title": "Write the two halves",
+      "md": "The program on the right plays Bookbay's page store with a thousand readers, all of whom follow **ines**. It copies every post to every follower, so one post of hers costs 1,000 writes. **Run it** and see.\n\nThe comments at the top of the program say what the store can do. Then change the two functions:\n\n1. In `post`, copy only if the author has at most `BIG` followers.\n2. In `page`, add the latest posts of every followed author who has more than `BIG`. Each post must show once, newest first.",
+      "blocks": [
+        {
+          "type": "code_cell",
+          "id": "cc-hybrid",
+          "lang": "python",
+          "code": "from pages import Store\n\nBIG = 500    # more followers than this: do not copy\n\n# The store can:\n#   save_post(author, number)   record a post\n#   followers(author)           who follows\n#   follower_count(author)      how many follow\n#   add_to_page(reader, number) one write\n#   read_page(reader)           post numbers: one read\n#   follows(reader)             authors followed\n#   latest(author)              their posts: one read\n\ndef post(store, author, number):\n    store.save_post(author, number)\n    for reader in store.followers(author):\n        store.add_to_page(reader, number)\n\ndef page(store, reader):\n    numbers = store.read_page(reader)\n    return sorted(numbers, reverse=True)[:10]\n\n\nstore = Store()\npost(store, \"author7\", 1)\nprint(\"copies for author7's post:\", store.writes)\nstore.writes = 0\npost(store, \"ines\", 2)\nprint(\"copies for Ines's post:\", store.writes)\nprint(\"r7's page:\", page(store, \"r7\"))\n",
+          "given": [
+            {
+              "name": "pages.py",
+              "note_md": "Plays the posts, the follows and the page store, and counts writes and reads. It is not a database.",
+              "code": "\"\"\"Bookbay's Following page, PLAYED in one small file. It is not a database: no network, no queue.\nA thousand readers each follow five authors, and every one of them follows Ines Vale too.\nThe store counts what your program costs: writes to ready-made pages, and reads.\"\"\"\n\n\nclass Store:\n    def __init__(self):\n        self.follow_list = {f\"r{i}\": [f\"author{(i + k) % 100}\" for k in range(5)] + [\"ines\"]\n                            for i in range(1000)}\n        self.fan_list = {}\n        for reader, authors in self.follow_list.items():\n            for author in authors:\n                self.fan_list.setdefault(author, []).append(reader)\n        self.by_author = {}          # the record: each author's posts\n        self.pages = {}              # ready-made pages: post numbers only\n        self.writes = 0              # writes to ready-made pages\n        self.reads = 0               # reads\n\n    def follows(self, reader):\n        \"\"\"The authors this reader follows (kept with the reader: costs nothing here).\"\"\"\n        return self.follow_list[reader]\n\n    def followers(self, author):\n        return self.fan_list.get(author, [])\n\n    def follower_count(self, author):\n        \"\"\"A number kept beside the author: costs nothing.\"\"\"\n        return len(self.fan_list.get(author, []))\n\n    def save_post(self, author, number):\n        self.by_author.setdefault(author, []).append(number)\n\n    def latest(self, author):\n        \"\"\"That author's post numbers. One read.\"\"\"\n        self.reads += 1\n        return self.by_author.get(author, [])[-10:]\n\n    def add_to_page(self, reader, number):\n        \"\"\"One write.\"\"\"\n        self.writes += 1\n        self.pages.setdefault(reader, []).append(number)\n\n    def read_page(self, reader):\n        \"\"\"The post numbers on the reader's ready-made page. One read.\"\"\"\n        self.reads += 1\n        return list(self.pages.get(reader, []))\n"
+            }
+          ],
+          "check": {
+            "tests": [
+              {
+                "id": "small",
+                "name": "An ordinary post is copied to the followers",
+                "code": "s = Store()\npost(s, \"author7\", 1)\nassert s.writes == s.follower_count(\"author7\"), \"author7 has about 50 followers, well under BIG. Copy this post to each of their pages when it is posted.\"\n"
+              },
+              {
+                "id": "big",
+                "name": "A post by someone with many followers is copied to nobody",
+                "code": "s = Store()\npost(s, \"ines\", 2)\nassert s.writes == 0, \"Ines has 1,000 followers, more than BIG, and her post was still copied. In post(), look at store.follower_count(author) before copying.\"\ns.fan_list[\"otto\"] = [f\"r{i}\" for i in range(600)]\ns.writes = 0\npost(s, \"otto\", 9)\nassert s.writes == 0, \"Otto has just passed BIG too, and his post was copied. Decide by the number of followers, not by the name.\"\n"
+              },
+              {
+                "id": "right",
+                "name": "The page still shows every post",
+                "code": "s = Store()\npost(s, \"author7\", 1)\npost(s, \"ines\", 2)\ngot = page(s, \"r7\")\nassert 2 in got, \"Ines's post is not on r7's page. Nobody copied it, so page() has to fetch it: store.latest(author) for each big author the reader follows.\"\nassert got == [2, 1], f\"r7 follows author7 and Ines, so the page should be [2, 1], newest first. It is {got}.\"\n"
+              },
+              {
+                "id": "cheap",
+                "name": "Opening a page asks only what it must",
+                "code": "s = Store()\nfor i, a in enumerate(s.follows(\"r7\")):\n    post(s, a, i)\ns.reads = 0\npage(s, \"r7\")\nassert s.reads <= 2, f\"Opening r7's page took {s.reads} reads. It needs one for the ready-made page and one for each BIG author r7 follows, here just Ines.\"\n"
+              },
+              {
+                "id": "once",
+                "name": "No post shows twice",
+                "code": "s = Store()\ns.save_post(\"ines\", 3)\ns.add_to_page(\"r7\", 3)\ngot = page(s, \"r7\")\nassert got.count(3) == 1, \"Post 3 was copied before Ines passed BIG, and your page() fetched it again. Each number must show once.\"\n"
+              }
+            ]
+          },
+          "solution": "from pages import Store\n\nBIG = 500    # more followers than this: do not copy\n\n# The store can:\n#   save_post(author, number)   record a post\n#   followers(author)           who follows\n#   follower_count(author)      how many follow\n#   add_to_page(reader, number) one write\n#   read_page(reader)           post numbers: one read\n#   follows(reader)             authors followed\n#   latest(author)              their posts: one read\n\ndef post(store, author, number):\n    store.save_post(author, number)\n    if store.follower_count(author) <= BIG:\n        for reader in store.followers(author):\n            store.add_to_page(reader, number)\n\ndef page(store, reader):\n    numbers = store.read_page(reader)\n    for author in store.follows(reader):\n        if store.follower_count(author) > BIG:\n            numbers = numbers + store.latest(author)\n    return sorted(set(numbers), reverse=True)[:10]\n\n\nstore = Store()\npost(store, \"author7\", 1)\nprint(\"copies for author7's post:\", store.writes)\nstore.writes = 0\npost(store, \"ines\", 2)\nprint(\"copies for Ines's post:\", store.writes)\nprint(\"r7's page:\", page(store, \"r7\"))\n",
+          "success_md": "An ordinary post is copied, a famous one is saved once, and an opening costs two reads here instead of six look-ups."
+        }
+      ]
+    },
+    {
+      "id": "s-where-famous-starts",
+      "title": "Where does famous start?",
+      "md": "Somebody suggests 100,000 followers, because it is round. A line is better drawn from a **promise**. The team's promise is: *a new post is on your followers' pages within 5 seconds.*\n\nThe store takes 20,000 writes a second, and 2,000 are busy with ordinary posts.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-line",
+        "form": "number",
+        "prompt_md": "What is the largest number of followers whose post can still be copied within the 5 seconds?",
+        "spec": {
+          "typed": true,
+          "answer": 90000,
+          "unit": "followers",
+          "rel_tolerance": 0.01,
+          "common_wrong": [
+            {
+              "value": 100000,
+              "why_md": "That gives the post the whole store for 5 seconds. Part of it is already busy."
+            },
+            {
+              "value": 18000,
+              "why_md": "That is what one second can take. The promise allows five."
+            },
+            {
+              "value": 3600,
+              "why_md": "Multiply what is free each second by the seconds you have, rather than dividing."
+            }
+          ]
+        },
+        "explain_md": "18,000 spare writes a second × 5 s = 90,000 followers."
+      },
+      "after_md": "**90,000.** Authors above it are read at opening, so the round 100,000 would break the promise for a few of them. The line is a setting: a bigger page store raises it, a stricter promise lowers it. It is also tight, because two authors near the line posting together need twice the time, so a team would set it lower, say 50,000."
+    },
+    {
+      "id": "s-the-page-is-a-copy",
+      "title": "The ready-made page is only a copy",
+      "md": "The posts and the follows are the **record**: what really happened. A ready-made page is a copy made from them, and that decides how to treat it.\n\n**It holds numbers, not text.** The words of each post are read by number when the page is shown. So an edited post shows its new words everywhere, and a deleted one is simply not found and is left out. Nobody has to visit 400 pages to remove it.\n\n**Unfollowing** doesn't need a sweep either: the app can drop, at opening, posts from authors you no longer follow.",
+      "blocks": [
+        {
+          "type": "prose",
+          "md": "**If a page is lost, make it again.** Ask for the newest posts of the authors that reader follows: the first design, fan-out on read. It was never thrown away. It builds new readers' pages too, and pages of people who were away so long that Bookbay stopped filling theirs."
+        },
+        {
+          "type": "prose",
+          "md": "So the order of decisions is: ask at opening; when openings × follows grows too large, copy at posting; for the few with huge followings, don't. Each step was forced by a number."
+        },
+        {
+          "type": "prose",
+          "md": "One made copy has now needed a keeper: the worker. Bookbay has another, the search box's index, and it has just shown somebody last week's price. That is *Change data capture and the outbox pattern*."
+        }
+      ]
+    }
+  ],
+  "recap": {
+    "ask": "A feed is slow to open. Which two numbers do you ask for before you copy posts onto pages?",
+    "points": [
+      "Ask at opening while openings × authors followed is small: one copy of everything, nothing to keep right.",
+      "Copy at posting when reads dwarf writes; the price is a write per follower.",
+      "For huge followings, don't copy: merge at opening. Draw the line from a promise and the store's spare writes."
+    ],
+    "pitfall": "Choosing by the average follower count. One author with 900,000 decides the design."
+  },
+  "deeper": [
+    {
+      "title": "Ranking",
+      "md": "If the page is sorted by what a reader is likely to enjoy and not by time, the ready-made list holds candidates, and the order is worked out at opening. The same two designs still decide where candidates come from."
+    },
+    {
+      "title": "Readers who never come",
+      "md": "Writing 400 pages for a post is wasted on followers who haven't opened the app for months. Many systems keep pages only for recent readers and rebuild a sleeper's page, by asking, when they return."
+    },
+    {
+      "title": "A follow that is new",
+      "md": "Someone follows an author today. Their ready-made page has none of that author's older posts. Fetch a few at the moment of following, or accept that the page fills from now on."
+    },
+    {
+      "title": "Paging",
+      "md": "*Load more* asks for posts older than the last number shown, as in the cursor of *API design*. A ready-made page keeps only so many; past its end, ask the record."
+    }
+  ],
+  "exit_ticket": [
+    "sd-fan-out/exit-1",
+    "sd-fan-out/exit-2",
+    "sd-fan-out/exit-3",
+    "sd-fan-out/exit-4"
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-fanout-limit-tuning",
+      "kind": "math",
+      "title": "Tuning the follower line from data",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-fanout-ranking",
+      "kind": "adjacent",
+      "title": "Ranking a page instead of sorting by time",
+      "level": 3,
+      "status": "stub"
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-fanout-why-not-all",
+      "beat": "b-lesson",
+      "question": "Why not copy every post, for every author?",
+      "match": [
+        "why not copy every",
+        "famous authors",
+        "why not fan out on write"
+      ],
+      "answer_md": "Because one author with a huge following makes one post take many seconds to copy, and everybody else's posts wait behind it.",
+      "deeper_md": "The store can take a fixed number of writes a second; a post costs one write per follower.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Copy or merge",
+        "md": "A post by someone with 400 followers is 400 writes. A post by someone with 900,000 is 900,000, so it is better merged when a page is opened.",
+        "verify": {
+          "id": "q-br-copy-famous",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-hybrid-fan-out"
+          ],
+          "prompt_md": "An author with 900,000 followers posts. Under copying, what does it cost?",
+          "options": [
+            {
+              "id": "a",
+              "md": "900,000 writes",
+              "correct": true,
+              "why_md": "Right: one for every follower."
+            },
+            {
+              "id": "b",
+              "md": "One write, as the post is saved once",
+              "correct": false,
+              "why_md": "Saving is one write; copying to each follower is the rest."
+            },
+            {
+              "id": "c",
+              "md": "400 writes, as for any author",
+              "correct": false,
+              "why_md": "400 is the average, not this author."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-fanout-where-kept",
+      "beat": "b-lesson",
+      "question": "Where is a ready-made page kept?",
+      "match": [
+        "where is the page",
+        "where is it stored",
+        "ready-made page kept"
+      ],
+      "answer_md": "In a key-value store, under the reader's id: a short list of post numbers, not the posts themselves.",
+      "deeper_md": "The posts and follows stay the record, so a lost page can be made again by asking.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "One page",
+        "md": "Reader 17's page might be [9021, 8990, 8874]. To show it, the words of each post are read by number.",
+        "verify": {
+          "id": "q-br-page-holds",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-fan-out-on-write"
+          ],
+          "prompt_md": "What does a ready-made page hold?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Post numbers",
+              "correct": true,
+              "why_md": "Right: the words are read by number."
+            },
+            {
+              "id": "b",
+              "md": "A full copy of each post's text, pictures included",
+              "correct": false,
+              "why_md": "An edit would then have to visit every page."
+            },
+            {
+              "id": "c",
+              "md": "The names of the authors followed, and nothing else",
+              "correct": false,
+              "why_md": "That is the follow list, which is part of the record."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-fanout-famous-read",
+      "beat": "b-lesson",
+      "question": "What does a reader do when a famous author posts?",
+      "match": [
+        "famous author read",
+        "hybrid read",
+        "how is it merged"
+      ],
+      "answer_md": "When the tab opens, the app reads the ready-made page, asks for the latest posts of each famous author the reader follows, and merges them.",
+      "deeper_md": "Each famous author adds one read to that reader's opening.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "An opening",
+        "md": "Nia follows two famous authors: one read for her page, two for their latest posts, then merge, newest first, showing each once.",
+        "verify": {
+          "id": "q-br-hybrid-reads",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-hybrid-fan-out"
+          ],
+          "prompt_md": "A reader follows three famous authors. How many reads does an opening cost?",
+          "options": [
+            {
+              "id": "a",
+              "md": "4 reads",
+              "correct": true,
+              "why_md": "Right: the page, and one for each famous author."
+            },
+            {
+              "id": "b",
+              "md": "1 read, because it was all copied when posted",
+              "correct": false,
+              "why_md": "Famous posts are not copied."
+            },
+            {
+              "id": "c",
+              "md": "40 reads, one for each author followed",
+              "correct": false,
+              "why_md": "Ordinary authors' posts are already on the page."
+            }
+          ]
+        }
+      }
+    }
+  ],
   "problem_ideas": [
-    "5,000 posts/s with 200 followers on average: timeline writes per second under fan-out on write",
-    "A celebrity with 80M followers posts: at 1M timeline writes/s per cluster, how long until the last follower sees it?",
-    "Timeline reads are 300,000/s and users follow 400 accounts: reads per second against the post store under fan-out on read",
-    "Set a follower threshold for hybrid fan-out and justify it with numbers",
-    "Timeline cache keeps 800 post ids × 8 B for 300M users: memory needed",
-    "A user unfollows someone: what cleanup does each approach need?"
+    "Compare what a page costs when it is built at opening and when it is prepared at posting",
+    "Find how many seconds one post by a famous author takes to copy, with the store's spare writes",
+    "Write the mixed design so that an opening costs one read plus one per famous author followed",
+    "Draw the line for who is famous from a promise about how soon a post must show",
+    "Say what survives when the whole store of ready-made pages is lost",
+    "Answer a colleague who wants to copy posts because that is what big sites do"
   ],
   "sources": [
     {
@@ -520,16 +795,11 @@
       "entry": "system-design-tradeoffs/push-vs-pull-architecture"
     }
   ],
-  "mode": "prediction",
-  "exit_ticket": [
-    "sd-fan-out/exit-1",
-    "sd-fan-out/exit-2",
-    "sd-fan-out/exit-3"
-  ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-fan-out"
+    "origin": "static",
+    "job": "sd-u19-build-sd-fan-out",
+    "note": "Rebuilt as a screen lesson from the adopted design and the build notes. The first-pass lesson is retired."
   },
   "parts": [
     {
@@ -540,283 +810,594 @@
           "id": "b-lesson",
           "title": "Fan-out on write vs fan-out on read",
           "kcs": [
-            "kc-fan-out-on-write",
             "kc-fan-out-on-read",
+            "kc-fan-out-on-write",
             "kc-hybrid-fan-out"
           ],
-          "est_minutes": 25,
+          "est_minutes": 15,
           "blocks": [
             {
-              "id": "blk-sd-fan-out-hook-01",
-              "block": {
-                "type": "prose",
-                "md": "A social network keeps each user's timeline, the list of recent posts they see, ready-made. Every new post is copied into the timeline of each follower. It gets 5,000 posts per second, and each author has 200 followers. How many timeline writes per second is that?"
-              }
-            },
-            {
-              "id": "blk-sd-fan-out-hook-02",
+              "id": "blk-sd-fan-out-recall-01",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-writes",
-                "form": "number",
-                "prompt_md": "How many timeline writes per second?",
+                "id": "tn-recall-topic",
+                "form": "pick",
+                "prompt_md": "In *Publish/subscribe: one event, many consumers*, a topic had three teams' queues on it. What happened to one published message?",
                 "spec": {
-                  "min": 0,
-                  "max": 2000000,
-                  "step": 50000,
-                  "unit": "writes per second",
-                  "start": 200000,
-                  "answer": 1000000,
-                  "tolerance": 50000
-                },
-                "explain_md": "Each post is written once per follower: 200 writes. 5,000 posts per second × 200 = 1,000,000 timeline writes per second."
-              }
-            },
-            {
-              "id": "blk-sd-fan-out-hook-03",
-              "block": {
-                "type": "prose",
-                "md": "**Fan-out on write** copies each new post into every follower's timeline when it is posted. **Fan-out on read** builds a timeline only when someone opens it, by fetching recent posts from every account they follow."
-              }
-            },
-            {
-              "id": "blk-sd-fan-out-one-post-becomes-200-writes-01",
-              "block": {
-                "type": "prose",
-                "title": "One post becomes 200 writes",
-                "md": "A user with 200 followers posts.\n\n1. The post goes on a queue.\n2. Workers take it from the queue.\n3. Workers write its id into each follower's timeline: 200 writes.\n4. A follower opens the app and reads their timeline with one lookup.\n\nAt 5,000 posts per second: 5,000 × 200 = 1,000,000 writes per second."
-              }
-            },
-            {
-              "id": "blk-sd-fan-out-one-post-becomes-200-writes-02",
-              "block": {
-                "type": "diagram",
-                "id": "dg-fan-out-write",
-                "kind": "architecture",
-                "title": "Fan-out on write",
-                "alt": "An author's post goes onto a queue. Workers take it and write its id into the timelines of 200 followers. A follower opening the app reads their own timeline with one lookup.",
-                "spec": {
-                  "nodes": [
+                  "options": [
                     {
                       "id": "a",
-                      "type": "user",
-                      "label": "Author"
+                      "md": "One of the three teams took it, whichever asked first",
+                      "why_md": "That is one shared queue. A topic fills a queue for each."
                     },
                     {
-                      "id": "q",
-                      "type": "queue",
-                      "label": "Fan-out queue"
+                      "id": "b",
+                      "md": "Each of the three queues got a copy of its own",
+                      "why_md": "Yes. One publish, a copy for every subscriber.",
+                      "correct": true
                     },
                     {
-                      "id": "w",
-                      "type": "service",
-                      "label": "Workers"
-                    },
-                    {
-                      "id": "t",
-                      "type": "cache",
-                      "label": "Follower timelines",
-                      "sub": "200 of them"
-                    },
-                    {
-                      "id": "r",
-                      "type": "client",
-                      "label": "Follower"
-                    }
-                  ],
-                  "edges": [
-                    {
-                      "from": "a",
-                      "to": "q",
-                      "label": "new post",
-                      "step": 1
-                    },
-                    {
-                      "from": "q",
-                      "to": "w",
-                      "step": 2
-                    },
-                    {
-                      "from": "w",
-                      "to": "t",
-                      "label": "200 writes",
-                      "step": 3
-                    },
-                    {
-                      "from": "r",
-                      "to": "t",
-                      "label": "one lookup",
-                      "step": 4
+                      "id": "c",
+                      "md": "It stayed in the topic until all three had read it",
+                      "why_md": "The topic keeps nothing for later. It copies into the queues at once."
                     }
                   ]
-                }
+                },
+                "explain_md": "A topic gives every subscribed queue a copy of its own."
               }
             },
             {
-              "id": "blk-sd-fan-out-fan-out-on-read-flips-cost-01",
+              "id": "blk-sd-fan-out-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-followers",
+                "form": "pick",
+                "prompt_md": "In *Replication lag and read-your-writes*, Bookbay's followers took over reads. What can't adding followers do?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Take reads of a reader's own orders off the leader",
+                      "why_md": "They can, with care for readers who have just written."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Keep a spare ready for the day the leader dies",
+                      "why_md": "That was the first reason for having one."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Take writes off any machine",
+                      "why_md": "Yes. Every follower applies every write.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "A follower takes reads off the leader, and still applies every write."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-the-following-page-01",
               "block": {
                 "type": "prose",
-                "title": "Fan-out on read flips the cost",
-                "md": "With fan-out on read, a post is written once. The timeline is built when it is opened: fetch the latest posts of each account the user follows, then merge them by time. A user who follows 400 accounts makes 400 fetches per read."
+                "title": "The newest from authors you follow",
+                "md": "Bookbay readers can now **follow** authors, and a tab called *Following* shows their newest posts. Opening it runs this query. (Bookbay and every figure here are invented.)"
               }
             },
             {
-              "id": "blk-sd-fan-out-fan-out-on-read-flips-cost-02",
+              "id": "blk-sd-fan-out-the-following-page-11",
+              "block": {
+                "type": "code",
+                "lang": "sql",
+                "code": "-- newest posts from the 40 authors Nia follows\nSELECT id, author_id, title, created_at\nFROM posts\nWHERE author_id IN (12, 31, 58, ... 40 of them ...)\nORDER BY created_at DESC\nLIMIT 20;"
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-the-following-page-12",
+              "block": {
+                "type": "prose",
+                "md": "One query, but 40 **look-ups**: with an index on author and date, the database finds each author's newest posts in turn. Count each as one ordinary query. At the busiest second the tab is opened **20 times**, so **800 look-ups a second**, and the two database followers have room for about **3,600** more reads."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-the-following-page-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-change-anything",
+                "form": "pick",
+                "prompt_md": "The team has heard that big sites prepare these pages in advance. What should Bookbay change now?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Prepare each reader's page when an author posts",
+                      "why_md": "That would work, and it brings a second copy, a queue's work and a store to look after. Nothing here needs them yet."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Add a database follower first, for the new tab",
+                      "why_md": "A follower is a fair answer to more reads. These reads fit in the room that is already there."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Nothing yet: asking at each opening fits easily",
+                      "why_md": "Yes. 800 look-ups go into room for 3,600, and there is no second copy to keep right.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "Compare what the tab asks for, 800 look-ups a second, with the room the followers have, about 3,600."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-the-following-page-04",
+              "block": {
+                "type": "prose",
+                "md": "**Nothing.** Building the page when somebody asks for it is called **fan-out on read**: the post is stored once, and the work of gathering happens at each reading. Its price grows with *how often the page is opened* × *how many authors each reader follows*. Both are about to move."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-the-app-opens-here-01",
+              "block": {
+                "type": "prose",
+                "title": "The app now opens on that tab",
+                "md": "The team makes *Following* the first screen of the app. The busiest second goes from 20 openings to **300**, so from 800 look-ups to **12,000**. One database machine is planned for 3,500 queries a second.\n\nThe first thing a careful engineer says is: **add database followers.** Those are the copies from *Replication lag and read-your-writes*, there to take reads. Work it out."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-the-app-opens-here-11",
               "block": {
                 "type": "compare",
-                "title": "Same network, two designs",
+                "title": "How many followers would that take?",
                 "columns": [
-                  "",
-                  "On write",
-                  "On read"
+                  "Step",
+                  "Each second"
                 ],
                 "rows": [
                   [
-                    "Cost per post",
-                    "200 timeline writes",
-                    "1 write"
+                    "One database follower's plan",
+                    "3,500"
                   ],
                   [
-                    "Cost per read",
-                    "1 lookup",
-                    "400 fetches, then a merge"
+                    "Less the writes it must apply, like every follower",
+                    "600, leaving **2,900** for reading"
                   ],
                   [
-                    "At 5,000 posts/s",
-                    "1,000,000 writes/s",
-                    "5,000 writes/s"
+                    "Reads they carry today",
+                    "2,200"
                   ],
                   [
-                    "At 300,000 reads/s",
-                    "300,000 lookups/s",
-                    "120 million fetches/s"
+                    "The new tab's look-ups",
+                    "12,000"
+                  ],
+                  [
+                    "To be carried",
+                    "14,200 ÷ 2,900 = **5 of them**"
                   ]
                 ]
               }
             },
             {
-              "id": "blk-sd-fan-out-celebrity-post-takes-80-seconds-01",
+              "id": "blk-sd-fan-out-the-app-opens-here-12",
               "block": {
                 "type": "prose",
-                "title": "A celebrity post takes 80 seconds",
-                "md": "Fan-out on write has a weak spot: accounts with huge followings."
+                "md": "So five database followers instead of two. **That is a real design**, and for some teams the right one: nothing new to build. You pay for three more machines, each holding the whole database and applying all 600 writes, and a post can show a moment late, as any follower's answer can."
               }
             },
             {
-              "id": "blk-sd-fan-out-celebrity-post-takes-80-seconds-02",
+              "id": "blk-sd-fan-out-the-app-opens-here-13",
               "block": {
-                "type": "worked_example",
-                "title": "The celebrity problem",
-                "problem_md": "An account with 80,000,000 followers posts. The cluster can do 1,000,000 timeline writes per second. How long until the last follower has it?",
-                "steps": [
-                  {
-                    "md": "One timeline write per follower: **80,000,000 writes**.",
-                    "why_md": "Fan-out on write costs one write for every follower, however many there are."
-                  },
-                  {
-                    "md": "The cluster does **1,000,000 writes per second**, and other posts queue behind this one."
-                  }
-                ],
-                "answer_md": "Time = writes ÷ writes per second."
+                "type": "prose",
+                "md": "What it can't do is keep up cheaply. If openings triple, the same sum says **14**. And a reader who follows 200 authors costs five times as many look-ups as Nia. The cost grows with every opening, even when nobody has posted anything since the last one."
               }
             },
             {
-              "id": "blk-sd-fan-out-celebrity-post-takes-80-seconds-03",
+              "id": "blk-sd-fan-out-the-app-opens-here-14",
               "block": {
-                "type": "turn",
-                "id": "tn-celebrity-seconds",
-                "form": "fill",
-                "prompt_md": "Finish the calculation.",
+                "type": "prose",
+                "md": "*Couldn't each author's newest posts sit in the cache, and the app merge 40 of them?* It could, and cache reads are cheap. It still does 40 reads and a merge at every opening, 12,000 a second. Fair too. There is one more idea, which turns the work round."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-copy-when-posted-01",
+              "block": {
+                "type": "prose",
+                "title": "Do the work once, when a post is written",
+                "md": "A post is written far less often than pages are opened. So do the gathering then.\n\nEvery reader gets a **ready-made page**: a short list of post numbers, kept in a key-value store under the reader's id. When an author posts, a job goes into the queue, and a worker adds the new post's number to the page of every follower. **Press Next** to follow one post."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-copy-when-posted-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-copy-on-post",
+                "kind": "sequence",
+                "title": "One post, copied to its followers",
+                "alt": "An author sends a post to Bookbay's server, which saves the post and its job together. A worker takes the job and adds the post's number to each follower's page in the page store. Later a reader opens the tab and the server reads one ready-made page.",
                 "spec": {
-                  "text": "The last follower gets the post after about {{1}} seconds.",
-                  "blanks": [
+                  "participants": [
                     {
-                      "id": "1",
-                      "answer": "80",
-                      "numeric": true,
-                      "tolerance": 1
-                    }
-                  ]
-                },
-                "explain_md": "80,000,000 ÷ 1,000,000 = 80 seconds. The burst of writes is the celebrity problem."
-              }
-            },
-            {
-              "id": "blk-sd-fan-out-hybrid-splits-by-follower-count-01",
-              "block": {
-                "type": "prose",
-                "title": "Hybrid splits accounts by follower count",
-                "md": "**Hybrid fan-out** uses both. Ordinary accounts fan out on write. Accounts above a follower limit, say 1 million, are skipped at write time. When a user opens the timeline, the app reads the ready-made list and merges in the latest posts of the few celebrities they follow."
-              }
-            },
-            {
-              "id": "blk-sd-fan-out-sort-the-accounts-01",
-              "block": {
-                "type": "prose",
-                "title": "Sort the accounts",
-                "md": "The hybrid rule here: fan out on write below 1 million followers, on read at or above it."
-              }
-            },
-            {
-              "id": "blk-sd-fan-out-sort-the-accounts-03",
-              "block": {
-                "type": "turn",
-                "id": "tn-sort-accounts",
-                "form": "sort",
-                "prompt_md": "How is each account's post delivered?",
-                "spec": {
-                  "buckets": [
-                    {
-                      "id": "write",
-                      "label": "Fan-out on write"
+                      "id": "au",
+                      "label": "Author",
+                      "type": "client"
                     },
                     {
-                      "id": "read",
-                      "label": "Fan-out on read"
+                      "id": "sv",
+                      "label": "Server",
+                      "type": "server"
+                    },
+                    {
+                      "id": "wk",
+                      "label": "Worker",
+                      "type": "service"
+                    },
+                    {
+                      "id": "ps",
+                      "label": "Page store",
+                      "type": "db"
+                    },
+                    {
+                      "id": "nia",
+                      "label": "Nia",
+                      "type": "client"
                     }
                   ],
-                  "items": [
+                  "messages": [
                     {
-                      "id": "a",
-                      "md": "300 followers",
-                      "bucket": "write",
-                      "why_md": "Far below 1 million: 300 writes per post is cheap."
+                      "from": "au",
+                      "label": "new post",
+                      "to": "sv"
                     },
                     {
-                      "id": "b",
-                      "md": "40 million followers",
-                      "bucket": "read",
-                      "why_md": "40 million writes per post would flood the cluster."
+                      "from": "sv",
+                      "label": "post 9021 and its job saved together",
+                      "kind": "note"
                     },
                     {
-                      "id": "c",
-                      "md": "950,000 followers",
-                      "bucket": "write",
-                      "why_md": "Just under the limit, so it still fans out on write."
+                      "from": "sv",
+                      "label": "job: fan out 9021",
+                      "to": "wk",
+                      "kind": "async"
                     },
                     {
-                      "id": "d",
-                      "md": "8 million followers",
-                      "bucket": "read",
-                      "why_md": "Above the limit: followers fetch its posts when they read."
+                      "from": "wk",
+                      "label": "add 9021, follower 1",
+                      "to": "ps"
+                    },
+                    {
+                      "from": "wk",
+                      "label": "add 9021, follower 2",
+                      "to": "ps"
+                    },
+                    {
+                      "from": "wk",
+                      "label": "and so on, for 400",
+                      "kind": "note"
+                    },
+                    {
+                      "from": "nia",
+                      "label": "open Following",
+                      "to": "sv"
+                    },
+                    {
+                      "from": "sv",
+                      "label": "read Nia's page",
+                      "to": "ps"
+                    },
+                    {
+                      "from": "sv",
+                      "label": "20 newest posts",
+                      "to": "nia",
+                      "kind": "reply"
                     }
                   ]
                 },
-                "explain_md": "The limit moves heavy accounts to read time, so a post costs at most about a million writes."
+                "start": 1
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-copy-when-posted-12",
+              "block": {
+                "type": "prose",
+                "md": "This is **fan-out on write**, one post fanned out into many places, as a topic filled three queues. A job can be run twice, so the worker adds the number **only if it isn't there** already."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-what-copying-costs-01",
+              "block": {
+                "type": "prose",
+                "title": "What does copying cost?",
+                "md": "The million readers who use the tab each follow 40 authors: 40,000,000 follows, spread over 100,000 authors. So an author has **400 followers on average**."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-what-copying-costs-11",
+              "block": {
+                "type": "compare",
+                "title": "The busiest second",
+                "columns": [
+                  "",
+                  "Copy at posting",
+                  "Ask at opening"
+                ],
+                "rows": [
+                  [
+                    "Posts written",
+                    "5",
+                    "5"
+                  ],
+                  [
+                    "Writes to ready-made pages",
+                    "5 × 400 = **2,000**",
+                    "0"
+                  ],
+                  [
+                    "Tab openings",
+                    "300 reads",
+                    "12,000 look-ups"
+                  ],
+                  [
+                    "In all",
+                    "about **2,300**",
+                    "about **12,000**"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-what-copying-costs-12",
+              "block": {
+                "type": "prose",
+                "md": "Either way, the words of the 20 posts are then fetched by number, mostly from the cache."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-what-copying-costs-13",
+              "block": {
+                "type": "prose",
+                "md": "The price of copying: a second store to run (a million pages of 200 numbers is about 1.6 GB), posts that arrive a moment after they are written, and pages filled for people who may never look. In return, how many authors you follow no longer slows your opening."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-a-famous-author-01",
+              "block": {
+                "type": "prose",
+                "title": "Then Ines Vale posts",
+                "md": "400 is an average, and averages hide people. Ines Vale, the novelist of that Friday evening, is followed by **900,000** readers.\n\nThe page store takes **20,000 writes a second**. Ordinary posts already use 2,000 of them."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-a-famous-author-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-ines",
+                "form": "number",
+                "prompt_md": "Ines posts once. How many seconds until the last of her followers has it?",
+                "spec": {
+                  "typed": true,
+                  "answer": 50,
+                  "unit": "seconds",
+                  "rel_tolerance": 0.05,
+                  "common_wrong": [
+                    {
+                      "value": 45,
+                      "why_md": "That gives her post the whole store. Ordinary posts are still arriving and using part of it."
+                    },
+                    {
+                      "value": 2250,
+                      "why_md": "That divides her followers by 400, the average. What limits the copying is how many writes the store has free."
+                    },
+                    {
+                      "value": 450,
+                      "why_md": "Check what is free: take the 2,000 away from 20,000, then divide her followers by what is left."
+                    }
+                  ]
+                },
+                "explain_md": "900,000 writes ÷ 18,000 spare writes a second = 50 s."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-a-famous-author-04",
+              "block": {
+                "type": "prose",
+                "md": "**About 50 seconds, for one post.** And her 900,000 writes are in the same queue and the same store as everybody else's. While they run, a post by an author with 40 followers waits behind them: the growing line of *Back pressure: when the queue keeps growing*. If she posts twice a minute, that is 100 seconds of her writes in every 60, and the store never catches up. Adding workers doesn't help, because the store is the limit. This is often called the **celebrity problem**."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-leave-the-famous-out-01",
+              "block": {
+                "type": "prose",
+                "title": "Don't copy the famous",
+                "md": "The two designs are bad at opposite things. Copying is bad for an author with many followers. Asking is bad for a reader with many openings. So use each where it is good.\n\n**An ordinary author's post is copied** to the followers' pages. **A famous author's post is only saved.** When a reader opens the tab, the app reads the ready-made page, then asks for the latest posts of each famous author that reader follows, and merges the two, newest first."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-leave-the-famous-out-11",
+              "block": {
+                "type": "compare",
+                "title": "Three designs for one page",
+                "columns": [
+                  "",
+                  "Ask at opening",
+                  "Copy at posting",
+                  "Both"
+                ],
+                "rows": [
+                  [
+                    "One opening costs",
+                    "40 look-ups",
+                    "1 read",
+                    "1 read + 1 per famous author"
+                  ],
+                  [
+                    "Ines's post costs",
+                    "1 write",
+                    "900,000 writes",
+                    "1 write"
+                  ],
+                  [
+                    "An ordinary post",
+                    "1 write",
+                    "about 400 writes",
+                    "about 400 writes"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-leave-the-famous-out-12",
+              "block": {
+                "type": "prose",
+                "md": "Say 10 authors are famous, and a reader follows two of them. So an opening is 3 reads. The two extra ones ask for the same two lists that hundreds of thousands of others ask for, which you know as a hot key: keep a copy of *Ines's latest* close, as in *Hot keys and the thundering herd*."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-leave-the-famous-out-13",
+              "block": {
+                "type": "prose",
+                "md": "This mixture is often called a **hybrid**. Now write it."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-write-the-two-halves-01",
+              "block": {
+                "type": "prose",
+                "title": "Write the two halves",
+                "md": "The program on the right plays Bookbay's page store with a thousand readers, all of whom follow **ines**. It copies every post to every follower, so one post of hers costs 1,000 writes. **Run it** and see.\n\nThe comments at the top of the program say what the store can do. Then change the two functions:\n\n1. In `post`, copy only if the author has at most `BIG` followers.\n2. In `page`, add the latest posts of every followed author who has more than `BIG`. Each post must show once, newest first."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-write-the-two-halves-11",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-hybrid",
+                "lang": "python",
+                "code": "from pages import Store\n\nBIG = 500    # more followers than this: do not copy\n\n# The store can:\n#   save_post(author, number)   record a post\n#   followers(author)           who follows\n#   follower_count(author)      how many follow\n#   add_to_page(reader, number) one write\n#   read_page(reader)           post numbers: one read\n#   follows(reader)             authors followed\n#   latest(author)              their posts: one read\n\ndef post(store, author, number):\n    store.save_post(author, number)\n    for reader in store.followers(author):\n        store.add_to_page(reader, number)\n\ndef page(store, reader):\n    numbers = store.read_page(reader)\n    return sorted(numbers, reverse=True)[:10]\n\n\nstore = Store()\npost(store, \"author7\", 1)\nprint(\"copies for author7's post:\", store.writes)\nstore.writes = 0\npost(store, \"ines\", 2)\nprint(\"copies for Ines's post:\", store.writes)\nprint(\"r7's page:\", page(store, \"r7\"))\n",
+                "given": [
+                  {
+                    "name": "pages.py",
+                    "note_md": "Plays the posts, the follows and the page store, and counts writes and reads. It is not a database.",
+                    "code": "\"\"\"Bookbay's Following page, PLAYED in one small file. It is not a database: no network, no queue.\nA thousand readers each follow five authors, and every one of them follows Ines Vale too.\nThe store counts what your program costs: writes to ready-made pages, and reads.\"\"\"\n\n\nclass Store:\n    def __init__(self):\n        self.follow_list = {f\"r{i}\": [f\"author{(i + k) % 100}\" for k in range(5)] + [\"ines\"]\n                            for i in range(1000)}\n        self.fan_list = {}\n        for reader, authors in self.follow_list.items():\n            for author in authors:\n                self.fan_list.setdefault(author, []).append(reader)\n        self.by_author = {}          # the record: each author's posts\n        self.pages = {}              # ready-made pages: post numbers only\n        self.writes = 0              # writes to ready-made pages\n        self.reads = 0               # reads\n\n    def follows(self, reader):\n        \"\"\"The authors this reader follows (kept with the reader: costs nothing here).\"\"\"\n        return self.follow_list[reader]\n\n    def followers(self, author):\n        return self.fan_list.get(author, [])\n\n    def follower_count(self, author):\n        \"\"\"A number kept beside the author: costs nothing.\"\"\"\n        return len(self.fan_list.get(author, []))\n\n    def save_post(self, author, number):\n        self.by_author.setdefault(author, []).append(number)\n\n    def latest(self, author):\n        \"\"\"That author's post numbers. One read.\"\"\"\n        self.reads += 1\n        return self.by_author.get(author, [])[-10:]\n\n    def add_to_page(self, reader, number):\n        \"\"\"One write.\"\"\"\n        self.writes += 1\n        self.pages.setdefault(reader, []).append(number)\n\n    def read_page(self, reader):\n        \"\"\"The post numbers on the reader's ready-made page. One read.\"\"\"\n        self.reads += 1\n        return list(self.pages.get(reader, []))\n"
+                  }
+                ],
+                "check": {
+                  "tests": [
+                    {
+                      "id": "small",
+                      "name": "An ordinary post is copied to the followers",
+                      "code": "s = Store()\npost(s, \"author7\", 1)\nassert s.writes == s.follower_count(\"author7\"), \"author7 has about 50 followers, well under BIG. Copy this post to each of their pages when it is posted.\"\n"
+                    },
+                    {
+                      "id": "big",
+                      "name": "A post by someone with many followers is copied to nobody",
+                      "code": "s = Store()\npost(s, \"ines\", 2)\nassert s.writes == 0, \"Ines has 1,000 followers, more than BIG, and her post was still copied. In post(), look at store.follower_count(author) before copying.\"\ns.fan_list[\"otto\"] = [f\"r{i}\" for i in range(600)]\ns.writes = 0\npost(s, \"otto\", 9)\nassert s.writes == 0, \"Otto has just passed BIG too, and his post was copied. Decide by the number of followers, not by the name.\"\n"
+                    },
+                    {
+                      "id": "right",
+                      "name": "The page still shows every post",
+                      "code": "s = Store()\npost(s, \"author7\", 1)\npost(s, \"ines\", 2)\ngot = page(s, \"r7\")\nassert 2 in got, \"Ines's post is not on r7's page. Nobody copied it, so page() has to fetch it: store.latest(author) for each big author the reader follows.\"\nassert got == [2, 1], f\"r7 follows author7 and Ines, so the page should be [2, 1], newest first. It is {got}.\"\n"
+                    },
+                    {
+                      "id": "cheap",
+                      "name": "Opening a page asks only what it must",
+                      "code": "s = Store()\nfor i, a in enumerate(s.follows(\"r7\")):\n    post(s, a, i)\ns.reads = 0\npage(s, \"r7\")\nassert s.reads <= 2, f\"Opening r7's page took {s.reads} reads. It needs one for the ready-made page and one for each BIG author r7 follows, here just Ines.\"\n"
+                    },
+                    {
+                      "id": "once",
+                      "name": "No post shows twice",
+                      "code": "s = Store()\ns.save_post(\"ines\", 3)\ns.add_to_page(\"r7\", 3)\ngot = page(s, \"r7\")\nassert got.count(3) == 1, \"Post 3 was copied before Ines passed BIG, and your page() fetched it again. Each number must show once.\"\n"
+                    }
+                  ]
+                },
+                "solution": "from pages import Store\n\nBIG = 500    # more followers than this: do not copy\n\n# The store can:\n#   save_post(author, number)   record a post\n#   followers(author)           who follows\n#   follower_count(author)      how many follow\n#   add_to_page(reader, number) one write\n#   read_page(reader)           post numbers: one read\n#   follows(reader)             authors followed\n#   latest(author)              their posts: one read\n\ndef post(store, author, number):\n    store.save_post(author, number)\n    if store.follower_count(author) <= BIG:\n        for reader in store.followers(author):\n            store.add_to_page(reader, number)\n\ndef page(store, reader):\n    numbers = store.read_page(reader)\n    for author in store.follows(reader):\n        if store.follower_count(author) > BIG:\n            numbers = numbers + store.latest(author)\n    return sorted(set(numbers), reverse=True)[:10]\n\n\nstore = Store()\npost(store, \"author7\", 1)\nprint(\"copies for author7's post:\", store.writes)\nstore.writes = 0\npost(store, \"ines\", 2)\nprint(\"copies for Ines's post:\", store.writes)\nprint(\"r7's page:\", page(store, \"r7\"))\n",
+                "success_md": "An ordinary post is copied, a famous one is saved once, and an opening costs two reads here instead of six look-ups."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-where-famous-starts-01",
+              "block": {
+                "type": "prose",
+                "title": "Where does famous start?",
+                "md": "Somebody suggests 100,000 followers, because it is round. A line is better drawn from a **promise**. The team's promise is: *a new post is on your followers' pages within 5 seconds.*\n\nThe store takes 20,000 writes a second, and 2,000 are busy with ordinary posts."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-where-famous-starts-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-line",
+                "form": "number",
+                "prompt_md": "What is the largest number of followers whose post can still be copied within the 5 seconds?",
+                "spec": {
+                  "typed": true,
+                  "answer": 90000,
+                  "unit": "followers",
+                  "rel_tolerance": 0.01,
+                  "common_wrong": [
+                    {
+                      "value": 100000,
+                      "why_md": "That gives the post the whole store for 5 seconds. Part of it is already busy."
+                    },
+                    {
+                      "value": 18000,
+                      "why_md": "That is what one second can take. The promise allows five."
+                    },
+                    {
+                      "value": 3600,
+                      "why_md": "Multiply what is free each second by the seconds you have, rather than dividing."
+                    }
+                  ]
+                },
+                "explain_md": "18,000 spare writes a second × 5 s = 90,000 followers."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-where-famous-starts-04",
+              "block": {
+                "type": "prose",
+                "md": "**90,000.** Authors above it are read at opening, so the round 100,000 would break the promise for a few of them. The line is a setting: a bigger page store raises it, a stricter promise lowers it. It is also tight, because two authors near the line posting together need twice the time, so a team would set it lower, say 50,000."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-the-page-is-a-copy-01",
+              "block": {
+                "type": "prose",
+                "title": "The ready-made page is only a copy",
+                "md": "The posts and the follows are the **record**: what really happened. A ready-made page is a copy made from them, and that decides how to treat it.\n\n**It holds numbers, not text.** The words of each post are read by number when the page is shown. So an edited post shows its new words everywhere, and a deleted one is simply not found and is left out. Nobody has to visit 400 pages to remove it.\n\n**Unfollowing** doesn't need a sweep either: the app can drop, at opening, posts from authors you no longer follow."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-the-page-is-a-copy-11",
+              "block": {
+                "type": "prose",
+                "md": "**If a page is lost, make it again.** Ask for the newest posts of the authors that reader follows: the first design, fan-out on read. It was never thrown away. It builds new readers' pages too, and pages of people who were away so long that Bookbay stopped filling theirs."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-the-page-is-a-copy-12",
+              "block": {
+                "type": "prose",
+                "md": "So the order of decisions is: ask at opening; when openings × follows grows too large, copy at posting; for the few with huge followings, don't. Each step was forced by a number."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-the-page-is-a-copy-13",
+              "block": {
+                "type": "prose",
+                "md": "One made copy has now needed a keeper: the worker. Bookbay has another, the search box's index, and it has just shown somebody last week's price. That is *Change data capture and the outbox pattern*."
               }
             },
             {
               "id": "blk-sd-fan-out-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "Which account needs fan-out on read: 300 followers or 50 million? Why does it save write work?",
+                "ask": "A feed is slow to open. Which two numbers do you ask for before you copy posts onto pages?",
                 "points": [
-                  "Fan-out on write: one write per follower, so each read is one lookup.",
-                  "Fan-out on read: one write per post, but each read fetches from every followee.",
-                  "Hybrid: write for ordinary accounts, read for celebrities, merged when the timeline opens."
+                  "Ask at opening while openings × authors followed is small: one copy of everything, nothing to keep right.",
+                  "Copy at posting when reads dwarf writes; the price is a write per follower.",
+                  "For huge followings, don't copy: merge at opening. Draw the line from a promise and the store's spare writes."
                 ],
-                "pitfall": "Neither design is free: the cost moves between writes and reads. Choose by follower counts and the read-to-write ratio.",
-                "formula": "timeline writes per second = posts per second × average followers"
+                "pitfall": "Choosing by the average follower count. One author with 900,000 decides the design."
               }
             },
             {
@@ -824,8 +1405,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "What unfollowing costs each design",
-                "md": "With fan-out on read, unfollowing is easy: the next read stops fetching from that account. With fan-out on write, the unfollowed account's post ids are already in the timeline. Remove them, or filter them out when the timeline is read. Many designs filter at read time, because deleting from a precomputed list is extra work."
+                "title": "Ranking",
+                "md": "If the page is sorted by what a reader is likely to enjoy and not by time, the ready-made list holds candidates, and the order is worked out at opening. The same two designs still decide where candidates come from."
               }
             },
             {
@@ -833,8 +1414,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Memory for precomputed timelines",
-                "md": "Fan-out on write keeps a list of recent post ids per user. Keep 800 ids of 8 bytes each: 6,400 bytes per user. For 300 million users that is 300,000,000 × 6,400 bytes, about 1.9 TB. It is held in a cache or fast key-value store, so memory is part of the price of cheap reads."
+                "title": "Readers who never come",
+                "md": "Writing 400 pages for a post is wasted on followers who haven't opened the app for months. Many systems keep pages only for recent readers and rebuild a sleeper's page, by asking, when they return."
               }
             },
             {
@@ -842,8 +1423,17 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Picking the follower limit",
-                "md": "Choose the limit so one post's write burst stays short. At 1,000,000 writes per second, a 1 million follower account takes about 1 second and an 80 million one takes 80 seconds. In an interview, state the limit, show this arithmetic, and say the number is tuned from measured follower counts."
+                "title": "A follow that is new",
+                "md": "Someone follows an author today. Their ready-made page has none of that author's older posts. Fetch a few at the moment of following, or accept that the page fills from now on."
+              }
+            },
+            {
+              "id": "blk-sd-fan-out-deeper4-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Paging",
+                "md": "*Load more* asks for posts older than the last number shown, as in the cursor of *API design*. A ready-made page keeps only so many; past its end, ask the record."
               }
             }
           ]
