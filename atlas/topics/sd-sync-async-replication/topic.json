@@ -1,408 +1,926 @@
 {
-  "hook": {
-    "md": "A user saves a profile. The leader stores it in 2 ms, then copies it to a follower in another region (80 ms round trip time). The leader may reply \"saved\" before the follower confirms, or after. If it waits for the follower's confirmation, how long does the user wait?",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-sync-wait",
-      "form": "number",
-      "prompt_md": "If the leader waits for the follower's confirmation, how long does the user wait?",
-      "spec": {
-        "min": 0,
-        "max": 200,
-        "step": 2,
-        "unit": "ms",
-        "start": 40,
-        "answer": 82,
-        "tolerance": 6
-      },
-      "explain_md": "The leader stores the write (2 ms), then waits one round trip to the follower (80 ms). 2 + 80 = 82 ms, ignoring the follower's own small write time."
-    }
-  },
-  "answer": "**Synchronous replication** makes the leader wait for follower acknowledgments before telling the client its write succeeded. **Asynchronous replication** answers the client at once and copies the write to followers afterwards.",
-  "flow": [
+  "schema": "adhy.topic/2",
+  "id": "sd-sync-async-replication",
+  "version": 2,
+  "title": "Synchronous vs asynchronous replication",
+  "size": "standard",
+  "est_min": 27,
+  "kcs": [
     {
-      "id": "s-same-write-two-ways",
-      "kind": "example",
-      "title": "The same write, answered two ways",
-      "md": "Synchronous, in order:\n\n1. The client sends the write to the leader.\n2. The leader stores it (2 ms) and copies it to the follower.\n3. The follower stores it and sends an **acknowledgment**: a reply saying its copy is safe.\n4. The leader tells the client \"saved\": 82 ms in all.\n\nAsynchronous skips the wait: \"saved\" comes after 2 ms, and the copy follows later.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-sync-write",
-        "kind": "sequence",
-        "title": "One synchronous write",
-        "alt": "The client sends a write to the leader. The leader stores it and copies it to the follower. The follower replies with an acknowledgment. Only then does the leader tell the client the write is saved.",
-        "spec": {
-          "participants": [
-            {
-              "id": "c",
-              "label": "Client"
-            },
-            {
-              "id": "l",
-              "label": "Leader",
-              "sub": "2 ms to store"
-            },
-            {
-              "id": "f",
-              "label": "Follower",
-              "sub": "80 ms round trip"
-            }
-          ],
-          "messages": [
-            {
-              "from": "c",
-              "to": "l",
-              "label": "write",
-              "step": 1
-            },
-            {
-              "from": "l",
-              "to": "f",
-              "label": "copy the write",
-              "step": 2
-            },
-            {
-              "from": "f",
-              "to": "l",
-              "kind": "reply",
-              "label": "acknowledgment",
-              "step": 3
-            },
-            {
-              "from": "l",
-              "to": "c",
-              "kind": "reply",
-              "label": "saved",
-              "step": 4
-            }
-          ]
-        }
-      }
+      "id": "kc-async-replication",
+      "version": 2,
+      "statement": "With asynchronous replication the leader says 'saved' before a follower has the change, so a leader that dies takes the latest saved changes with it."
     },
     {
-      "id": "s-count-lost-writes",
-      "kind": "worked",
-      "title": "Count the writes an async leader can lose",
-      "md": "Asynchronous replies first and copies later, so a dying leader takes its unreplicated writes with it.",
-      "block": {
-        "type": "worked_example",
-        "title": "Writes lost by an asynchronous leader",
-        "problem_md": "The leader takes 5,000 writes per second. It dies with 2 seconds of writes not yet copied. How many writes are lost?",
-        "steps": [
-          {
-            "md": "Lost writes = write rate × seconds not yet copied.",
-            "why_md": "Anything already copied before the crash survives on a follower."
-          },
-          {
-            "md": "5,000 × 2 = **10,000 writes** that clients were told were saved, but only the dead leader held."
-          }
-        ],
-        "answer_md": "10,000 writes are lost for a 2-second gap."
-      },
-      "turn": {
-        "type": "turn",
-        "id": "tn-lost-writes",
-        "form": "fill",
-        "prompt_md": "Same leader, new gap. Finish the sentence.",
-        "spec": {
-          "text": "With 3 seconds not yet copied, the leader loses {{1}} writes.",
-          "blanks": [
-            {
-              "id": "1",
-              "answer": "15,000",
-              "options": [
-                "10,000",
-                "15,000",
-                "20,000"
-              ]
-            }
-          ]
-        },
-        "explain_md": "5,000 × 3 = 15,000. The loss grows with the write rate and with how far the copies lag behind."
-      }
+      "id": "kc-sync-replication",
+      "version": 3,
+      "statement": "With synchronous replication 'saved' waits for a named number of copies; it costs a round trip, can stall when the follower is silent, and protects only if the takeover picks a copy that has the change."
     },
     {
-      "id": "s-wait-costs-latency",
-      "kind": "explain",
-      "title": "Waiting buys safety and costs speed",
-      "md": "Every synchronous write is as slow as its slowest required acknowledgment. If a required follower is down, writes stall until it returns.\n\nThe safety gain also needs a durable copy to survive, and failover to promote a follower that has it.",
-      "block": {
-        "type": "compare",
-        "title": "Synchronous or asynchronous",
-        "columns": [
-          "",
-          "Synchronous",
-          "Asynchronous"
-        ],
-        "rows": [
-          [
-            "Write latency",
-            "82 ms: waits for the follower",
-            "2 ms: replies at once"
-          ],
-          [
-            "Leader dies",
-            "Acknowledged writes can be kept",
-            "Unreplicated writes are lost"
-          ],
-          [
-            "A follower is down",
-            "Writes stall",
-            "Writes carry on"
-          ]
-        ]
-      }
-    },
-    {
-      "id": "s-sort-the-writes",
-      "kind": "try",
-      "title": "Sort the writes by what loss costs",
-      "md": "Decide by what losing one acknowledged write would cost.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-sort-writes",
-        "form": "sort",
-        "prompt_md": "Sort each write by the replication it needs.",
-        "spec": {
-          "buckets": [
-            {
-              "id": "sync",
-              "label": "Wait for a follower"
-            },
-            {
-              "id": "async",
-              "label": "Reply at once"
-            }
-          ],
-          "items": [
-            {
-              "id": "a",
-              "md": "A bank ledger entry",
-              "bucket": "sync",
-              "why_md": "Losing an acknowledged entry means lost money, so the extra wait is worth it."
-            },
-            {
-              "id": "b",
-              "md": "A post's like count",
-              "bucket": "async",
-              "why_md": "One lost like costs little; fast replies matter more."
-            },
-            {
-              "id": "c",
-              "md": "A paid order's confirmation",
-              "bucket": "sync",
-              "why_md": "The customer has paid, so the record must survive a leader failure."
-            },
-            {
-              "id": "d",
-              "md": "A page-view counter",
-              "bucket": "async",
-              "why_md": "A few lost views barely change the total, and writes stay fast."
-            }
-          ]
-        },
-        "explain_md": "Ask what losing one acknowledged write costs. Money records justify the wait; counters do not."
-      }
-    },
-    {
-      "id": "s-one-sync-rest-async",
-      "beside": "s-wait-costs-latency",
-      "kind": "explain",
-      "title": "Many systems wait for only one follower",
-      "md": "Waiting for every follower lets one slow follower slow every write. A common compromise is to wait for one follower and copy to the rest afterwards. Each acknowledged write is then on two nodes.",
-      "block": {
-        "type": "callout",
-        "kind": "production",
-        "title": "If the one synchronous follower dies",
-        "md": "Writes would stall. Systems either promote another follower to the synchronous role or fall back to asynchronous, which gives up the extra safety."
-      }
+      "id": "kc-leader-loss",
+      "version": 2,
+      "statement": "A dead leader and a cut wire look alike, so a follower does not promote itself; the takeover leaves a gap with no writes, and an old leader that returns must not take writes."
     }
   ],
-  "recap": {
-    "ask": "A leader dies right after telling a client \"saved\". Under which replication is that write at risk, and why?",
-    "points": [
-      "Synchronous waits for follower acknowledgments: slower writes, and writes stall if a required follower is down.",
-      "Asynchronous replies at once: fast writes, but unreplicated writes are lost if the leader dies.",
-      "Lost writes = write rate × seconds not yet copied."
-    ],
-    "pitfall": "Waiting for a follower protects a write only if failover promotes a follower that has it. A lagging replica loses it anyway.",
-    "formula": "lost writes = writes per second × seconds not yet copied"
-  },
-  "deeper": [
-    {
-      "title": "Why the wait protects only some failovers",
-      "md": "An acknowledgment is a promise that the copy is **durable**: stored where it survives a restart, such as on disk. Even then, the write is safe only if a replica holding it is promoted. If failover picks a follower that missed the write, the acknowledged write is gone from the new leader. That is why the failover rule matters as much as the wait."
-    },
-    {
-      "title": "The interview sentence",
-      "md": "Say the trade-off in one breath: asynchronous replication gives low write latency but can lose the latest writes if the leader dies; synchronous replication protects acknowledged writes but makes each write wait, and stalls writes when a required follower is down. Then name the data: money needs the wait, likes do not."
-    }
+  "mode_hint": "prediction",
+  "mode": "prediction",
+  "requires": [
+    "sd-replication-leader-follower"
   ],
-  "visual_fit": {
-    "kind": "sequence",
-    "why": "The difference is who replies to whom, and when; a sequence shows the leader waiting for the follower."
-  },
-  "glossary": [
-    {
-      "term": "synchronous replication",
-      "md": "The leader acknowledges a write to the client only after the required followers have acknowledged it."
-    },
-    {
-      "term": "asynchronous replication",
-      "md": "The leader acknowledges a write to the client at once and sends it to followers afterwards."
-    },
-    {
-      "term": "acknowledgment",
-      "md": "A reply saying a write has been received and stored."
-    }
+  "suggests": [
+    "sd-latency-numbers"
+  ],
+  "confusable_with": [
+    "sd-replication-lag"
+  ],
+  "introduces": [
+    "asynchronous replication",
+    "synchronous replication"
+  ],
+  "uses": [
+    "leader-follower replication"
   ],
   "misconceptions": [
     {
       "id": "mc-sync-always-safe",
-      "statement": "Synchronous replication guarantees no acknowledged write is ever lost, whatever happens.",
+      "statement": "With synchronous replication nothing confirmed can ever be lost.",
       "tags": [
         "kc-sync-replication"
       ]
     },
     {
       "id": "mc-async-loses-everything",
-      "statement": "With asynchronous replication, a leader failure loses all the data.",
+      "statement": "With asynchronous replication a dead leader takes all the data with it.",
       "tags": [
         "kc-async-replication"
       ]
     },
     {
       "id": "mc-sync-waits-for-all",
-      "statement": "Synchronous replication always means waiting for every follower.",
+      "statement": "Synchronous replication means waiting for every follower.",
       "tags": [
         "kc-sync-replication"
       ]
+    },
+    {
+      "id": "mc-silence-means-dead",
+      "statement": "A leader that stops answering a watcher has stopped working.",
+      "tags": [
+        "kc-leader-loss"
+      ]
     }
   ],
-  "anticipated_doubts": [
+  "glossary": [
     {
-      "id": "d-async-loses-all",
-      "beat": "b-lesson",
-      "question": "Does async replication lose all my data when the leader dies?",
-      "match": [
-        "lose all",
-        "lose everything",
-        "all my data",
-        "leader dies"
-      ],
-      "answer_md": "No. Only the writes not yet copied are lost. Everything already on a follower survives.",
-      "deeper_md": "How much is at risk depends on the copy delay and the write rate: 5,000 writes per second with a 2-second gap risks 10,000 writes.",
-      "bridge": {
-        "kind": "worked-example",
-        "title": "What survives",
-        "md": "The leader holds writes 1 to 1,000. Followers have received 1 to 940. If the leader dies, 940 writes survive and 60 are lost.",
-        "verify": {
-          "id": "q-br-async-loses-all",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-async-replication"
-          ],
-          "prompt_md": "Followers hold writes 1 to 940. The leader had acknowledged 1,000 writes under asynchronous replication, then dies. How many writes are lost?",
-          "options": [
-            {
-              "id": "a",
-              "md": "60",
-              "correct": true,
-              "why_md": "Right: only writes 941 to 1,000 never reached a follower."
-            },
-            {
-              "id": "b",
-              "md": "1,000",
-              "correct": false,
-              "why_md": "That would mean followers hold nothing, but they hold 940 writes."
-            }
-          ]
-        }
-      }
+      "term": "asynchronous replication",
+      "md": "The leader answers *saved* first and sends the change to the followers afterwards."
     },
     {
-      "id": "d-sync-follower-down",
-      "beat": "b-lesson",
-      "question": "What happens to writes when the synchronous follower is down?",
-      "match": [
-        "follower is down",
-        "follower down",
-        "sync follower",
-        "writes stall"
-      ],
-      "answer_md": "The leader cannot collect the acknowledgment it needs, so it cannot tell clients \"saved\". Writes stall until the follower returns, another follower takes over, or the system falls back to asynchronous.",
-      "deeper_md": "Falling back keeps writes flowing but gives up the extra safety until the follower is back.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "Follower down, two setups",
-        "md": "Synchronous: the leader waits and writes stall. Asynchronous: the leader replies at once and writes carry on, and the follower catches up later.",
-        "verify": {
-          "id": "q-br-sync-follower-down",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-sync-replication"
-          ],
-          "prompt_md": "The one follower a leader must wait for goes down. What happens to new writes under synchronous replication?",
-          "options": [
-            {
-              "id": "a",
-              "md": "They stall until a required acknowledgment can arrive",
-              "correct": true,
-              "why_md": "Right: without the acknowledgment the leader cannot reply \"saved\"."
-            },
-            {
-              "id": "b",
-              "md": "They carry on as normal",
-              "correct": false,
-              "why_md": "That describes asynchronous replication, which does not wait for followers."
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "d-why-not-always-sync",
-      "beat": "b-lesson",
-      "question": "If sync is safer, why not use it for everything?",
-      "match": [
-        "always sync",
-        "why not sync",
-        "everything sync",
-        "cost of sync"
-      ],
-      "answer_md": "Each write waits for the slowest required acknowledgment, and a down follower can stall writes. For data where a lost write is cheap, such as likes, that cost buys little.",
-      "deeper_md": "A follower in another region adds a full round trip, such as 80 ms, to every write.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "The price of waiting",
-        "md": "Local write: 2 ms. Waiting for a follower 80 ms away: 82 ms, forty-one times slower, for every write.",
-        "verify": {
-          "id": "q-br-why-not-always-sync",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-sync-replication"
-          ],
-          "prompt_md": "A write takes 2 ms locally and the follower is 80 ms away. How much slower is a synchronous write than an asynchronous one?",
-          "options": [
-            {
-              "id": "a",
-              "md": "About 41 times (82 ms against 2 ms)",
-              "correct": true,
-              "why_md": "Right: 82 ÷ 2 = 41."
-            },
-            {
-              "id": "b",
-              "md": "About the same",
-              "correct": false,
-              "why_md": "That ignores the 80 ms round trip the leader waits for."
-            }
-          ]
-        }
-      }
+      "term": "synchronous replication",
+      "md": "The leader answers *saved* only once a follower it waits for says it has the change."
     }
+  ],
+  "format": "protocol-stepper",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-order",
+      "form": "pick",
+      "prompt_md": "In *Replication and leader-follower setups*, why does a follower end up with the same data as the leader?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "It makes the leader's changes in the leader's order",
+            "why_md": "Yes. Same start, same changes, same order.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "It asks the leader for the whole database every hour",
+            "why_md": "Far too much to send; only the changes travel."
+          },
+          {
+            "id": "c",
+            "md": "It takes the newest version of every row by the clock",
+            "why_md": "Clocks can't be trusted for that; the list gives the order."
+          }
+        ]
+      },
+      "explain_md": "The numbered list gives the order."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-timeout",
+      "form": "pick",
+      "prompt_md": "A program asks a database to save an order, and no answer comes back. What does the program know?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "The order was not saved, so it is safe to send it anew",
+            "why_md": "It may have been saved, and the answer lost on the way."
+          },
+          {
+            "id": "b",
+            "md": "The order was saved, since the database got the request",
+            "why_md": "The database may have stopped before writing it."
+          },
+          {
+            "id": "c",
+            "md": "Nothing for certain: it may or may not have been saved",
+            "why_md": "Yes, so try again with the same order ID.",
+            "correct": true
+          }
+        ]
+      },
+      "explain_md": "No answer is not a no."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-eight-receipts",
+      "title": "Eight receipts, no orders",
+      "sitting": {
+        "title": "When the leader dies",
+        "recap": {
+          "ask": "What does a customer's 'placed' promise, with each choice?",
+          "points": [
+            "Without waiting: the leader alone has it.",
+            "With waiting: a follower has it too, at the cost of a round trip.",
+            "A follower that has it on disk may not show it yet."
+          ],
+          "pitfall": "Saying 'we have a copy, so we lose nothing'."
+        }
+      },
+      "md": "It is a Friday evening again, a month later, and this time Bookbay has a follower. At 19:00 the leader's machine dies. The follower takes over, and after about a minute the shop is selling again. A good evening, it seems.\n\nThen the support inbox fills. **Eight** customers write that they paid and were told *Order placed*, and they have the receipts to show it. The shop looks for their orders and finds nothing. Nobody made a mistake during the takeover, and the follower had every change that it was ever sent. (Bookbay and its figures are invented.)\n\nSo where did the orders go? To find out, look at everything that happens between a customer pressing *Buy* and reading *Order placed*."
+    },
+    {
+      "id": "s-what-leader-did",
+      "title": "What the leader did, in order",
+      "md": "One order, on the leader and its follower, as Bookbay ran it. Press **Next message** and notice who has the order at each moment.",
+      "introduces": [
+        "asynchronous replication"
+      ],
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-async",
+          "kind": "sequence",
+          "title": "One order, as Bookbay ran it",
+          "alt": "The customer places an order. The leader writes it to disk and answers 'order placed'. Then it sends the change to the follower, which writes it to disk and applies it.",
+          "spec": {
+            "participants": [
+              {
+                "id": "cu",
+                "label": "Customer"
+              },
+              {
+                "id": "ld",
+                "label": "Leader"
+              },
+              {
+                "id": "fw",
+                "label": "Follower"
+              }
+            ],
+            "messages": [
+              {
+                "from": "cu",
+                "to": "ld",
+                "label": "place order"
+              },
+              {
+                "from": "ld",
+                "kind": "note",
+                "label": "writes it to disk"
+              },
+              {
+                "from": "ld",
+                "to": "cu",
+                "label": "order placed",
+                "kind": "reply"
+              },
+              {
+                "from": "ld",
+                "to": "fw",
+                "label": "the change"
+              },
+              {
+                "from": "fw",
+                "kind": "note",
+                "label": "writes it to disk"
+              },
+              {
+                "from": "fw",
+                "kind": "note",
+                "label": "applies it"
+              }
+            ]
+          },
+          "start": 1
+        },
+        {
+          "type": "prose",
+          "md": "The leader answered the customer and only then sent the change on. It did not wait for the follower. This is **asynchronous replication**. It is quick, and it is what many databases do unless somebody says otherwise: \"PostgreSQL streaming replication is asynchronous by default.\""
+        }
+      ]
+    },
+    {
+      "id": "s-put-the-crash",
+      "title": "Put the crash into the picture",
+      "md": "The leader can die at any moment. Choose a moment below, and **say what you expect before you look**. *Told* means the customer read *Order placed*. *Unanswered* means they never heard back.",
+      "layout": "wide",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-async-faults",
+          "kind": "sequence",
+          "title": "When does the leader die?",
+          "alt": "The same order. Four places are offered for the leader to die: before writing it, after writing but before answering, after answering but before sending, and after the follower has it.",
+          "spec": {
+            "participants": [
+              {
+                "id": "cu",
+                "label": "Customer"
+              },
+              {
+                "id": "ld",
+                "label": "Leader"
+              },
+              {
+                "id": "fw",
+                "label": "Follower"
+              }
+            ],
+            "messages": [
+              {
+                "from": "cu",
+                "to": "ld",
+                "label": "place order"
+              },
+              {
+                "from": "ld",
+                "kind": "note",
+                "label": "writes it to disk"
+              },
+              {
+                "from": "ld",
+                "to": "cu",
+                "label": "order placed",
+                "kind": "reply"
+              },
+              {
+                "from": "ld",
+                "to": "fw",
+                "label": "the change"
+              },
+              {
+                "from": "fw",
+                "kind": "note",
+                "label": "writes it to disk"
+              },
+              {
+                "from": "fw",
+                "kind": "note",
+                "label": "applies it"
+              }
+            ],
+            "faults": {
+              "prompt_md": "Pick a moment for the leader to die. Then say two things: was the customer told *Order placed*, or left unanswered? And is the order on the new leader?",
+              "outcomes": [
+                "told, it's there",
+                "told, it's gone",
+                "unanswered, it's there",
+                "unanswered, not there"
+              ],
+              "ok": "told, it's there",
+              "predict": true,
+              "points": [
+                {
+                  "id": "a",
+                  "kind": "crash",
+                  "at": "ld",
+                  "after": 1,
+                  "label": "Dies before writing it",
+                  "outcome": "unanswered, not there",
+                  "md": "Nothing was written and nothing promised. The customer sees an error and may try again.",
+                  "skip": [
+                    2,
+                    3,
+                    4,
+                    5,
+                    6
+                  ]
+                },
+                {
+                  "id": "b",
+                  "kind": "crash",
+                  "at": "ld",
+                  "after": 2,
+                  "label": "Dies after writing, before answering",
+                  "outcome": "unanswered, not there",
+                  "md": "The order is only on the dead machine. The customer heard nothing, so the program can send it again with the same order ID.",
+                  "skip": [
+                    3,
+                    4,
+                    5,
+                    6
+                  ]
+                },
+                {
+                  "id": "c",
+                  "kind": "crash",
+                  "at": "ld",
+                  "after": 3,
+                  "label": "Dies after answering, before sending",
+                  "outcome": "told, it's gone",
+                  "md": "These are the eight. A receipt in the customer's hand, an order on a disk nobody can read, and a new leader that never heard of it.",
+                  "skip": [
+                    4,
+                    5,
+                    6
+                  ]
+                },
+                {
+                  "id": "d",
+                  "kind": "crash",
+                  "at": "ld",
+                  "after": 5,
+                  "label": "Dies after the follower has it",
+                  "outcome": "told, it's there",
+                  "md": "The change was on the follower's disk before the leader died. Promoted, the follower applies it, and the order is there."
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-wait-first",
+      "title": "Change the order of two steps",
+      "md": "Of those moments, one is the trouble: the customer was told *placed* while only the leader had the order. The others cost a retry at worst.\n\nSo swap two steps. The leader sends the change first, and answers the customer **only when the follower says it has it**. This is **synchronous replication**. Try the moments again, and watch for an ending you met before that now never comes up.",
+      "introduces": [
+        "synchronous replication"
+      ],
+      "layout": "wide",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-sync-faults",
+          "kind": "sequence",
+          "title": "When does the leader die now?",
+          "alt": "The order is written by the leader, sent to the follower, written there, acknowledged, and only then is the customer told. Three places are offered for the leader to die.",
+          "spec": {
+            "participants": [
+              {
+                "id": "cu",
+                "label": "Customer"
+              },
+              {
+                "id": "ld",
+                "label": "Leader"
+              },
+              {
+                "id": "fw",
+                "label": "Follower"
+              }
+            ],
+            "messages": [
+              {
+                "from": "cu",
+                "to": "ld",
+                "label": "place order"
+              },
+              {
+                "from": "ld",
+                "kind": "note",
+                "label": "writes it to disk"
+              },
+              {
+                "from": "ld",
+                "to": "fw",
+                "label": "the change"
+              },
+              {
+                "from": "fw",
+                "kind": "note",
+                "label": "writes it to disk"
+              },
+              {
+                "from": "fw",
+                "to": "ld",
+                "label": "I have it",
+                "kind": "reply"
+              },
+              {
+                "from": "ld",
+                "to": "cu",
+                "label": "order placed",
+                "kind": "reply"
+              }
+            ],
+            "faults": {
+              "prompt_md": "Pick a moment for the leader to die. Then say two things: was the customer told *Order placed*, or left unanswered? And is the order on the new leader?",
+              "outcomes": [
+                "told, it's there",
+                "told, it's gone",
+                "unanswered, it's there",
+                "unanswered, not there"
+              ],
+              "ok": "told, it's there",
+              "predict": true,
+              "points": [
+                {
+                  "id": "a",
+                  "kind": "crash",
+                  "at": "ld",
+                  "after": 2,
+                  "label": "Dies before sending it",
+                  "outcome": "unanswered, not there",
+                  "md": "Nothing was promised. The program can try again.",
+                  "skip": [
+                    3,
+                    4,
+                    5,
+                    6
+                  ]
+                },
+                {
+                  "id": "b",
+                  "kind": "crash",
+                  "at": "ld",
+                  "after": 4,
+                  "label": "Dies after the follower has it",
+                  "outcome": "unanswered, it's there",
+                  "md": "The new leader has the order, and the customer heard nothing. They press Buy again. With the same order ID, the shop finds it already there and does not make a second.",
+                  "skip": [
+                    5,
+                    6
+                  ]
+                },
+                {
+                  "id": "c",
+                  "kind": "crash",
+                  "at": "ld",
+                  "after": 6,
+                  "label": "Dies after answering",
+                  "outcome": "told, it's there",
+                  "md": "Both machines had it before the customer heard a word."
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-the-price",
+      "title": "What waiting costs",
+      "md": "The ending that has gone is *told, it's gone*: no customer can now hold a receipt for an order that the new leader lacks. Two conditions stand behind that. The new leader must be the follower that had the order, and its disk must still be there.\n\nA request can still fail half-way, though. **No answer is not a no**: send it again with the same order ID.\n\nThe price is time. Saving an order takes the leader 10 ms. To hear back from a follower in the same building adds about 1 ms, and from a follower at a second site, far away, about 30 ms. No setting makes the wait shorter than the trip there and back.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Where 'placed' can be said",
+          "columns": [
+            "Say 'placed' when",
+            "Saving takes",
+            "If the leader dies"
+          ],
+          "rows": [
+            [
+              "the leader has it",
+              "10 ms",
+              "the last moment's orders are gone"
+            ],
+            [
+              "a follower next door has it",
+              "11 ms",
+              "kept, if that one takes over"
+            ],
+            [
+              "a follower at a second site has it",
+              "40 ms",
+              "kept, even if the building burns, if that one takes over"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Not waiting saves 1 ms here. It costs the orders that the follower had not heard of when the leader died. At Bookbay's busiest, 40 orders a second and a follower 0.2 s behind, that is about **8 orders**. It is what happened on Friday."
+        }
+      ]
+    },
+    {
+      "id": "s-saved-not-shown",
+      "title": "Three things 'it has it' can mean",
+      "md": "\"The follower has it\" is not one thing. The follower may have **received** the line. It may have **written it to its disk**, so that it survives a restart. Or it may have **applied** it, so that somebody who asks the follower actually sees it.\n\nWaiting until it is on the follower's disk protects the order. It does not promise that a reader who asks the follower right now will see it.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-shown",
+          "kind": "sequence",
+          "title": "On disk, but not yet seen",
+          "alt": "The leader sends the change; the follower writes it to disk. A program asks the follower for the orders before the follower has applied the change, and is told there are none. Then the follower applies it.",
+          "spec": {
+            "participants": [
+              {
+                "id": "ld",
+                "label": "Leader"
+              },
+              {
+                "id": "fw",
+                "label": "Follower"
+              },
+              {
+                "id": "rd",
+                "label": "Reader"
+              }
+            ],
+            "messages": [
+              {
+                "from": "ld",
+                "to": "fw",
+                "label": "the change"
+              },
+              {
+                "from": "fw",
+                "kind": "note",
+                "label": "writes it to disk"
+              },
+              {
+                "from": "rd",
+                "to": "fw",
+                "label": "my orders?"
+              },
+              {
+                "from": "fw",
+                "to": "rd",
+                "label": "none yet",
+                "kind": "reply"
+              },
+              {
+                "from": "fw",
+                "kind": "note",
+                "label": "applies it"
+              }
+            ]
+          },
+          "start": 1
+        },
+        {
+          "type": "prose",
+          "md": "PostgreSQL has a setting for the last of the three, `remote_apply`: a commit then waits until those followers have applied it, so somebody who reads from them sees it."
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-price-next-screen",
+        "form": "pick",
+        "prompt_md": "A manager saves a new price on the leader. The screen beside them reads from the follower a moment later. Which rule makes sure that screen shows the new price?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Say 'saved' once the follower has written it to its disk",
+              "why_md": "It is safe there, but readers don't see it until it is applied."
+            },
+            {
+              "id": "b",
+              "md": "Say 'saved' once the follower has applied the change",
+              "why_md": "Yes. Only then can a reader of the follower see it.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "Say 'saved' once the leader has written it to its own disk",
+              "why_md": "The follower may not have heard of the price at all."
+            }
+          ]
+        },
+        "explain_md": "Safe on disk and visible to readers are two different moments."
+      }
+    },
+    {
+      "id": "s-follower-silent",
+      "title": "The follower goes silent",
+      "sitting": {
+        "title": "When the follower is the problem",
+        "recap_md": "The leader can say *placed* before or after a follower has the order. Waiting costs a round trip and keeps the order, if that follower takes over."
+      },
+      "md": "A careful colleague now says, *\"Then we always wait for the follower.\"* One ordinary evening the follower is restarted for an update. Nothing whatever is wrong with the leader.\n\nThe leader writes the order, sends the change and waits for *I have it*. It never comes. Every checkout waits, and then gives up. The shop has stopped selling, although its leader is healthy. At the average of 8 orders a second, about 480 checkouts fail in the first minute. PostgreSQL's documentation warns of exactly this: if a follower that it waits for crashes, the waiting saves may never finish.\n\nThe way out is to have **two** followers, and to wait for **either one** of them.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-any-one",
+          "kind": "sequence",
+          "title": "Wait for either of two",
+          "alt": "The leader sends the change to two followers. Follower A replies 'I have it', so the leader says 'order placed', although follower B is silent.",
+          "spec": {
+            "participants": [
+              {
+                "id": "cu",
+                "label": "Customer"
+              },
+              {
+                "id": "ld",
+                "label": "Leader"
+              },
+              {
+                "id": "fa",
+                "label": "Follower A"
+              },
+              {
+                "id": "fb",
+                "label": "Follower B"
+              }
+            ],
+            "messages": [
+              {
+                "from": "cu",
+                "to": "ld",
+                "label": "place order"
+              },
+              {
+                "from": "ld",
+                "to": "fa",
+                "label": "the change"
+              },
+              {
+                "from": "ld",
+                "to": "fb",
+                "label": "the change"
+              },
+              {
+                "from": "fb",
+                "kind": "note",
+                "label": "restarting: silent"
+              },
+              {
+                "from": "fa",
+                "to": "ld",
+                "label": "I have it",
+                "kind": "reply"
+              },
+              {
+                "from": "ld",
+                "to": "cu",
+                "label": "order placed",
+                "kind": "reply"
+              }
+            ]
+          }
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-why-not-both",
+        "form": "pick",
+        "prompt_md": "The colleague says, *\"Two followers! Let's wait for both, to be safer still.\"* What is wrong with that?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Waiting for two followers is something a database can't do",
+              "why_md": "Databases can be told to wait for two. The trouble is what happens when one dies."
+            },
+            {
+              "id": "b",
+              "md": "Then either one of them failing would stop every checkout",
+              "why_md": "Yes. Waiting for both is worse for staying open than waiting for one.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "A second follower adds no safety at all to the first",
+              "why_md": "It does: any confirmed order would be on two followers, not one."
+            },
+            {
+              "id": "d",
+              "md": "The leader would send the change at half the speed",
+              "why_md": "Sending to two costs little more. The wait is for the slower answer."
+            }
+          ]
+        },
+        "explain_md": "Waiting for more copies makes each order safer and each failure more painful."
+      },
+      "after_md": "Waiting for **any one of two** keeps the shop open when either follower dies, and every confirmed order is on at least one of them. The price is a second follower to pay for. When the takeover comes, pick the follower that has the most lines: it has every order the other one has.\n\n*\"Couldn't the leader give up waiting after a few seconds, and answer anyway?\"* It could, but for as long as the follower is silent you are back to not waiting, and nobody has been told."
+    },
+    {
+      "id": "s-four-writes",
+      "title": "Four writes, four choices",
+      "md": "Waiting is a choice, and many databases let you make it for each write. PostgreSQL's page says \"It is therefore possible, and useful, to have some transactions commit synchronously and others asynchronously.\"\n\nBookbay has four kinds of write: an **order** that takes payment, a written **review**, a **helpful** vote on a review, and **your place** in the book you are reading, saved every few seconds.\n\nTake the helpful vote together. Say *saved* as soon as the leader has it: if the leader dies just after, one vote is missing from a count, and nobody would ever notice, so it isn't worth making anyone wait.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-four-writes",
+        "form": "open",
+        "prompt_md": "Now decide the other three: the order, the review and your place. One line for each is enough: when is it *saved*, and what would a crash just afterwards lose?",
+        "spec": {
+          "lines": 4,
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "The order waits until a follower has it, and you say what that protects."
+            },
+            {
+              "id": "r2",
+              "md": "The order waits for either of two followers, so that one restarting does not stop checkouts."
+            },
+            {
+              "id": "r3",
+              "md": "Your place may be saved on the leader alone, with what is lost."
+            },
+            {
+              "id": "r4",
+              "md": "The review: either way, with a reason about the person who wrote it."
+            }
+          ],
+          "model_md": "Order: saved when either of two followers has it on disk, because nobody may hold a receipt for an order that vanished, and one follower restarting then stops nothing. Review: I would wait too, since somebody typed it, though the leader alone can be defended if losing one in a rare crash is acceptable. Your place: leader alone; the next save a few seconds later puts it right.",
+          "pushback": {
+            "md": "A manager wants every order waited for at the second site, 40 ms, in case the whole building burns. What would you ask, and what would you warn them of?",
+            "model_md": "It protects an order against losing the whole building, for about 30 ms more at checkout, which a buyer will hardly notice. But if the leader must hear from that one follower and the wire between sites breaks, checkouts stop. Waiting for either a follower next door or the far one keeps the shop open, but then a confirmed order may be only next door, and a fire takes both. So choose which you fear more."
+          }
+        }
+      }
+    },
+    {
+      "id": "s-takeover-night",
+      "title": "The night of the takeover",
+      "md": "Go back to Friday, 19:00. The leader stops. Who notices? Not the leader. A **watcher**, a small program that does nothing but ask *are you there?* again and again.\n\nNow picture a different evening. The leader is perfectly well, but the wire between it and the watcher breaks. Step through it.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-takeover",
+          "kind": "sequence",
+          "title": "What the watcher hears",
+          "alt": "The watcher asks the leader 'are you there?' and hears nothing. Meanwhile the shop's program sends an order to the same leader and is told 'order placed'. The watcher asks again and still hears nothing.",
+          "spec": {
+            "participants": [
+              {
+                "id": "w",
+                "label": "Watcher"
+              },
+              {
+                "id": "ld",
+                "label": "Leader"
+              },
+              {
+                "id": "sh",
+                "label": "Shop"
+              },
+              {
+                "id": "fw",
+                "label": "Follower"
+              }
+            ],
+            "messages": [
+              {
+                "from": "w",
+                "to": "ld",
+                "label": "are you there?"
+              },
+              {
+                "from": "w",
+                "kind": "note",
+                "label": "nothing comes back"
+              },
+              {
+                "from": "sh",
+                "to": "ld",
+                "label": "place order"
+              },
+              {
+                "from": "ld",
+                "to": "sh",
+                "label": "order placed",
+                "kind": "reply"
+              },
+              {
+                "from": "w",
+                "to": "ld",
+                "label": "are you there?"
+              },
+              {
+                "from": "w",
+                "kind": "note",
+                "label": "still nothing"
+              }
+            ]
+          },
+          "start": 2
+        }
+      ],
+      "guess": true,
+      "turn": {
+        "type": "turn",
+        "id": "tn-promote-now",
+        "form": "pick",
+        "prompt_md": "What if the watcher promoted the follower now?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "The shop would be safer, with a fresh machine now in charge",
+              "why_md": "The old leader was never broken, and nobody told it to stop."
+            },
+            {
+              "id": "b",
+              "md": "The old leader would hear of the change and step down",
+              "why_md": "It can't hear: the wire between it and the watcher is what broke."
+            },
+            {
+              "id": "c",
+              "md": "Two machines would take orders, each making its own list",
+              "why_md": "Yes. The first leader is still selling, and now a second one is too.",
+              "correct": true
+            }
+          ]
+        },
+        "explain_md": "The watcher's silence says nothing about whether the leader is working."
+      },
+      "after_md": "From where the watcher stands, a dead machine and a cut wire look exactly alike. So one silent watcher must not be enough. On Friday several watchers in different places agreed that the leader was gone, the follower was made leader, and the programs were pointed at it. Until then nobody could save an order: for about a minute at Friday's busiest, 40 a second, about **2,400** orders were turned away."
+    },
+    {
+      "id": "s-old-leader-wakes",
+      "title": "The old leader wakes up",
+      "md": "Ten minutes later the dead machine comes back. It was not destroyed after all, and nobody told it that it has been replaced. It holds the eight orders that the new leader never got, and it still believes that it is the leader.\n\nIf a program can reach it, it will take new orders too. Two machines both in charge is called **split brain**. You have seen where that leads: two lists that no longer agree, and nothing to bring them together.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-old-leader",
+        "form": "pick",
+        "prompt_md": "What should happen to the old machine?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Let it go on taking orders, so none of the eight is lost",
+              "why_md": "Two machines taking orders will disagree more with every minute."
+            },
+            {
+              "id": "b",
+              "md": "Keep it from taking orders, then settle the eight by hand",
+              "why_md": "Yes. First stop it writing, then look at what it holds.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "Copy its whole database over the new leader, eight and all",
+              "why_md": "That would throw away everything sold since the takeover."
+            },
+            {
+              "id": "d",
+              "md": "Wipe its disk at once, so that it can't disturb anybody",
+              "why_md": "It holds the only record of eight people who paid."
+            }
+          ]
+        },
+        "explain_md": "Make sure it can't write; only then decide what to do with what it holds."
+      },
+      "after_md": "**First make sure it cannot write:** switch it off from outside, or cut it off. Databases call this **fencing**, and there has to be a way of telling the old leader, or stopping it, before it takes another write. Best of all, stop it before the new leader takes its first order.\n\nThen read the eight orders off its disk and enter them by hand, and the eight customers get their books. Don't replay its list blindly: the new leader has been numbering its own lines since the takeover."
+    },
+    {
+      "id": "s-what-you-take",
+      "title": "Nearly up to date, and somebody looks",
+      "md": "Waiting is a choice for each write. A takeover has a gap with no writes, and, if you didn't wait, a loss you can count. When somebody says *\"we have a copy, so we lose nothing\"*, ask two things: who had it when *saved* was said, and will the takeover pick them?\n\nOne more thing. A follower that is a moment behind is harmless, until somebody looks. Nia changes a review from three stars to five, presses Save, and the page reloads.\n\nIt says three."
+    }
+  ],
+  "recap": {
+    "ask": "A customer was told 'saved' and the leader died. What decides whether it is still there?",
+    "points": [
+      "Who had the change when 'saved' was said: the leader alone, or a follower too.",
+      "Waiting for any one of two followers keeps the shop open when one stops.",
+      "A takeover picks the follower with the most lines, and the old leader must not write again."
+    ],
+    "pitfall": "Thinking that 'synchronous' means nothing can ever be lost."
+  },
+  "deeper": [
+    {
+      "title": "A name you may hear",
+      "md": "Waiting for one follower and letting the others catch up later is often called **semi-synchronous**. Products use these words differently, so ask what 'saved' means: how many copies, and on disk or applied."
+    },
+    {
+      "title": "PostgreSQL's levels and words",
+      "md": "Its `synchronous_commit` setting chooses, for each transaction, between not waiting for a standby, waiting for the standby to have written the change, and waiting for it to have applied it (`remote_apply`).\n\nOn the least you can wait: \"The minimum wait time is the round-trip time between primary and standby.\" On a crashed follower that is waited for: \"Such transaction commits may never be completed if any one of the synchronous standbys should crash.\" On waiting until readers can see it: \"so that it has become visible to queries on the standby(s)\". On the old leader: there must be \"a mechanism for informing the old primary that it is no longer the primary\". From its pages on standby servers, settings and failover."
+    },
+    {
+      "title": "How much is at risk",
+      "md": "Without waiting, the loss is about the writes a second multiplied by the seconds the follower is behind. The second number is not fixed: a follower that usually runs 0.2 s behind can be many seconds behind during a big import."
+    },
+    {
+      "title": "How long a takeover takes",
+      "md": "It depends on how fast the silence is noticed and how long the new leader needs. Amazon's page on RDS failovers says, of its managed set-up, \"Failover times are typically 60–120 seconds.\""
+    },
+    {
+      "title": "A different default",
+      "md": "MongoDB makes a write wait for most of its copies unless you say otherwise: \"{ w: \\\"majority\\\" } is the default write concern for most MongoDB deployments.\" When a member that had unconfirmed writes rejoins, they may be undone: \"A rollback reverts write operations on a former primary when the member rejoins its replica set after a failover.\""
+    }
+  ],
+  "exit_ticket": [
+    "sd-sync-async-replication/exit-1",
+    "sd-sync-async-replication/exit-2",
+    "sd-sync-async-replication/exit-3",
+    "sd-sync-async-replication/exit-4"
   ],
   "depth_threads": [
     {
@@ -420,50 +938,153 @@
       "status": "stub"
     }
   ],
-  "schema": "adhy.topic/2",
-  "id": "sd-sync-async-replication",
-  "version": 1,
-  "title": "Synchronous vs asynchronous replication",
-  "size": "standard",
-  "est_min": 20,
-  "kcs": [
+  "anticipated_doubts": [
     {
-      "id": "kc-sync-replication",
-      "version": 2,
-      "statement": "With synchronous replication the leader acknowledges a client's write only after the configured set of replicas has acknowledged it. An acknowledged write survives leader failure as long as one of those replicas still holds a durable copy and failover promotes a replica that has it. The cost is that every write waits for the slowest required acknowledgment and stalls when a required replica is unavailable."
+      "id": "d-async-loses-all",
+      "beat": "b-lesson",
+      "question": "Does not waiting lose all my data when the leader dies?",
+      "match": [
+        "lose all",
+        "lose everything",
+        "all my data"
+      ],
+      "answer_md": "No. Only the changes that no follower had yet are lost. Everything the followers already hold is still there.",
+      "deeper_md": "How much that is depends on how far behind the follower was and how many changes a second arrive.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "What survives",
+        "md": "The leader has lines 1 to 1,000 and the follower 1 to 940. If the leader dies, 941 to 1,000 are lost.",
+        "verify": {
+          "id": "q-br-async-survive",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-async-replication"
+          ],
+          "prompt_md": "A leader holds lines 1 to 500 and its follower 1 to 480. The leader dies. What is lost?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Lines 481 to 500",
+              "correct": true,
+              "why_md": "Right: only what the follower never had."
+            },
+            {
+              "id": "b",
+              "md": "All 500 lines, since the leader held them all",
+              "correct": false,
+              "why_md": "The follower still holds its 480."
+            },
+            {
+              "id": "c",
+              "md": "Nothing, because a follower takes over",
+              "correct": false,
+              "why_md": "It takes over without the last 20 lines."
+            }
+          ]
+        }
+      }
     },
     {
-      "id": "kc-async-replication",
-      "version": 1,
-      "statement": "With asynchronous replication the leader acknowledges a write immediately and ships it to followers afterwards, giving low write latency but losing the not-yet-replicated writes if the leader dies."
+      "id": "d-sync-slow",
+      "beat": "b-lesson",
+      "question": "Doesn't waiting make every save slow?",
+      "match": [
+        "slow",
+        "latency",
+        "too slow"
+      ],
+      "answer_md": "It adds the trip to the follower and back. Next door that is about a millisecond; across a long distance it can be much more than the save itself.",
+      "deeper_md": "So choose by distance, and by what each write can bear to lose.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Near and far",
+        "md": "A follower next door adds about 1 ms to a 10 ms save. One at a far site adds about 30 ms.",
+        "verify": {
+          "id": "q-br-sync-far",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-sync-replication"
+          ],
+          "prompt_md": "A save takes 10 ms on the leader and the far follower's round trip is 30 ms. About how long does a waiting save take?",
+          "options": [
+            {
+              "id": "a",
+              "md": "About 40 ms",
+              "correct": true,
+              "why_md": "Right: the save, then the trip there and back."
+            },
+            {
+              "id": "b",
+              "md": "About 10 ms, because the follower works at the same time",
+              "correct": false,
+              "why_md": "The answer can't arrive before the trip is made."
+            },
+            {
+              "id": "c",
+              "md": "About 300 ms, the two numbers multiplied together",
+              "correct": false,
+              "why_md": "The times add; they are not multiplied."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-silence",
+      "beat": "b-lesson",
+      "question": "If the leader is silent, why not take over at once?",
+      "match": [
+        "take over",
+        "promote at once",
+        "timeout"
+      ],
+      "answer_md": "Because silence looks the same whether the machine is dead or the wire to it is cut. If it is alive, promoting a follower gives two leaders.",
+      "deeper_md": "That is why several watchers agree, or a person decides, before a follower is promoted.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Dead, or out of reach",
+        "md": "A dead machine takes no orders. A machine that only the watcher can't reach goes on taking them.",
+        "verify": {
+          "id": "q-br-silence",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-leader-loss"
+          ],
+          "prompt_md": "A watcher hears nothing from a leader. What does it know for sure?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Only that no answer reached it",
+              "correct": true,
+              "why_md": "Right: the cause could be either."
+            },
+            {
+              "id": "b",
+              "md": "That the leader's machine has stopped working",
+              "correct": false,
+              "why_md": "It may be fine and only out of reach."
+            },
+            {
+              "id": "c",
+              "md": "That the leader has lost some of the data",
+              "correct": false,
+              "why_md": "Silence says nothing about the data."
+            }
+          ]
+        }
+      }
     }
   ],
-  "mode_hint": "quiz",
-  "requires": [
-    "sd-replication-leader-follower"
-  ],
-  "suggests": [
-    "sd-latency-numbers"
-  ],
-  "confusable_with": [
-    "sd-replication-lag"
-  ],
-  "introduces": [
-    "synchronous replication",
-    "asynchronous replication"
-  ],
-  "uses": [
-    "leader-follower replication",
-    "latency",
-    "round trip time"
-  ],
   "problem_ideas": [
-    "A follower in another region is 80 ms away: compute write latency under sync vs async replication",
-    "A payment ledger and a like counter: pick sync or async for each and state the risk accepted",
-    "The leader dies with 2 seconds of unreplicated writes at 5k writes/s: how many writes are lost?",
-    "Explain why 'sync to one follower, async to the rest' is a common compromise",
-    "A sync follower goes down: describe what happens to writes and how to avoid it",
-    "Write the one-sentence trade-off an interviewer wants for async replication"
+    "Place a leader's death at each step of an order and say what the customer was told and what survives",
+    "Swap the order of two steps and say which outcomes disappear",
+    "Work out what can be lost from how far behind a follower is",
+    "Choose when to say saved for four kinds of write",
+    "Say what a silent follower does to checkouts, and fix it",
+    "Say what should happen to an old leader that wakes up with orders nobody else has"
   ],
   "sources": [
     {
@@ -475,16 +1096,11 @@
       "entry": "master-slave-replication/disadvantages"
     }
   ],
-  "mode": "quiz",
-  "exit_ticket": [
-    "sd-sync-async-replication/exit-1",
-    "sd-sync-async-replication/exit-2",
-    "sd-sync-async-replication/exit-3"
-  ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-sync-async-replication"
+    "origin": "static",
+    "job": "sd-u13-build-sd-sync-async-replication",
+    "note": "Rebuilt as a screen lesson from design.md and the build brief (P-4 to P-12). The first-pass lesson is retired."
   },
   "parts": [
     {
@@ -495,280 +1111,899 @@
           "id": "b-lesson",
           "title": "Synchronous vs asynchronous replication",
           "kcs": [
+            "kc-async-replication",
             "kc-sync-replication",
-            "kc-async-replication"
+            "kc-leader-loss"
           ],
-          "est_minutes": 17,
+          "est_minutes": 24,
           "blocks": [
             {
-              "id": "blk-sd-sync-async-replication-hook-01",
-              "block": {
-                "type": "prose",
-                "md": "A user saves a profile. The leader stores it in 2 ms, then copies it to a follower in another region (80 ms round trip time). The leader may reply \"saved\" before the follower confirms, or after. If it waits for the follower's confirmation, how long does the user wait?"
-              }
-            },
-            {
-              "id": "blk-sd-sync-async-replication-hook-02",
+              "id": "blk-sd-sync-async-replication-recall-01",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-sync-wait",
-                "form": "number",
-                "prompt_md": "If the leader waits for the follower's confirmation, how long does the user wait?",
+                "id": "tn-recall-order",
+                "form": "pick",
+                "prompt_md": "In *Replication and leader-follower setups*, why does a follower end up with the same data as the leader?",
                 "spec": {
-                  "min": 0,
-                  "max": 200,
-                  "step": 2,
-                  "unit": "ms",
-                  "start": 40,
-                  "answer": 82,
-                  "tolerance": 6
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "It makes the leader's changes in the leader's order",
+                      "why_md": "Yes. Same start, same changes, same order.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "It asks the leader for the whole database every hour",
+                      "why_md": "Far too much to send; only the changes travel."
+                    },
+                    {
+                      "id": "c",
+                      "md": "It takes the newest version of every row by the clock",
+                      "why_md": "Clocks can't be trusted for that; the list gives the order."
+                    }
+                  ]
                 },
-                "explain_md": "The leader stores the write (2 ms), then waits one round trip to the follower (80 ms). 2 + 80 = 82 ms, ignoring the follower's own small write time."
+                "explain_md": "The numbered list gives the order."
               }
             },
             {
-              "id": "blk-sd-sync-async-replication-hook-03",
+              "id": "blk-sd-sync-async-replication-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-timeout",
+                "form": "pick",
+                "prompt_md": "A program asks a database to save an order, and no answer comes back. What does the program know?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The order was not saved, so it is safe to send it anew",
+                      "why_md": "It may have been saved, and the answer lost on the way."
+                    },
+                    {
+                      "id": "b",
+                      "md": "The order was saved, since the database got the request",
+                      "why_md": "The database may have stopped before writing it."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Nothing for certain: it may or may not have been saved",
+                      "why_md": "Yes, so try again with the same order ID.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "No answer is not a no."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-eight-receipts-01",
               "block": {
                 "type": "prose",
-                "md": "**Synchronous replication** makes the leader wait for follower acknowledgments before telling the client its write succeeded. **Asynchronous replication** answers the client at once and copies the write to followers afterwards."
+                "title": "Eight receipts, no orders",
+                "md": "It is a Friday evening again, a month later, and this time Bookbay has a follower. At 19:00 the leader's machine dies. The follower takes over, and after about a minute the shop is selling again. A good evening, it seems.\n\nThen the support inbox fills. **Eight** customers write that they paid and were told *Order placed*, and they have the receipts to show it. The shop looks for their orders and finds nothing. Nobody made a mistake during the takeover, and the follower had every change that it was ever sent. (Bookbay and its figures are invented.)\n\nSo where did the orders go? To find out, look at everything that happens between a customer pressing *Buy* and reading *Order placed*."
               }
             },
             {
-              "id": "blk-sd-sync-async-replication-same-write-two-ways-01",
+              "id": "blk-sd-sync-async-replication-what-leader-did-01",
               "block": {
                 "type": "prose",
-                "title": "The same write, answered two ways",
-                "md": "Synchronous, in order:\n\n1. The client sends the write to the leader.\n2. The leader stores it (2 ms) and copies it to the follower.\n3. The follower stores it and sends an **acknowledgment**: a reply saying its copy is safe.\n4. The leader tells the client \"saved\": 82 ms in all.\n\nAsynchronous skips the wait: \"saved\" comes after 2 ms, and the copy follows later."
+                "title": "What the leader did, in order",
+                "md": "One order, on the leader and its follower, as Bookbay ran it. Press **Next message** and notice who has the order at each moment."
               }
             },
             {
-              "id": "blk-sd-sync-async-replication-same-write-two-ways-02",
+              "id": "blk-sd-sync-async-replication-what-leader-did-11",
               "block": {
                 "type": "diagram",
-                "id": "dg-sync-write",
+                "id": "dg-async",
                 "kind": "sequence",
-                "title": "One synchronous write",
-                "alt": "The client sends a write to the leader. The leader stores it and copies it to the follower. The follower replies with an acknowledgment. Only then does the leader tell the client the write is saved.",
+                "title": "One order, as Bookbay ran it",
+                "alt": "The customer places an order. The leader writes it to disk and answers 'order placed'. Then it sends the change to the follower, which writes it to disk and applies it.",
                 "spec": {
                   "participants": [
                     {
-                      "id": "c",
-                      "label": "Client"
+                      "id": "cu",
+                      "label": "Customer"
                     },
                     {
-                      "id": "l",
-                      "label": "Leader",
-                      "sub": "2 ms to store"
+                      "id": "ld",
+                      "label": "Leader"
                     },
                     {
-                      "id": "f",
-                      "label": "Follower",
-                      "sub": "80 ms round trip"
+                      "id": "fw",
+                      "label": "Follower"
                     }
                   ],
                   "messages": [
                     {
-                      "from": "c",
-                      "to": "l",
-                      "label": "write",
-                      "step": 1
+                      "from": "cu",
+                      "to": "ld",
+                      "label": "place order"
                     },
                     {
-                      "from": "l",
-                      "to": "f",
-                      "label": "copy the write",
-                      "step": 2
+                      "from": "ld",
+                      "kind": "note",
+                      "label": "writes it to disk"
                     },
                     {
-                      "from": "f",
-                      "to": "l",
-                      "kind": "reply",
-                      "label": "acknowledgment",
-                      "step": 3
+                      "from": "ld",
+                      "to": "cu",
+                      "label": "order placed",
+                      "kind": "reply"
                     },
                     {
-                      "from": "l",
-                      "to": "c",
-                      "kind": "reply",
-                      "label": "saved",
-                      "step": 4
+                      "from": "ld",
+                      "to": "fw",
+                      "label": "the change"
+                    },
+                    {
+                      "from": "fw",
+                      "kind": "note",
+                      "label": "writes it to disk"
+                    },
+                    {
+                      "from": "fw",
+                      "kind": "note",
+                      "label": "applies it"
+                    }
+                  ]
+                },
+                "start": 1
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-what-leader-did-12",
+              "block": {
+                "type": "prose",
+                "md": "The leader answered the customer and only then sent the change on. It did not wait for the follower. This is **asynchronous replication**. It is quick, and it is what many databases do unless somebody says otherwise: \"PostgreSQL streaming replication is asynchronous by default.\""
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-put-the-crash-01",
+              "block": {
+                "type": "prose",
+                "title": "Put the crash into the picture",
+                "md": "The leader can die at any moment. Choose a moment below, and **say what you expect before you look**. *Told* means the customer read *Order placed*. *Unanswered* means they never heard back."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-put-the-crash-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-async-faults",
+                "kind": "sequence",
+                "title": "When does the leader die?",
+                "alt": "The same order. Four places are offered for the leader to die: before writing it, after writing but before answering, after answering but before sending, and after the follower has it.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "cu",
+                      "label": "Customer"
+                    },
+                    {
+                      "id": "ld",
+                      "label": "Leader"
+                    },
+                    {
+                      "id": "fw",
+                      "label": "Follower"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "cu",
+                      "to": "ld",
+                      "label": "place order"
+                    },
+                    {
+                      "from": "ld",
+                      "kind": "note",
+                      "label": "writes it to disk"
+                    },
+                    {
+                      "from": "ld",
+                      "to": "cu",
+                      "label": "order placed",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "ld",
+                      "to": "fw",
+                      "label": "the change"
+                    },
+                    {
+                      "from": "fw",
+                      "kind": "note",
+                      "label": "writes it to disk"
+                    },
+                    {
+                      "from": "fw",
+                      "kind": "note",
+                      "label": "applies it"
+                    }
+                  ],
+                  "faults": {
+                    "prompt_md": "Pick a moment for the leader to die. Then say two things: was the customer told *Order placed*, or left unanswered? And is the order on the new leader?",
+                    "outcomes": [
+                      "told, it's there",
+                      "told, it's gone",
+                      "unanswered, it's there",
+                      "unanswered, not there"
+                    ],
+                    "ok": "told, it's there",
+                    "predict": true,
+                    "points": [
+                      {
+                        "id": "a",
+                        "kind": "crash",
+                        "at": "ld",
+                        "after": 1,
+                        "label": "Dies before writing it",
+                        "outcome": "unanswered, not there",
+                        "md": "Nothing was written and nothing promised. The customer sees an error and may try again.",
+                        "skip": [
+                          2,
+                          3,
+                          4,
+                          5,
+                          6
+                        ]
+                      },
+                      {
+                        "id": "b",
+                        "kind": "crash",
+                        "at": "ld",
+                        "after": 2,
+                        "label": "Dies after writing, before answering",
+                        "outcome": "unanswered, not there",
+                        "md": "The order is only on the dead machine. The customer heard nothing, so the program can send it again with the same order ID.",
+                        "skip": [
+                          3,
+                          4,
+                          5,
+                          6
+                        ]
+                      },
+                      {
+                        "id": "c",
+                        "kind": "crash",
+                        "at": "ld",
+                        "after": 3,
+                        "label": "Dies after answering, before sending",
+                        "outcome": "told, it's gone",
+                        "md": "These are the eight. A receipt in the customer's hand, an order on a disk nobody can read, and a new leader that never heard of it.",
+                        "skip": [
+                          4,
+                          5,
+                          6
+                        ]
+                      },
+                      {
+                        "id": "d",
+                        "kind": "crash",
+                        "at": "ld",
+                        "after": 5,
+                        "label": "Dies after the follower has it",
+                        "outcome": "told, it's there",
+                        "md": "The change was on the follower's disk before the leader died. Promoted, the follower applies it, and the order is there."
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-wait-first-01",
+              "block": {
+                "type": "prose",
+                "title": "Change the order of two steps",
+                "md": "Of those moments, one is the trouble: the customer was told *placed* while only the leader had the order. The others cost a retry at worst.\n\nSo swap two steps. The leader sends the change first, and answers the customer **only when the follower says it has it**. This is **synchronous replication**. Try the moments again, and watch for an ending you met before that now never comes up."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-wait-first-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-sync-faults",
+                "kind": "sequence",
+                "title": "When does the leader die now?",
+                "alt": "The order is written by the leader, sent to the follower, written there, acknowledged, and only then is the customer told. Three places are offered for the leader to die.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "cu",
+                      "label": "Customer"
+                    },
+                    {
+                      "id": "ld",
+                      "label": "Leader"
+                    },
+                    {
+                      "id": "fw",
+                      "label": "Follower"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "cu",
+                      "to": "ld",
+                      "label": "place order"
+                    },
+                    {
+                      "from": "ld",
+                      "kind": "note",
+                      "label": "writes it to disk"
+                    },
+                    {
+                      "from": "ld",
+                      "to": "fw",
+                      "label": "the change"
+                    },
+                    {
+                      "from": "fw",
+                      "kind": "note",
+                      "label": "writes it to disk"
+                    },
+                    {
+                      "from": "fw",
+                      "to": "ld",
+                      "label": "I have it",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "ld",
+                      "to": "cu",
+                      "label": "order placed",
+                      "kind": "reply"
+                    }
+                  ],
+                  "faults": {
+                    "prompt_md": "Pick a moment for the leader to die. Then say two things: was the customer told *Order placed*, or left unanswered? And is the order on the new leader?",
+                    "outcomes": [
+                      "told, it's there",
+                      "told, it's gone",
+                      "unanswered, it's there",
+                      "unanswered, not there"
+                    ],
+                    "ok": "told, it's there",
+                    "predict": true,
+                    "points": [
+                      {
+                        "id": "a",
+                        "kind": "crash",
+                        "at": "ld",
+                        "after": 2,
+                        "label": "Dies before sending it",
+                        "outcome": "unanswered, not there",
+                        "md": "Nothing was promised. The program can try again.",
+                        "skip": [
+                          3,
+                          4,
+                          5,
+                          6
+                        ]
+                      },
+                      {
+                        "id": "b",
+                        "kind": "crash",
+                        "at": "ld",
+                        "after": 4,
+                        "label": "Dies after the follower has it",
+                        "outcome": "unanswered, it's there",
+                        "md": "The new leader has the order, and the customer heard nothing. They press Buy again. With the same order ID, the shop finds it already there and does not make a second.",
+                        "skip": [
+                          5,
+                          6
+                        ]
+                      },
+                      {
+                        "id": "c",
+                        "kind": "crash",
+                        "at": "ld",
+                        "after": 6,
+                        "label": "Dies after answering",
+                        "outcome": "told, it's there",
+                        "md": "Both machines had it before the customer heard a word."
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-the-price-01",
+              "block": {
+                "type": "prose",
+                "title": "What waiting costs",
+                "md": "The ending that has gone is *told, it's gone*: no customer can now hold a receipt for an order that the new leader lacks. Two conditions stand behind that. The new leader must be the follower that had the order, and its disk must still be there.\n\nA request can still fail half-way, though. **No answer is not a no**: send it again with the same order ID.\n\nThe price is time. Saving an order takes the leader 10 ms. To hear back from a follower in the same building adds about 1 ms, and from a follower at a second site, far away, about 30 ms. No setting makes the wait shorter than the trip there and back."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-the-price-11",
+              "block": {
+                "type": "compare",
+                "title": "Where 'placed' can be said",
+                "columns": [
+                  "Say 'placed' when",
+                  "Saving takes",
+                  "If the leader dies"
+                ],
+                "rows": [
+                  [
+                    "the leader has it",
+                    "10 ms",
+                    "the last moment's orders are gone"
+                  ],
+                  [
+                    "a follower next door has it",
+                    "11 ms",
+                    "kept, if that one takes over"
+                  ],
+                  [
+                    "a follower at a second site has it",
+                    "40 ms",
+                    "kept, even if the building burns, if that one takes over"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-the-price-12",
+              "block": {
+                "type": "prose",
+                "md": "Not waiting saves 1 ms here. It costs the orders that the follower had not heard of when the leader died. At Bookbay's busiest, 40 orders a second and a follower 0.2 s behind, that is about **8 orders**. It is what happened on Friday."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-saved-not-shown-01",
+              "block": {
+                "type": "prose",
+                "title": "Three things 'it has it' can mean",
+                "md": "\"The follower has it\" is not one thing. The follower may have **received** the line. It may have **written it to its disk**, so that it survives a restart. Or it may have **applied** it, so that somebody who asks the follower actually sees it.\n\nWaiting until it is on the follower's disk protects the order. It does not promise that a reader who asks the follower right now will see it."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-saved-not-shown-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-shown",
+                "kind": "sequence",
+                "title": "On disk, but not yet seen",
+                "alt": "The leader sends the change; the follower writes it to disk. A program asks the follower for the orders before the follower has applied the change, and is told there are none. Then the follower applies it.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "ld",
+                      "label": "Leader"
+                    },
+                    {
+                      "id": "fw",
+                      "label": "Follower"
+                    },
+                    {
+                      "id": "rd",
+                      "label": "Reader"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "ld",
+                      "to": "fw",
+                      "label": "the change"
+                    },
+                    {
+                      "from": "fw",
+                      "kind": "note",
+                      "label": "writes it to disk"
+                    },
+                    {
+                      "from": "rd",
+                      "to": "fw",
+                      "label": "my orders?"
+                    },
+                    {
+                      "from": "fw",
+                      "to": "rd",
+                      "label": "none yet",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "fw",
+                      "kind": "note",
+                      "label": "applies it"
+                    }
+                  ]
+                },
+                "start": 1
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-saved-not-shown-12",
+              "block": {
+                "type": "prose",
+                "md": "PostgreSQL has a setting for the last of the three, `remote_apply`: a commit then waits until those followers have applied it, so somebody who reads from them sees it."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-saved-not-shown-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-price-next-screen",
+                "form": "pick",
+                "prompt_md": "A manager saves a new price on the leader. The screen beside them reads from the follower a moment later. Which rule makes sure that screen shows the new price?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Say 'saved' once the follower has written it to its disk",
+                      "why_md": "It is safe there, but readers don't see it until it is applied."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Say 'saved' once the follower has applied the change",
+                      "why_md": "Yes. Only then can a reader of the follower see it.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Say 'saved' once the leader has written it to its own disk",
+                      "why_md": "The follower may not have heard of the price at all."
+                    }
+                  ]
+                },
+                "explain_md": "Safe on disk and visible to readers are two different moments."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-eight-receipts-08",
+              "block": {
+                "type": "remember",
+                "ask": "What does a customer's 'placed' promise, with each choice?",
+                "points": [
+                  "Without waiting: the leader alone has it.",
+                  "With waiting: a follower has it too, at the cost of a round trip.",
+                  "A follower that has it on disk may not show it yet."
+                ],
+                "pitfall": "Saying 'we have a copy, so we lose nothing'."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-follower-silent-01",
+              "block": {
+                "type": "prose",
+                "title": "The follower goes silent",
+                "md": "A careful colleague now says, *\"Then we always wait for the follower.\"* One ordinary evening the follower is restarted for an update. Nothing whatever is wrong with the leader.\n\nThe leader writes the order, sends the change and waits for *I have it*. It never comes. Every checkout waits, and then gives up. The shop has stopped selling, although its leader is healthy. At the average of 8 orders a second, about 480 checkouts fail in the first minute. PostgreSQL's documentation warns of exactly this: if a follower that it waits for crashes, the waiting saves may never finish.\n\nThe way out is to have **two** followers, and to wait for **either one** of them."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-follower-silent-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-any-one",
+                "kind": "sequence",
+                "title": "Wait for either of two",
+                "alt": "The leader sends the change to two followers. Follower A replies 'I have it', so the leader says 'order placed', although follower B is silent.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "cu",
+                      "label": "Customer"
+                    },
+                    {
+                      "id": "ld",
+                      "label": "Leader"
+                    },
+                    {
+                      "id": "fa",
+                      "label": "Follower A"
+                    },
+                    {
+                      "id": "fb",
+                      "label": "Follower B"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "cu",
+                      "to": "ld",
+                      "label": "place order"
+                    },
+                    {
+                      "from": "ld",
+                      "to": "fa",
+                      "label": "the change"
+                    },
+                    {
+                      "from": "ld",
+                      "to": "fb",
+                      "label": "the change"
+                    },
+                    {
+                      "from": "fb",
+                      "kind": "note",
+                      "label": "restarting: silent"
+                    },
+                    {
+                      "from": "fa",
+                      "to": "ld",
+                      "label": "I have it",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "ld",
+                      "to": "cu",
+                      "label": "order placed",
+                      "kind": "reply"
                     }
                   ]
                 }
               }
             },
             {
-              "id": "blk-sd-sync-async-replication-count-lost-writes-01",
-              "block": {
-                "type": "prose",
-                "title": "Count the writes an async leader can lose",
-                "md": "Asynchronous replies first and copies later, so a dying leader takes its unreplicated writes with it."
-              }
-            },
-            {
-              "id": "blk-sd-sync-async-replication-count-lost-writes-02",
-              "block": {
-                "type": "worked_example",
-                "title": "Writes lost by an asynchronous leader",
-                "problem_md": "The leader takes 5,000 writes per second. It dies with 2 seconds of writes not yet copied. How many writes are lost?",
-                "steps": [
-                  {
-                    "md": "Lost writes = write rate × seconds not yet copied.",
-                    "why_md": "Anything already copied before the crash survives on a follower."
-                  },
-                  {
-                    "md": "5,000 × 2 = **10,000 writes** that clients were told were saved, but only the dead leader held."
-                  }
-                ],
-                "answer_md": "10,000 writes are lost for a 2-second gap."
-              }
-            },
-            {
-              "id": "blk-sd-sync-async-replication-count-lost-writes-03",
+              "id": "blk-sd-sync-async-replication-follower-silent-03",
               "block": {
                 "type": "turn",
-                "id": "tn-lost-writes",
-                "form": "fill",
-                "prompt_md": "Same leader, new gap. Finish the sentence.",
+                "id": "tn-why-not-both",
+                "form": "pick",
+                "prompt_md": "The colleague says, *\"Two followers! Let's wait for both, to be safer still.\"* What is wrong with that?",
                 "spec": {
-                  "text": "With 3 seconds not yet copied, the leader loses {{1}} writes.",
-                  "blanks": [
-                    {
-                      "id": "1",
-                      "answer": "15,000",
-                      "options": [
-                        "10,000",
-                        "15,000",
-                        "20,000"
-                      ]
-                    }
-                  ]
-                },
-                "explain_md": "5,000 × 3 = 15,000. The loss grows with the write rate and with how far the copies lag behind."
-              }
-            },
-            {
-              "id": "blk-sd-sync-async-replication-wait-costs-latency-01",
-              "block": {
-                "type": "prose",
-                "title": "Waiting buys safety and costs speed",
-                "md": "Every synchronous write is as slow as its slowest required acknowledgment. If a required follower is down, writes stall until it returns.\n\nThe safety gain also needs a durable copy to survive, and failover to promote a follower that has it."
-              }
-            },
-            {
-              "id": "blk-sd-sync-async-replication-wait-costs-latency-02",
-              "block": {
-                "type": "compare",
-                "title": "Synchronous or asynchronous",
-                "columns": [
-                  "",
-                  "Synchronous",
-                  "Asynchronous"
-                ],
-                "rows": [
-                  [
-                    "Write latency",
-                    "82 ms: waits for the follower",
-                    "2 ms: replies at once"
-                  ],
-                  [
-                    "Leader dies",
-                    "Acknowledged writes can be kept",
-                    "Unreplicated writes are lost"
-                  ],
-                  [
-                    "A follower is down",
-                    "Writes stall",
-                    "Writes carry on"
-                  ]
-                ]
-              }
-            },
-            {
-              "id": "blk-sd-sync-async-replication-sort-the-writes-01",
-              "block": {
-                "type": "prose",
-                "title": "Sort the writes by what loss costs",
-                "md": "Decide by what losing one acknowledged write would cost."
-              }
-            },
-            {
-              "id": "blk-sd-sync-async-replication-sort-the-writes-03",
-              "block": {
-                "type": "turn",
-                "id": "tn-sort-writes",
-                "form": "sort",
-                "prompt_md": "Sort each write by the replication it needs.",
-                "spec": {
-                  "buckets": [
-                    {
-                      "id": "sync",
-                      "label": "Wait for a follower"
-                    },
-                    {
-                      "id": "async",
-                      "label": "Reply at once"
-                    }
-                  ],
-                  "items": [
+                  "options": [
                     {
                       "id": "a",
-                      "md": "A bank ledger entry",
-                      "bucket": "sync",
-                      "why_md": "Losing an acknowledged entry means lost money, so the extra wait is worth it."
+                      "md": "Waiting for two followers is something a database can't do",
+                      "why_md": "Databases can be told to wait for two. The trouble is what happens when one dies."
                     },
                     {
                       "id": "b",
-                      "md": "A post's like count",
-                      "bucket": "async",
-                      "why_md": "One lost like costs little; fast replies matter more."
+                      "md": "Then either one of them failing would stop every checkout",
+                      "why_md": "Yes. Waiting for both is worse for staying open than waiting for one.",
+                      "correct": true
                     },
                     {
                       "id": "c",
-                      "md": "A paid order's confirmation",
-                      "bucket": "sync",
-                      "why_md": "The customer has paid, so the record must survive a leader failure."
+                      "md": "A second follower adds no safety at all to the first",
+                      "why_md": "It does: any confirmed order would be on two followers, not one."
                     },
                     {
                       "id": "d",
-                      "md": "A page-view counter",
-                      "bucket": "async",
-                      "why_md": "A few lost views barely change the total, and writes stay fast."
+                      "md": "The leader would send the change at half the speed",
+                      "why_md": "Sending to two costs little more. The wait is for the slower answer."
                     }
                   ]
                 },
-                "explain_md": "Ask what losing one acknowledged write costs. Money records justify the wait; counters do not."
+                "explain_md": "Waiting for more copies makes each order safer and each failure more painful."
               }
             },
             {
-              "id": "blk-sd-sync-async-replication-one-sync-rest-async-01",
+              "id": "blk-sd-sync-async-replication-follower-silent-04",
               "block": {
                 "type": "prose",
-                "title": "Many systems wait for only one follower",
-                "md": "Waiting for every follower lets one slow follower slow every write. A common compromise is to wait for one follower and copy to the rest afterwards. Each acknowledged write is then on two nodes."
+                "md": "Waiting for **any one of two** keeps the shop open when either follower dies, and every confirmed order is on at least one of them. The price is a second follower to pay for. When the takeover comes, pick the follower that has the most lines: it has every order the other one has.\n\n*\"Couldn't the leader give up waiting after a few seconds, and answer anyway?\"* It could, but for as long as the follower is silent you are back to not waiting, and nobody has been told."
               }
             },
             {
-              "id": "blk-sd-sync-async-replication-one-sync-rest-async-02",
+              "id": "blk-sd-sync-async-replication-four-writes-01",
               "block": {
-                "type": "callout",
-                "kind": "production",
-                "title": "If the one synchronous follower dies",
-                "md": "Writes would stall. Systems either promote another follower to the synchronous role or fall back to asynchronous, which gives up the extra safety."
+                "type": "prose",
+                "title": "Four writes, four choices",
+                "md": "Waiting is a choice, and many databases let you make it for each write. PostgreSQL's page says \"It is therefore possible, and useful, to have some transactions commit synchronously and others asynchronously.\"\n\nBookbay has four kinds of write: an **order** that takes payment, a written **review**, a **helpful** vote on a review, and **your place** in the book you are reading, saved every few seconds.\n\nTake the helpful vote together. Say *saved* as soon as the leader has it: if the leader dies just after, one vote is missing from a count, and nobody would ever notice, so it isn't worth making anyone wait."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-four-writes-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-four-writes",
+                "form": "open",
+                "prompt_md": "Now decide the other three: the order, the review and your place. One line for each is enough: when is it *saved*, and what would a crash just afterwards lose?",
+                "spec": {
+                  "lines": 4,
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "The order waits until a follower has it, and you say what that protects."
+                    },
+                    {
+                      "id": "r2",
+                      "md": "The order waits for either of two followers, so that one restarting does not stop checkouts."
+                    },
+                    {
+                      "id": "r3",
+                      "md": "Your place may be saved on the leader alone, with what is lost."
+                    },
+                    {
+                      "id": "r4",
+                      "md": "The review: either way, with a reason about the person who wrote it."
+                    }
+                  ],
+                  "model_md": "Order: saved when either of two followers has it on disk, because nobody may hold a receipt for an order that vanished, and one follower restarting then stops nothing. Review: I would wait too, since somebody typed it, though the leader alone can be defended if losing one in a rare crash is acceptable. Your place: leader alone; the next save a few seconds later puts it right.",
+                  "pushback": {
+                    "md": "A manager wants every order waited for at the second site, 40 ms, in case the whole building burns. What would you ask, and what would you warn them of?",
+                    "model_md": "It protects an order against losing the whole building, for about 30 ms more at checkout, which a buyer will hardly notice. But if the leader must hear from that one follower and the wire between sites breaks, checkouts stop. Waiting for either a follower next door or the far one keeps the shop open, but then a confirmed order may be only next door, and a fire takes both. So choose which you fear more."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-takeover-night-01",
+              "block": {
+                "type": "prose",
+                "title": "The night of the takeover",
+                "md": "Go back to Friday, 19:00. The leader stops. Who notices? Not the leader. A **watcher**, a small program that does nothing but ask *are you there?* again and again.\n\nNow picture a different evening. The leader is perfectly well, but the wire between it and the watcher breaks. Step through it."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-takeover-night-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-takeover",
+                "kind": "sequence",
+                "title": "What the watcher hears",
+                "alt": "The watcher asks the leader 'are you there?' and hears nothing. Meanwhile the shop's program sends an order to the same leader and is told 'order placed'. The watcher asks again and still hears nothing.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "w",
+                      "label": "Watcher"
+                    },
+                    {
+                      "id": "ld",
+                      "label": "Leader"
+                    },
+                    {
+                      "id": "sh",
+                      "label": "Shop"
+                    },
+                    {
+                      "id": "fw",
+                      "label": "Follower"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "w",
+                      "to": "ld",
+                      "label": "are you there?"
+                    },
+                    {
+                      "from": "w",
+                      "kind": "note",
+                      "label": "nothing comes back"
+                    },
+                    {
+                      "from": "sh",
+                      "to": "ld",
+                      "label": "place order"
+                    },
+                    {
+                      "from": "ld",
+                      "to": "sh",
+                      "label": "order placed",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "w",
+                      "to": "ld",
+                      "label": "are you there?"
+                    },
+                    {
+                      "from": "w",
+                      "kind": "note",
+                      "label": "still nothing"
+                    }
+                  ]
+                },
+                "start": 2
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-takeover-night-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-promote-now",
+                "form": "pick",
+                "prompt_md": "What if the watcher promoted the follower now?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The shop would be safer, with a fresh machine now in charge",
+                      "why_md": "The old leader was never broken, and nobody told it to stop."
+                    },
+                    {
+                      "id": "b",
+                      "md": "The old leader would hear of the change and step down",
+                      "why_md": "It can't hear: the wire between it and the watcher is what broke."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Two machines would take orders, each making its own list",
+                      "why_md": "Yes. The first leader is still selling, and now a second one is too.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "The watcher's silence says nothing about whether the leader is working."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-takeover-night-04",
+              "block": {
+                "type": "prose",
+                "md": "From where the watcher stands, a dead machine and a cut wire look exactly alike. So one silent watcher must not be enough. On Friday several watchers in different places agreed that the leader was gone, the follower was made leader, and the programs were pointed at it. Until then nobody could save an order: for about a minute at Friday's busiest, 40 a second, about **2,400** orders were turned away."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-old-leader-wakes-01",
+              "block": {
+                "type": "prose",
+                "title": "The old leader wakes up",
+                "md": "Ten minutes later the dead machine comes back. It was not destroyed after all, and nobody told it that it has been replaced. It holds the eight orders that the new leader never got, and it still believes that it is the leader.\n\nIf a program can reach it, it will take new orders too. Two machines both in charge is called **split brain**. You have seen where that leads: two lists that no longer agree, and nothing to bring them together."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-old-leader-wakes-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-old-leader",
+                "form": "pick",
+                "prompt_md": "What should happen to the old machine?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Let it go on taking orders, so none of the eight is lost",
+                      "why_md": "Two machines taking orders will disagree more with every minute."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Keep it from taking orders, then settle the eight by hand",
+                      "why_md": "Yes. First stop it writing, then look at what it holds.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Copy its whole database over the new leader, eight and all",
+                      "why_md": "That would throw away everything sold since the takeover."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Wipe its disk at once, so that it can't disturb anybody",
+                      "why_md": "It holds the only record of eight people who paid."
+                    }
+                  ]
+                },
+                "explain_md": "Make sure it can't write; only then decide what to do with what it holds."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-old-leader-wakes-04",
+              "block": {
+                "type": "prose",
+                "md": "**First make sure it cannot write:** switch it off from outside, or cut it off. Databases call this **fencing**, and there has to be a way of telling the old leader, or stopping it, before it takes another write. Best of all, stop it before the new leader takes its first order.\n\nThen read the eight orders off its disk and enter them by hand, and the eight customers get their books. Don't replay its list blindly: the new leader has been numbering its own lines since the takeover."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-what-you-take-01",
+              "block": {
+                "type": "prose",
+                "title": "Nearly up to date, and somebody looks",
+                "md": "Waiting is a choice for each write. A takeover has a gap with no writes, and, if you didn't wait, a loss you can count. When somebody says *\"we have a copy, so we lose nothing\"*, ask two things: who had it when *saved* was said, and will the takeover pick them?\n\nOne more thing. A follower that is a moment behind is harmless, until somebody looks. Nia changes a review from three stars to five, presses Save, and the page reloads.\n\nIt says three."
               }
             },
             {
               "id": "blk-sd-sync-async-replication-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "A leader dies right after telling a client \"saved\". Under which replication is that write at risk, and why?",
+                "ask": "A customer was told 'saved' and the leader died. What decides whether it is still there?",
                 "points": [
-                  "Synchronous waits for follower acknowledgments: slower writes, and writes stall if a required follower is down.",
-                  "Asynchronous replies at once: fast writes, but unreplicated writes are lost if the leader dies.",
-                  "Lost writes = write rate × seconds not yet copied."
+                  "Who had the change when 'saved' was said: the leader alone, or a follower too.",
+                  "Waiting for any one of two followers keeps the shop open when one stops.",
+                  "A takeover picks the follower with the most lines, and the old leader must not write again."
                 ],
-                "pitfall": "Waiting for a follower protects a write only if failover promotes a follower that has it. A lagging replica loses it anyway.",
-                "formula": "lost writes = writes per second × seconds not yet copied"
+                "pitfall": "Thinking that 'synchronous' means nothing can ever be lost."
               }
             },
             {
@@ -776,8 +2011,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Why the wait protects only some failovers",
-                "md": "An acknowledgment is a promise that the copy is **durable**: stored where it survives a restart, such as on disk. Even then, the write is safe only if a replica holding it is promoted. If failover picks a follower that missed the write, the acknowledged write is gone from the new leader. That is why the failover rule matters as much as the wait."
+                "title": "A name you may hear",
+                "md": "Waiting for one follower and letting the others catch up later is often called **semi-synchronous**. Products use these words differently, so ask what 'saved' means: how many copies, and on disk or applied."
               }
             },
             {
@@ -785,8 +2020,35 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "The interview sentence",
-                "md": "Say the trade-off in one breath: asynchronous replication gives low write latency but can lose the latest writes if the leader dies; synchronous replication protects acknowledged writes but makes each write wait, and stalls writes when a required follower is down. Then name the data: money needs the wait, likes do not."
+                "title": "PostgreSQL's levels and words",
+                "md": "Its `synchronous_commit` setting chooses, for each transaction, between not waiting for a standby, waiting for the standby to have written the change, and waiting for it to have applied it (`remote_apply`).\n\nOn the least you can wait: \"The minimum wait time is the round-trip time between primary and standby.\" On a crashed follower that is waited for: \"Such transaction commits may never be completed if any one of the synchronous standbys should crash.\" On waiting until readers can see it: \"so that it has become visible to queries on the standby(s)\". On the old leader: there must be \"a mechanism for informing the old primary that it is no longer the primary\". From its pages on standby servers, settings and failover."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "How much is at risk",
+                "md": "Without waiting, the loss is about the writes a second multiplied by the seconds the follower is behind. The second number is not fixed: a follower that usually runs 0.2 s behind can be many seconds behind during a big import."
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-deeper4-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "How long a takeover takes",
+                "md": "It depends on how fast the silence is noticed and how long the new leader needs. Amazon's page on RDS failovers says, of its managed set-up, \"Failover times are typically 60–120 seconds.\""
+              }
+            },
+            {
+              "id": "blk-sd-sync-async-replication-deeper5-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "A different default",
+                "md": "MongoDB makes a write wait for most of its copies unless you say otherwise: \"{ w: \\\"majority\\\" } is the default write concern for most MongoDB deployments.\" When a member that had unconfirmed writes rejoins, they may be undone: \"A rollback reverts write operations on a former primary when the member rejoins its replica set after a failover.\""
               }
             }
           ]

@@ -1,31 +1,43 @@
 {
   "schema": "adhy.topic/2",
   "id": "sd-multi-leader-replication",
-  "version": 1,
+  "version": 2,
   "title": "Multi-leader replication and write conflicts",
-  "size": "standard",
-  "est_min": 28,
+  "size": "big",
+  "est_min": 23,
   "kcs": [
     {
       "id": "kc-multi-leader",
-      "version": 1,
-      "statement": "Multi-leader replication lets more than one node accept writes, typically one leader per region, so writes stay local and a region's loss does not stop writes elsewhere."
+      "version": 2,
+      "statement": "With more than one leader, each site takes writes at once and sends them to the others later, so writes are near and go on when the link is cut. Every leader still makes every change, so it adds no write capacity."
     },
     {
       "id": "kc-write-conflicts",
-      "version": 1,
-      "statement": "Two leaders can accept conflicting writes to the same record before they sync, so a multi-leader setup needs a conflict-resolution rule."
+      "version": 2,
+      "statement": "Two changes to the same record, each made without having seen the other, conflict. It is not about the same instant, and no machine's order settles it."
     },
     {
       "id": "kc-last-write-wins",
+      "version": 2,
+      "statement": "Last-writer-wins keeps one change by the times written down and silently drops the other; clocks only roughly agree, and even true clocks still drop one."
+    },
+    {
+      "id": "kc-merge",
       "version": 1,
-      "statement": "Last-write-wins keeps the write with the latest timestamp and silently discards the other, which loses data when writes are concurrent or clocks are skewed."
+      "statement": "A union brings removed things back; keeping each change as a record with an ID, or one tally per site, combines what two finished values cannot."
+    },
+    {
+      "id": "kc-home-site",
+      "version": 1,
+      "statement": "Giving each record one home site that alone changes it leaves nothing to merge, at the price that far writers wait, and cannot write when the link is cut."
     }
   ],
-  "mode_hint": "quiz",
+  "mode_hint": "prediction",
+  "mode": "prediction",
   "requires": [
     "sd-replication-leader-follower",
-    "sd-sync-async-replication"
+    "sd-sync-async-replication",
+    "sd-replication-lag"
   ],
   "suggests": [],
   "confusable_with": [
@@ -34,20 +46,727 @@
   "introduces": [
     "multi-leader replication",
     "write conflict",
-    "last-write-wins"
+    "last-write-wins",
+    "home site"
   ],
   "uses": [
     "replication",
     "leader-follower replication",
     "asynchronous replication"
   ],
+  "misconceptions": [
+    {
+      "id": "mc-two-leaders-double-writes",
+      "statement": "A second leader doubles how many writes the system can take.",
+      "tags": [
+        "kc-multi-leader"
+      ]
+    },
+    {
+      "id": "mc-conflict-same-instant",
+      "statement": "A conflict needs two changes at the same instant.",
+      "tags": [
+        "kc-write-conflicts"
+      ]
+    },
+    {
+      "id": "mc-good-clocks-fix-lww",
+      "statement": "With good clocks, last-writer-wins loses nothing.",
+      "tags": [
+        "kc-last-write-wins"
+      ]
+    },
+    {
+      "id": "mc-union-is-safe",
+      "statement": "Taking the union of two lists is always safe.",
+      "tags": [
+        "kc-merge"
+      ]
+    },
+    {
+      "id": "mc-merge-fits-everything",
+      "statement": "Any record can be merged, so no record needs a single writer.",
+      "tags": [
+        "kc-home-site"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "multi-leader replication",
+      "md": "More than one machine takes writes and sends them to the others afterwards."
+    },
+    {
+      "term": "write conflict",
+      "md": "Two changes to the same record, each made without having seen the other."
+    },
+    {
+      "term": "last-write-wins",
+      "md": "Also said last-writer-wins: of two conflicting changes, keep the one with the later time and drop the other."
+    },
+    {
+      "term": "home site",
+      "md": "The one site allowed to change a record."
+    }
+  ],
+  "format": "predict-step",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-order",
+      "form": "pick",
+      "prompt_md": "In *Replication and leader-follower setups*, two machines made the same two price changes in a different order. What happened?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "They stayed different for good",
+            "why_md": "Yes. Each kept whichever change it made last, and nothing mended it.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "They agreed once the changes had arrived",
+            "why_md": "Both changes did arrive. The order in which each made them differed."
+          },
+          {
+            "id": "c",
+            "md": "One machine refused the second change",
+            "why_md": "Both took both changes without complaint."
+          }
+        ]
+      },
+      "explain_md": "Same changes in another order can end in other data."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-lag",
+      "form": "pick",
+      "prompt_md": "In *Replication lag and read-your-writes*, why did a follower's position mean something?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "All changes were in one list, on one leader",
+            "why_md": "Yes. One list, one order, so line 4,182 is one definite change.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "Every follower kept the time of each change",
+            "why_md": "A position counts lines in the leader's list, not times."
+          },
+          {
+            "id": "c",
+            "md": "The followers agreed the order among themselves",
+            "why_md": "Followers decide nothing. They repeat the leader's order."
+          }
+        ]
+      },
+      "explain_md": "One leader gives one order."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-far-away",
+      "title": "Saving from across an ocean",
+      "md": "Bookbay now has readers in Europe, and a site there to serve them: web servers, a cache and a follower of the database. (Bookbay, its people and every figure here are invented.)\n\nReading is quick for them, because the follower is next door. Saving is another matter. There is still one leader, far away at home, and every change must travel to it. Here is Omar, in Europe, adding a book to a reading list.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-far-write",
+          "kind": "sequence",
+          "title": "A save from Europe goes home and back",
+          "alt": "Omar asks the European web server to add a book. The server sends the write across the ocean to the leader at home, waits for the answer, and only then tells Omar it is saved.",
+          "spec": {
+            "participants": [
+              {
+                "id": "o",
+                "label": "Omar"
+              },
+              {
+                "id": "e",
+                "label": "Europe server"
+              },
+              {
+                "id": "h",
+                "label": "Home leader"
+              }
+            ],
+            "messages": [
+              {
+                "from": "o",
+                "to": "e",
+                "label": "add this book"
+              },
+              {
+                "from": "e",
+                "to": "h",
+                "label": "write it"
+              },
+              {
+                "from": "h",
+                "to": "e",
+                "label": "done",
+                "kind": "reply"
+              },
+              {
+                "from": "e",
+                "to": "o",
+                "label": "saved",
+                "kind": "reply"
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "The trip to home and back takes about 150 ms, a message across an ocean and back. With the write itself Omar waits **152 ms**, where Nia, at home, waits **2 ms**. That is noticeable, and bearable.\n\nThe worse part comes when the link under the ocean breaks. The European site can still show books, but nobody there can save anything, because the only machine allowed to take a change can't be reached.\n\n*Couldn't the European copy just take the write?* Let it, and see what that costs."
+        }
+      ],
+      "sitting": {
+        "title": "Two sites that both take writes",
+        "recap": {
+          "ask": "Two leaders changed one record. What makes it a conflict, and what do simple rules lose?",
+          "points": [
+            "A conflict is two changes to one record, each made without seeing the other.",
+            "Newer-wins drops one change silently; a union brings removed things back."
+          ],
+          "pitfall": "Thinking that \"the newest one wins\" keeps the right change."
+        }
+      }
+    },
+    {
+      "id": "s-two-leaders",
+      "title": "Let Europe take writes too",
+      "md": "So make the European copy a leader as well. Each site now accepts changes from the people near it, says *saved* at once, and sends the change across **afterwards**. This is **multi-leader replication**: more than one machine takes the writes.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-two-leaders",
+          "kind": "sequence",
+          "title": "Each leader saves first and sends later",
+          "alt": "Nia writes a review at home and is told it is saved. Omar adds a book in Europe and is told it is saved. Only afterwards does each leader send its change to the other.",
+          "spec": {
+            "participants": [
+              {
+                "id": "n",
+                "label": "Nia"
+              },
+              {
+                "id": "h",
+                "label": "Home leader"
+              },
+              {
+                "id": "e",
+                "label": "Europe leader"
+              },
+              {
+                "id": "o",
+                "label": "Omar"
+              }
+            ],
+            "messages": [
+              {
+                "from": "n",
+                "to": "h",
+                "label": "writes a review"
+              },
+              {
+                "from": "h",
+                "to": "n",
+                "label": "saved",
+                "kind": "reply"
+              },
+              {
+                "from": "o",
+                "to": "e",
+                "label": "adds a book"
+              },
+              {
+                "from": "e",
+                "to": "o",
+                "label": "saved",
+                "kind": "reply"
+              },
+              {
+                "from": "h",
+                "to": "e",
+                "label": "the review",
+                "kind": "async"
+              },
+              {
+                "from": "e",
+                "to": "h",
+                "label": "the new book",
+                "kind": "async"
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "Omar's save now takes 2 ms. If the link breaks, both sites go on saving, and the changes wait until it is back. The two changes in the picture touch different records, so each side makes the other's change as well, and soon both databases hold the same things. That is the ordinary case.\n\n*Do two leaders take twice the writes?* No. Each leader still has to make every change, its own and the other's, just as a follower does.\n\nYou have probably used a small version of this. A notes app that lets you type on a plane keeps its own copy on your phone and takes your changes without asking anybody. When you land, the phone and the server swap what they missed. For a few hours your phone was a leader."
+        }
+      ],
+      "introduces": [
+        "multi-leader replication"
+      ]
+    },
+    {
+      "id": "s-two-diaries",
+      "title": "Two diaries that disagree",
+      "md": "Nia, at home, and her brother Omar, in Europe, keep one reading list together. This evening both sites hold two books on it: *Sea Glass* and *Tin Lanterns*.\n\nOmar removes *Tin Lanterns*, which he has just finished. One second later, before his change has reached home, Nia adds *The Glass Orchard*. Each leader writes down what it was asked to do, with the time by **its own clock**. The list is one record, so what a leader will send across is the list as it now stands. Here are the two diaries, side by side.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The same evening, written down twice",
+          "columns": [
+            "",
+            "Home leader (Nia)",
+            "Europe leader (Omar)"
+          ],
+          "rows": [
+            [
+              "List before",
+              "Sea Glass, Tin Lanterns",
+              "Sea Glass, Tin Lanterns"
+            ],
+            [
+              "Asked to",
+              "add The Glass Orchard",
+              "remove Tin Lanterns"
+            ],
+            [
+              "Time written down",
+              "19:59:59",
+              "20:00:00"
+            ],
+            [
+              "List now",
+              "Sea Glass, Tin Lanterns, The Glass Orchard",
+              "Sea Glass"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Read one column on its own. Is anything wrong in it? The home leader was asked to add a book, and added it. The European leader was asked to remove one, and removed it. Each told its reader *saved*, truthfully. Yet the two lists differ, and nothing will make them agree by itself. With one leader, its order settled such a thing. Here there are two orders, and neither machine's counts for more.\n\nThis is a **write conflict**: two changes to the same record, each made **without having seen the other**. That is what matters, more than the timing. They were a second apart, and they could have been an hour apart with the link down. Sending faster narrows the gap but never closes it, because a change takes time to cross."
+        }
+      ],
+      "introduces": [
+        "write conflict"
+      ]
+    },
+    {
+      "id": "s-newer-wins",
+      "title": "Let the newer change win",
+      "guess": true,
+      "md": "The two lists have to become one. The rule most people reach for first is short: **the newer change wins**. Each change travels with the time written beside it. When it arrives, a leader compares: if the arriving change has the later time, it takes the arriving list; if not, it keeps its own. Both sites apply the same rule to the same two times, so both end with the same list.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The two diaries again",
+          "columns": [
+            "Leader",
+            "Time written down",
+            "Its list now"
+          ],
+          "rows": [
+            [
+              "Home (Nia)",
+              "19:59:59",
+              "Sea Glass, Tin Lanterns, The Glass Orchard"
+            ],
+            [
+              "Europe (Omar)",
+              "20:00:00",
+              "Sea Glass"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-newer-wins",
+        "form": "pick",
+        "prompt_md": "Which list do both sites end with?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "*Sea Glass* and *The Glass Orchard*, as each person wanted",
+              "why_md": "That would keep both changes. This rule combines nothing: it takes one whole list and drops the other."
+            },
+            {
+              "id": "b",
+              "md": "Nia's: *Sea Glass*, *Tin Lanterns*, *The Glass Orchard*",
+              "why_md": "Nia did act last. But the rule can't know that. It reads the times that were written down."
+            },
+            {
+              "id": "c",
+              "md": "Omar's: only *Sea Glass* is left on it",
+              "why_md": "Yes. It compares 20:00:00 with 19:59:59, so Europe's list is the newer one.",
+              "correct": true
+            },
+            {
+              "id": "d",
+              "md": "Each site keeps the list it already has",
+              "why_md": "Both sites compare the same two times, so both make the same choice."
+            }
+          ]
+        },
+        "explain_md": "The rule compares the times written down and keeps one whole list."
+      },
+      "after_md": "**Europe's list wins, and *The Glass Orchard* is gone.** Nia added it, was told *saved*, and will not find it, with no message to anybody.\n\nShe acted a second *after* Omar, but the home machine's clock was two seconds slow. Every machine has a clock of its own. It is set over the network now and then, and in between it runs a little fast or slow by itself, so two machines agree only roughly. The gap is usually small, and two changes a moment apart are exactly where a small gap decides.\n\n*Then buy better clocks?* Suppose both were perfect. Nia's list would win, being later, and *Tin Lanterns* would be back on it: now Omar's removal is lost. Better clocks change **which** change is thrown away, not **whether** one is. *A version number instead of a time?* Both new lists would be version 8. That shows there is a conflict, which is worth knowing, but not whose change to keep.\n\nThe rule is called **last-writer-wins** (you will also see *last-write-wins*). It is a fair choice only where losing one of two changes does no harm, as with a profile photo changed on two devices.",
+      "introduces": [
+        "last-write-wins"
+      ]
+    },
+    {
+      "id": "s-keep-both",
+      "title": "Keep everything, or ask",
+      "md": "Throwing a change away is what hurt. So try keeping everything: make one list out of every book that stands in **either** of the two. This is a **union**.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Two rules on the same two lists",
+          "columns": [
+            "Rule",
+            "The list ends as",
+            "What went wrong"
+          ],
+          "rows": [
+            [
+              "Newer wins",
+              "Sea Glass",
+              "Nia's new book is gone"
+            ],
+            [
+              "Union",
+              "Sea Glass, Tin Lanterns, The Glass Orchard",
+              "the book Omar removed is back"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Nia's book is saved this time, and *Tin Lanterns* is back. A list holds only what is there; it does not remember what was taken away. Home has *Tin Lanterns* and Europe hasn't, and \"Europe removed it\" looks exactly like \"Europe has not heard of it yet\". So a union suits something that only ever grows, and not something that things are removed from.\n\nThere is a third way: keep both lists and **ask** the person which they meant. That gets it right, and some apps do it with a document edited in two places. It needs somebody who is there to answer and who can see what the difference means. Nobody will settle a thousand such questions a day about reading lists."
+        }
+      ]
+    },
+    {
+      "id": "s-keep-changes",
+      "title": "Keep the changes, not only the list",
+      "sitting": {
+        "title": "Keeping both, or keeping one writer",
+        "recap_md": "Two leaders save at once and send later. Two changes to one record, made without seeing each other, conflict. Newer-wins drops one, and a union brings removed things back."
+      },
+      "md": "The two sites have been comparing two **results**, two finished lists, and a result can't say how it came to be. Each diary, though, knows exactly what happened. So keep that. Store every change as a record of its own, with an ID that no other change has, and send the records across.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "What both sites hold after swapping",
+          "columns": [
+            "ID",
+            "Made at",
+            "The change"
+          ],
+          "rows": [
+            [
+              "e-17",
+              "Europe",
+              "remove Tin Lanterns"
+            ],
+            [
+              "h-41",
+              "home",
+              "add The Glass Orchard"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Each site builds the list from the two old books and all the records: *The Glass Orchard* comes and *Tin Lanterns* goes. Both sites get **Sea Glass, The Glass Orchard**. Nothing was lost, and no clock was asked. If a record arrives twice after a bad connection, its ID shows that it is already there, as a repeated order with the same ID did.\n\n*Does this end all conflicts?* No. Let Nia put *Tin Lanterns* on the list again, to read it twice, while Omar removes it. Both records arrive safely and still say opposite things about one book, so somebody has to choose a rule, such as *an add beats a removal made without seeing it*. What you gain is that only changes which really clash need a rule. Two people touching two different books no longer clash at all."
+        }
+      ]
+    },
+    {
+      "id": "s-tallies",
+      "title": "Counting votes at two sites",
+      "md": "Some records are a single number. A review at Bookbay has 1,000 **helpful** votes. While the two sites are out of touch, readers at home add 30 and readers in Europe add 12. If each site keeps one number, home now holds 1,030 and Europe 1,012. The right answer is 1,042.\n\nNewer-wins keeps one of the two numbers and loses votes. Adding the two numbers gives 2,042, which counts the first 1,000 twice. The cure is never to let two sites write the same number: keep **one tally for each site**. Home raises only its own, Europe raises only its own, and the page shows the sum.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "One tally per site",
+          "columns": [
+            "Whose copy, and when",
+            "Home tally",
+            "Europe tally",
+            "Shown"
+          ],
+          "rows": [
+            [
+              "Both, before",
+              "600",
+              "400",
+              "1,000"
+            ],
+            [
+              "Home, while apart",
+              "630",
+              "400",
+              "1,030"
+            ],
+            [
+              "Europe, while apart",
+              "600",
+              "412",
+              "1,012"
+            ],
+            [
+              "Both, after swapping",
+              "630",
+              "412",
+              "1,042"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "When they swap, each site takes, for each tally, the **bigger** of the value it has and the value that arrives, because a tally here only goes up. Both reach 630 and 412. Every vote is counted once, even if a message is delivered twice. Nothing had to be decided, because no number had two writers."
+        }
+      ]
+    },
+    {
+      "id": "s-home-site",
+      "title": "Give each record one home",
+      "md": "The tallies were easy because each number had exactly one writer. You can do the same with whole records. Give every record a **home site**, and let only that site change it. Nia's own reading list lives at home and Omar's lives in Europe, so each of them saves in 2 ms. The shared list has one home, say the home site, and Omar's changes to it travel there.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-home-site",
+          "kind": "sequence",
+          "title": "Omar changes a list whose home is far away",
+          "alt": "Omar asks to remove a book. The European site passes the request to the home site, which alone changes the list, and then Omar is told it is saved.",
+          "spec": {
+            "participants": [
+              {
+                "id": "o",
+                "label": "Omar"
+              },
+              {
+                "id": "e",
+                "label": "Europe site"
+              },
+              {
+                "id": "h",
+                "label": "Home site"
+              }
+            ],
+            "messages": [
+              {
+                "from": "o",
+                "to": "e",
+                "label": "remove Tin Lanterns"
+              },
+              {
+                "from": "e",
+                "to": "h",
+                "label": "please remove it"
+              },
+              {
+                "from": "h",
+                "to": "e",
+                "label": "removed",
+                "kind": "reply"
+              },
+              {
+                "from": "e",
+                "to": "o",
+                "label": "saved",
+                "kind": "reply"
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "With one writer there are no two diaries, so there is nothing to merge. It is leader and follower again, one record at a time: home leads some records and Europe leads others, and a site that dies needs a takeover, as a leader does. The price is the one you started with. A change to a record whose home is far away takes 152 ms, and while the link is cut it can't be made at all.\n\nThat is the choice. Let the far site answer anyway, and you must join the two afterwards: **answering anyway means bringing together later**. Or let only the home site decide, and some people wait, and now and then are turned away. For the last signed copy of book 812, which two sites must never both sell, one home is the only sensible choice."
+        }
+      ],
+      "introduces": [
+        "home site"
+      ]
+    },
+    {
+      "id": "s-who-writes",
+      "title": "One writer, or two?",
+      "md": "Many records have an obvious home: the person they belong to. Now decide a harder one. The price of a book at Bookbay changes a few times a day. A manager at home has always set it. A manager in Europe now wants to change it too, for offers to European readers.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-price-writer",
+        "form": "open",
+        "prompt_md": "Would you let both sites write a book's price, or give the price one home? Say what a customer could see if the choice goes wrong.",
+        "spec": {
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "Says which site, or sites, may write the price, and why"
+            },
+            {
+              "id": "r2",
+              "md": "Names what goes wrong with two writers: a change lost, or two prices at once"
+            },
+            {
+              "id": "r3",
+              "md": "Says what the European manager pays for your choice"
+            }
+          ],
+          "model_md": "**Give one record one writer unless waiting really hurts.** A price changes a few times a day, so a manager waiting 152 ms costs nothing. With two writers, last-writer-wins would silently drop one of two new prices, and until the sites had swapped, the same book would be charged at two prices. If Europe is meant to have its own offers, that is a second record, the European price, with its home in Europe. Then each record still has one writer.",
+          "pushback": {
+            "md": "The link to home is cut and the European manager must end an offer now. What does your design let them do?",
+            "model_md": "If the offer is a European record with its home in Europe, they end it at once. If there is one shared price with its home far away, they can't, and the site should say so plainly. Letting them change it anyway means bringing two prices together later."
+          }
+        }
+      }
+    },
+    {
+      "id": "s-meanwhile",
+      "title": "Until the changes have crossed",
+      "md": "Two leaders give every writer a near *saved*, and in return the two sites are different for a while, sometimes in ways that a rule, or a person, has to settle. Where one writer per record is enough, you take that and have nothing to settle.\n\nEither way, people go on reading while changes are still on their way. This morning a reader wrote to Bookbay's support: *\"Someone's answer showed up above the question it answers.\"* Nothing crashed and nothing was lost. So what **may** a reader see, and what did Bookbay ever promise them?"
+    }
+  ],
+  "recap": {
+    "ask": "Two sites both take writes. What can go wrong, and what can the design do?",
+    "points": [
+      "Two changes to one record, each made without seeing the other, conflict. Last-writer-wins drops one silently, and clocks only roughly agree.",
+      "A union brings removed things back; records with IDs and one tally per site keep both changes.",
+      "One home site per record leaves nothing to merge, but far writers wait. Answering anyway means bringing together later."
+    ],
+    "pitfall": "Thinking that \"the newest one wins\" keeps the right change."
+  },
+  "deeper": [
+    {
+      "title": "A product that says last-writer-wins",
+      "md": "DynamoDB's global tables have a mode that replicates between regions later. Its documentation says: \"MREC asynchronously replicates writes between Regions and uses last-writer-wins conflict resolution for concurrent updates to an item.\" Read what your store does with two concurrent writes before you let two sites make them."
+    },
+    {
+      "title": "Data types built to merge",
+      "md": "The per-site tallies belong to a family called **CRDTs**, *conflict-free replicated data types*: values shaped so that any two copies can be joined, in any order, with the same result. A counter that can also go down keeps two tallies per site, one for ups and one for downs. A set from which things are removed has to remember the removals."
+    },
+    {
+      "title": "More than two leaders",
+      "md": "With three or more, each leader can send to all the others, or changes can be passed round in a circle. A circle stops when one member does; all-to-all doesn't, but changes can then arrive out of order."
+    }
+  ],
+  "exit_ticket": [
+    "sd-multi-leader-replication/exit-1",
+    "sd-multi-leader-replication/exit-2",
+    "sd-multi-leader-replication/exit-3"
+  ],
+  "depth_threads": [],
+  "anticipated_doubts": [
+    {
+      "id": "d-conflict-time",
+      "beat": "b-lesson",
+      "question": "Does a conflict need the two changes to happen at the same time?",
+      "match": [
+        "same time",
+        "same instant",
+        "simultaneous"
+      ],
+      "answer_md": "No. It needs that neither side had seen the other's change. They can be seconds or hours apart.",
+      "deeper_md": "While the link is down, everything changed on both sides is made without seeing the other.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "After, or unaware",
+        "md": "A change made after seeing the first one follows it. A change made without seeing it conflicts, however much later it is.",
+        "verify": {
+          "id": "q-br-unaware",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-write-conflicts"
+          ],
+          "prompt_md": "Two sites are cut off for an hour. Each renames the same playlist, forty minutes apart. Is it a conflict?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Yes, neither saw the other",
+              "correct": true,
+              "why_md": "Right: the time between them doesn't matter."
+            },
+            {
+              "id": "b",
+              "md": "No, since forty minutes is a long time between them",
+              "correct": false,
+              "why_md": "Time passed, but nothing crossed."
+            },
+            {
+              "id": "c",
+              "md": "No, since one rename clearly came later than the other",
+              "correct": false,
+              "why_md": "Later, but made without seeing the first."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-why-not-wait",
+      "beat": "b-lesson",
+      "question": "Why don't the two leaders just ask each other before saving?",
+      "match": [
+        "ask each other",
+        "check with each other",
+        "why not wait"
+      ],
+      "answer_md": "They can, and then every save waits for the trip across, and stops when the link is down. That is what two leaders were meant to avoid.",
+      "deeper_md": "One home site per record is a tidy form of it: only writes to a far record wait.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "What asking would cost",
+        "md": "Omar's save would take 152 ms instead of 2 ms, and with the link cut he could not save at all.",
+        "verify": {
+          "id": "q-br-ask-first",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-multi-leader"
+          ],
+          "prompt_md": "Two leaders agree to confirm every save with each other first. What happens when the link is cut?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Saves stop on both sides",
+              "correct": true,
+              "why_md": "Right: neither can get its confirmation."
+            },
+            {
+              "id": "b",
+              "md": "Both go on saving and confirm each other when it returns",
+              "correct": false,
+              "why_md": "Then they did not confirm first."
+            },
+            {
+              "id": "c",
+              "md": "Only the site with the older data stops saving",
+              "correct": false,
+              "why_md": "Neither can confirm, whatever its data."
+            }
+          ]
+        }
+      }
+    }
+  ],
   "problem_ideas": [
-    "Two users in US and EU rename the same shared doc within 100 ms: show what last-write-wins keeps",
-    "A server's clock runs 3 s fast: show how last-write-wins drops a later write",
-    "Decide whether a global inventory counter can use multi-leader writes",
-    "Design per-region leaders for a social app and state which data is written where",
-    "Give a conflict rule for a shopping cart that never loses an added item",
-    "List two reasons interviewers push back when you propose multi-leader by default"
+    "Read two sites' records of one evening and say what each merge rule keeps and loses",
+    "Find how a slow clock makes the earlier change win",
+    "Choose how to count votes made at two sites so that none is lost or counted twice",
+    "Decide for one kind of data whether two writers are worth it",
+    "Design how a tablet that worked offline brings its changes back",
+    "Answer somebody who wants a second leader to take twice the writes"
   ],
   "sources": [
     {
@@ -63,5 +782,656 @@
       "entry": "master-master-replication/disadvantages"
     }
   ],
-  "status": "stub"
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "sd-u13-build-sd-multi-leader-replication",
+    "note": "Built from design.md and the lead's M-1, M-2. Version 1 was an empty stub."
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Multi-leader replication and write conflicts",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Multi-leader replication and write conflicts",
+          "kcs": [
+            "kc-multi-leader",
+            "kc-write-conflicts",
+            "kc-last-write-wins",
+            "kc-merge",
+            "kc-home-site"
+          ],
+          "est_minutes": 19,
+          "blocks": [
+            {
+              "id": "blk-sd-multi-leader-replication-recall-01",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-order",
+                "form": "pick",
+                "prompt_md": "In *Replication and leader-follower setups*, two machines made the same two price changes in a different order. What happened?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "They stayed different for good",
+                      "why_md": "Yes. Each kept whichever change it made last, and nothing mended it.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "They agreed once the changes had arrived",
+                      "why_md": "Both changes did arrive. The order in which each made them differed."
+                    },
+                    {
+                      "id": "c",
+                      "md": "One machine refused the second change",
+                      "why_md": "Both took both changes without complaint."
+                    }
+                  ]
+                },
+                "explain_md": "Same changes in another order can end in other data."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-lag",
+                "form": "pick",
+                "prompt_md": "In *Replication lag and read-your-writes*, why did a follower's position mean something?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "All changes were in one list, on one leader",
+                      "why_md": "Yes. One list, one order, so line 4,182 is one definite change.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Every follower kept the time of each change",
+                      "why_md": "A position counts lines in the leader's list, not times."
+                    },
+                    {
+                      "id": "c",
+                      "md": "The followers agreed the order among themselves",
+                      "why_md": "Followers decide nothing. They repeat the leader's order."
+                    }
+                  ]
+                },
+                "explain_md": "One leader gives one order."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-far-away-01",
+              "block": {
+                "type": "prose",
+                "title": "Saving from across an ocean",
+                "md": "Bookbay now has readers in Europe, and a site there to serve them: web servers, a cache and a follower of the database. (Bookbay, its people and every figure here are invented.)\n\nReading is quick for them, because the follower is next door. Saving is another matter. There is still one leader, far away at home, and every change must travel to it. Here is Omar, in Europe, adding a book to a reading list."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-far-away-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-far-write",
+                "kind": "sequence",
+                "title": "A save from Europe goes home and back",
+                "alt": "Omar asks the European web server to add a book. The server sends the write across the ocean to the leader at home, waits for the answer, and only then tells Omar it is saved.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "o",
+                      "label": "Omar"
+                    },
+                    {
+                      "id": "e",
+                      "label": "Europe server"
+                    },
+                    {
+                      "id": "h",
+                      "label": "Home leader"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "o",
+                      "to": "e",
+                      "label": "add this book"
+                    },
+                    {
+                      "from": "e",
+                      "to": "h",
+                      "label": "write it"
+                    },
+                    {
+                      "from": "h",
+                      "to": "e",
+                      "label": "done",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "e",
+                      "to": "o",
+                      "label": "saved",
+                      "kind": "reply"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-far-away-12",
+              "block": {
+                "type": "prose",
+                "md": "The trip to home and back takes about 150 ms, a message across an ocean and back. With the write itself Omar waits **152 ms**, where Nia, at home, waits **2 ms**. That is noticeable, and bearable.\n\nThe worse part comes when the link under the ocean breaks. The European site can still show books, but nobody there can save anything, because the only machine allowed to take a change can't be reached.\n\n*Couldn't the European copy just take the write?* Let it, and see what that costs."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-two-leaders-01",
+              "block": {
+                "type": "prose",
+                "title": "Let Europe take writes too",
+                "md": "So make the European copy a leader as well. Each site now accepts changes from the people near it, says *saved* at once, and sends the change across **afterwards**. This is **multi-leader replication**: more than one machine takes the writes."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-two-leaders-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-two-leaders",
+                "kind": "sequence",
+                "title": "Each leader saves first and sends later",
+                "alt": "Nia writes a review at home and is told it is saved. Omar adds a book in Europe and is told it is saved. Only afterwards does each leader send its change to the other.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "n",
+                      "label": "Nia"
+                    },
+                    {
+                      "id": "h",
+                      "label": "Home leader"
+                    },
+                    {
+                      "id": "e",
+                      "label": "Europe leader"
+                    },
+                    {
+                      "id": "o",
+                      "label": "Omar"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "n",
+                      "to": "h",
+                      "label": "writes a review"
+                    },
+                    {
+                      "from": "h",
+                      "to": "n",
+                      "label": "saved",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "o",
+                      "to": "e",
+                      "label": "adds a book"
+                    },
+                    {
+                      "from": "e",
+                      "to": "o",
+                      "label": "saved",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "h",
+                      "to": "e",
+                      "label": "the review",
+                      "kind": "async"
+                    },
+                    {
+                      "from": "e",
+                      "to": "h",
+                      "label": "the new book",
+                      "kind": "async"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-two-leaders-12",
+              "block": {
+                "type": "prose",
+                "md": "Omar's save now takes 2 ms. If the link breaks, both sites go on saving, and the changes wait until it is back. The two changes in the picture touch different records, so each side makes the other's change as well, and soon both databases hold the same things. That is the ordinary case.\n\n*Do two leaders take twice the writes?* No. Each leader still has to make every change, its own and the other's, just as a follower does.\n\nYou have probably used a small version of this. A notes app that lets you type on a plane keeps its own copy on your phone and takes your changes without asking anybody. When you land, the phone and the server swap what they missed. For a few hours your phone was a leader."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-two-diaries-01",
+              "block": {
+                "type": "prose",
+                "title": "Two diaries that disagree",
+                "md": "Nia, at home, and her brother Omar, in Europe, keep one reading list together. This evening both sites hold two books on it: *Sea Glass* and *Tin Lanterns*.\n\nOmar removes *Tin Lanterns*, which he has just finished. One second later, before his change has reached home, Nia adds *The Glass Orchard*. Each leader writes down what it was asked to do, with the time by **its own clock**. The list is one record, so what a leader will send across is the list as it now stands. Here are the two diaries, side by side."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-two-diaries-11",
+              "block": {
+                "type": "compare",
+                "title": "The same evening, written down twice",
+                "columns": [
+                  "",
+                  "Home leader (Nia)",
+                  "Europe leader (Omar)"
+                ],
+                "rows": [
+                  [
+                    "List before",
+                    "Sea Glass, Tin Lanterns",
+                    "Sea Glass, Tin Lanterns"
+                  ],
+                  [
+                    "Asked to",
+                    "add The Glass Orchard",
+                    "remove Tin Lanterns"
+                  ],
+                  [
+                    "Time written down",
+                    "19:59:59",
+                    "20:00:00"
+                  ],
+                  [
+                    "List now",
+                    "Sea Glass, Tin Lanterns, The Glass Orchard",
+                    "Sea Glass"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-two-diaries-12",
+              "block": {
+                "type": "prose",
+                "md": "Read one column on its own. Is anything wrong in it? The home leader was asked to add a book, and added it. The European leader was asked to remove one, and removed it. Each told its reader *saved*, truthfully. Yet the two lists differ, and nothing will make them agree by itself. With one leader, its order settled such a thing. Here there are two orders, and neither machine's counts for more.\n\nThis is a **write conflict**: two changes to the same record, each made **without having seen the other**. That is what matters, more than the timing. They were a second apart, and they could have been an hour apart with the link down. Sending faster narrows the gap but never closes it, because a change takes time to cross."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-newer-wins-01",
+              "block": {
+                "type": "prose",
+                "title": "Let the newer change win",
+                "md": "The two lists have to become one. The rule most people reach for first is short: **the newer change wins**. Each change travels with the time written beside it. When it arrives, a leader compares: if the arriving change has the later time, it takes the arriving list; if not, it keeps its own. Both sites apply the same rule to the same two times, so both end with the same list."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-newer-wins-11",
+              "block": {
+                "type": "compare",
+                "title": "The two diaries again",
+                "columns": [
+                  "Leader",
+                  "Time written down",
+                  "Its list now"
+                ],
+                "rows": [
+                  [
+                    "Home (Nia)",
+                    "19:59:59",
+                    "Sea Glass, Tin Lanterns, The Glass Orchard"
+                  ],
+                  [
+                    "Europe (Omar)",
+                    "20:00:00",
+                    "Sea Glass"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-newer-wins-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-newer-wins",
+                "form": "pick",
+                "prompt_md": "Which list do both sites end with?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "*Sea Glass* and *The Glass Orchard*, as each person wanted",
+                      "why_md": "That would keep both changes. This rule combines nothing: it takes one whole list and drops the other."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Nia's: *Sea Glass*, *Tin Lanterns*, *The Glass Orchard*",
+                      "why_md": "Nia did act last. But the rule can't know that. It reads the times that were written down."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Omar's: only *Sea Glass* is left on it",
+                      "why_md": "Yes. It compares 20:00:00 with 19:59:59, so Europe's list is the newer one.",
+                      "correct": true
+                    },
+                    {
+                      "id": "d",
+                      "md": "Each site keeps the list it already has",
+                      "why_md": "Both sites compare the same two times, so both make the same choice."
+                    }
+                  ]
+                },
+                "explain_md": "The rule compares the times written down and keeps one whole list."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-newer-wins-04",
+              "block": {
+                "type": "prose",
+                "md": "**Europe's list wins, and *The Glass Orchard* is gone.** Nia added it, was told *saved*, and will not find it, with no message to anybody.\n\nShe acted a second *after* Omar, but the home machine's clock was two seconds slow. Every machine has a clock of its own. It is set over the network now and then, and in between it runs a little fast or slow by itself, so two machines agree only roughly. The gap is usually small, and two changes a moment apart are exactly where a small gap decides.\n\n*Then buy better clocks?* Suppose both were perfect. Nia's list would win, being later, and *Tin Lanterns* would be back on it: now Omar's removal is lost. Better clocks change **which** change is thrown away, not **whether** one is. *A version number instead of a time?* Both new lists would be version 8. That shows there is a conflict, which is worth knowing, but not whose change to keep.\n\nThe rule is called **last-writer-wins** (you will also see *last-write-wins*). It is a fair choice only where losing one of two changes does no harm, as with a profile photo changed on two devices."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-keep-both-01",
+              "block": {
+                "type": "prose",
+                "title": "Keep everything, or ask",
+                "md": "Throwing a change away is what hurt. So try keeping everything: make one list out of every book that stands in **either** of the two. This is a **union**."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-keep-both-11",
+              "block": {
+                "type": "compare",
+                "title": "Two rules on the same two lists",
+                "columns": [
+                  "Rule",
+                  "The list ends as",
+                  "What went wrong"
+                ],
+                "rows": [
+                  [
+                    "Newer wins",
+                    "Sea Glass",
+                    "Nia's new book is gone"
+                  ],
+                  [
+                    "Union",
+                    "Sea Glass, Tin Lanterns, The Glass Orchard",
+                    "the book Omar removed is back"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-keep-both-12",
+              "block": {
+                "type": "prose",
+                "md": "Nia's book is saved this time, and *Tin Lanterns* is back. A list holds only what is there; it does not remember what was taken away. Home has *Tin Lanterns* and Europe hasn't, and \"Europe removed it\" looks exactly like \"Europe has not heard of it yet\". So a union suits something that only ever grows, and not something that things are removed from.\n\nThere is a third way: keep both lists and **ask** the person which they meant. That gets it right, and some apps do it with a document edited in two places. It needs somebody who is there to answer and who can see what the difference means. Nobody will settle a thousand such questions a day about reading lists."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-far-away-08",
+              "block": {
+                "type": "remember",
+                "ask": "Two leaders changed one record. What makes it a conflict, and what do simple rules lose?",
+                "points": [
+                  "A conflict is two changes to one record, each made without seeing the other.",
+                  "Newer-wins drops one change silently; a union brings removed things back."
+                ],
+                "pitfall": "Thinking that \"the newest one wins\" keeps the right change."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-keep-changes-01",
+              "block": {
+                "type": "prose",
+                "title": "Keep the changes, not only the list",
+                "md": "The two sites have been comparing two **results**, two finished lists, and a result can't say how it came to be. Each diary, though, knows exactly what happened. So keep that. Store every change as a record of its own, with an ID that no other change has, and send the records across."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-keep-changes-11",
+              "block": {
+                "type": "compare",
+                "title": "What both sites hold after swapping",
+                "columns": [
+                  "ID",
+                  "Made at",
+                  "The change"
+                ],
+                "rows": [
+                  [
+                    "e-17",
+                    "Europe",
+                    "remove Tin Lanterns"
+                  ],
+                  [
+                    "h-41",
+                    "home",
+                    "add The Glass Orchard"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-keep-changes-12",
+              "block": {
+                "type": "prose",
+                "md": "Each site builds the list from the two old books and all the records: *The Glass Orchard* comes and *Tin Lanterns* goes. Both sites get **Sea Glass, The Glass Orchard**. Nothing was lost, and no clock was asked. If a record arrives twice after a bad connection, its ID shows that it is already there, as a repeated order with the same ID did.\n\n*Does this end all conflicts?* No. Let Nia put *Tin Lanterns* on the list again, to read it twice, while Omar removes it. Both records arrive safely and still say opposite things about one book, so somebody has to choose a rule, such as *an add beats a removal made without seeing it*. What you gain is that only changes which really clash need a rule. Two people touching two different books no longer clash at all."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-tallies-01",
+              "block": {
+                "type": "prose",
+                "title": "Counting votes at two sites",
+                "md": "Some records are a single number. A review at Bookbay has 1,000 **helpful** votes. While the two sites are out of touch, readers at home add 30 and readers in Europe add 12. If each site keeps one number, home now holds 1,030 and Europe 1,012. The right answer is 1,042.\n\nNewer-wins keeps one of the two numbers and loses votes. Adding the two numbers gives 2,042, which counts the first 1,000 twice. The cure is never to let two sites write the same number: keep **one tally for each site**. Home raises only its own, Europe raises only its own, and the page shows the sum."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-tallies-11",
+              "block": {
+                "type": "compare",
+                "title": "One tally per site",
+                "columns": [
+                  "Whose copy, and when",
+                  "Home tally",
+                  "Europe tally",
+                  "Shown"
+                ],
+                "rows": [
+                  [
+                    "Both, before",
+                    "600",
+                    "400",
+                    "1,000"
+                  ],
+                  [
+                    "Home, while apart",
+                    "630",
+                    "400",
+                    "1,030"
+                  ],
+                  [
+                    "Europe, while apart",
+                    "600",
+                    "412",
+                    "1,012"
+                  ],
+                  [
+                    "Both, after swapping",
+                    "630",
+                    "412",
+                    "1,042"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-tallies-12",
+              "block": {
+                "type": "prose",
+                "md": "When they swap, each site takes, for each tally, the **bigger** of the value it has and the value that arrives, because a tally here only goes up. Both reach 630 and 412. Every vote is counted once, even if a message is delivered twice. Nothing had to be decided, because no number had two writers."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-home-site-01",
+              "block": {
+                "type": "prose",
+                "title": "Give each record one home",
+                "md": "The tallies were easy because each number had exactly one writer. You can do the same with whole records. Give every record a **home site**, and let only that site change it. Nia's own reading list lives at home and Omar's lives in Europe, so each of them saves in 2 ms. The shared list has one home, say the home site, and Omar's changes to it travel there."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-home-site-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-home-site",
+                "kind": "sequence",
+                "title": "Omar changes a list whose home is far away",
+                "alt": "Omar asks to remove a book. The European site passes the request to the home site, which alone changes the list, and then Omar is told it is saved.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "o",
+                      "label": "Omar"
+                    },
+                    {
+                      "id": "e",
+                      "label": "Europe site"
+                    },
+                    {
+                      "id": "h",
+                      "label": "Home site"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "o",
+                      "to": "e",
+                      "label": "remove Tin Lanterns"
+                    },
+                    {
+                      "from": "e",
+                      "to": "h",
+                      "label": "please remove it"
+                    },
+                    {
+                      "from": "h",
+                      "to": "e",
+                      "label": "removed",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "e",
+                      "to": "o",
+                      "label": "saved",
+                      "kind": "reply"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-home-site-12",
+              "block": {
+                "type": "prose",
+                "md": "With one writer there are no two diaries, so there is nothing to merge. It is leader and follower again, one record at a time: home leads some records and Europe leads others, and a site that dies needs a takeover, as a leader does. The price is the one you started with. A change to a record whose home is far away takes 152 ms, and while the link is cut it can't be made at all.\n\nThat is the choice. Let the far site answer anyway, and you must join the two afterwards: **answering anyway means bringing together later**. Or let only the home site decide, and some people wait, and now and then are turned away. For the last signed copy of book 812, which two sites must never both sell, one home is the only sensible choice."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-who-writes-01",
+              "block": {
+                "type": "prose",
+                "title": "One writer, or two?",
+                "md": "Many records have an obvious home: the person they belong to. Now decide a harder one. The price of a book at Bookbay changes a few times a day. A manager at home has always set it. A manager in Europe now wants to change it too, for offers to European readers."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-who-writes-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-price-writer",
+                "form": "open",
+                "prompt_md": "Would you let both sites write a book's price, or give the price one home? Say what a customer could see if the choice goes wrong.",
+                "spec": {
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "Says which site, or sites, may write the price, and why"
+                    },
+                    {
+                      "id": "r2",
+                      "md": "Names what goes wrong with two writers: a change lost, or two prices at once"
+                    },
+                    {
+                      "id": "r3",
+                      "md": "Says what the European manager pays for your choice"
+                    }
+                  ],
+                  "model_md": "**Give one record one writer unless waiting really hurts.** A price changes a few times a day, so a manager waiting 152 ms costs nothing. With two writers, last-writer-wins would silently drop one of two new prices, and until the sites had swapped, the same book would be charged at two prices. If Europe is meant to have its own offers, that is a second record, the European price, with its home in Europe. Then each record still has one writer.",
+                  "pushback": {
+                    "md": "The link to home is cut and the European manager must end an offer now. What does your design let them do?",
+                    "model_md": "If the offer is a European record with its home in Europe, they end it at once. If there is one shared price with its home far away, they can't, and the site should say so plainly. Letting them change it anyway means bringing two prices together later."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-meanwhile-01",
+              "block": {
+                "type": "prose",
+                "title": "Until the changes have crossed",
+                "md": "Two leaders give every writer a near *saved*, and in return the two sites are different for a while, sometimes in ways that a rule, or a person, has to settle. Where one writer per record is enough, you take that and have nothing to settle.\n\nEither way, people go on reading while changes are still on their way. This morning a reader wrote to Bookbay's support: *\"Someone's answer showed up above the question it answers.\"* Nothing crashed and nothing was lost. So what **may** a reader see, and what did Bookbay ever promise them?"
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Two sites both take writes. What can go wrong, and what can the design do?",
+                "points": [
+                  "Two changes to one record, each made without seeing the other, conflict. Last-writer-wins drops one silently, and clocks only roughly agree.",
+                  "A union brings removed things back; records with IDs and one tally per site keep both changes.",
+                  "One home site per record leaves nothing to merge, but far writers wait. Answering anyway means bringing together later."
+                ],
+                "pitfall": "Thinking that \"the newest one wins\" keeps the right change."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "A product that says last-writer-wins",
+                "md": "DynamoDB's global tables have a mode that replicates between regions later. Its documentation says: \"MREC asynchronously replicates writes between Regions and uses last-writer-wins conflict resolution for concurrent updates to an item.\" Read what your store does with two concurrent writes before you let two sites make them."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Data types built to merge",
+                "md": "The per-site tallies belong to a family called **CRDTs**, *conflict-free replicated data types*: values shaped so that any two copies can be joined, in any order, with the same result. A counter that can also go down keeps two tallies per site, one for ups and one for downs. A set from which things are removed has to remember the removals."
+              }
+            },
+            {
+              "id": "blk-sd-multi-leader-replication-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "More than two leaders",
+                "md": "With three or more, each leader can send to all the others, or changes can be passed round in a circle. A circle stops when one member does; all-to-all doesn't, but changes can then arrive out of order."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
