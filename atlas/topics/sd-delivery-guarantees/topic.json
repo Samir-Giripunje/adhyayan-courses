@@ -1,375 +1,680 @@
 {
-  "hook": {
-    "md": "A consumer takes the message \"charge card for order 42\" from a queue and charges the card. Then it crashes before sending the queue its acknowledgement (\"done, you can delete this\", from the message-queues lesson). The queue resends any message it has no acknowledgement for.",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-crash",
-      "form": "pick",
-      "prompt_md": "The queue resends any message it has no acknowledgement for. What happens to the customer?",
-      "spec": {
-        "options": [
-          {
-            "id": "a",
-            "md": "The card is charged twice",
-            "why_md": "Right. The first charge happened, and the resend causes a second.",
-            "correct": true
-          },
-          {
-            "id": "b",
-            "md": "The card is charged once",
-            "why_md": "That would mean the resent message was ignored, but the queue sends it again."
-          },
-          {
-            "id": "c",
-            "md": "The card is not charged",
-            "why_md": "The consumer already charged the card before it crashed."
-          }
-        ]
-      },
-      "explain_md": "The charge happened before the crash, but the queue only knows it received no acknowledgement. It resends, and the consumer charges again."
-    }
-  },
-  "answer": "Where a consumer acknowledges decides what a crash does. Acknowledge before processing and a crash loses the message (**at-most-once**); acknowledge after and a crash causes duplicates (**at-least-once**).",
-  "flow": [
+  "schema": "adhy.topic/2",
+  "id": "sd-delivery-guarantees",
+  "version": 2,
+  "title": "At-most-once, at-least-once, exactly-once",
+  "size": "standard",
+  "est_min": 19,
+  "kcs": [
     {
-      "id": "s-crash-after-the-work",
-      "kind": "example",
-      "title": "A crash after the work causes a repeat",
-      "md": "The consumer takes \"charge card for order 42\", charges the card, then crashes before acknowledging. The queue sees no acknowledgement, so it resends the message and the card is charged again. Had the consumer acknowledged first and crashed mid-charge, the queue would not resend and the card would never be charged.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-crash-before-ack",
-        "kind": "sequence",
-        "title": "Crash before the acknowledgement",
-        "alt": "The queue gives the consumer the message charge order 42. The consumer charges the card, then crashes before acknowledging. The queue sees no acknowledgement, resends, and the consumer charges the card a second time.",
-        "spec": {
-          "participants": [
-            {
-              "id": "q",
-              "label": "Queue"
-            },
-            {
-              "id": "c",
-              "label": "Consumer"
-            },
-            {
-              "id": "k",
-              "label": "Card"
-            }
-          ],
-          "messages": [
-            {
-              "from": "q",
-              "to": "c",
-              "label": "charge order 42"
-            },
-            {
-              "from": "c",
-              "to": "k",
-              "label": "charge card"
-            },
-            {
-              "from": "c",
-              "kind": "note",
-              "label": "crash before ack"
-            },
-            {
-              "from": "q",
-              "to": "c",
-              "label": "no ack: resend"
-            },
-            {
-              "from": "c",
-              "to": "k",
-              "label": "charge card again"
-            }
-          ]
-        }
-      }
+      "id": "kc-at-most-once",
+      "version": 2,
+      "statement": "A consumer that acknowledges before it does the work can lose a job, when it dies between the two, and never repeats one: at most once."
     },
     {
-      "id": "s-ack-position-decides",
-      "kind": "explain",
-      "title": "Where the acknowledgement sits decides the failure",
-      "md": "Acknowledge **before** processing and the queue never resends, so a crash loses the message but never repeats it. This is at-most-once. Acknowledge **after** processing and a crash before the acknowledgement causes a resend, so you get duplicates but no loss. This is at-least-once.",
-      "block": {
-        "type": "compare",
-        "title": "Two guarantees",
-        "columns": [
-          "",
-          "At-most-once",
-          "At-least-once"
-        ],
-        "rows": [
-          [
-            "Acknowledge",
-            "Before processing",
-            "After processing"
-          ],
-          [
-            "Crash mid-work",
-            "Message lost",
-            "Message resent"
-          ],
-          [
-            "Duplicates?",
-            "Never",
-            "Possible"
-          ]
-        ]
-      }
+      "id": "kc-at-least-once",
+      "version": 2,
+      "statement": "A consumer that acknowledges after the work never loses a job, and repeats it when it dies, or stalls past the lease, or the ack is lost, between work and ack: at least once. A sender that resends after a lost reply puts a second copy in the queue."
     },
     {
-      "id": "s-predict-the-crash",
-      "kind": "try",
-      "title": "Predict a crash mid-save",
-      "md": "A consumer acknowledges a message first, then starts saving the order to a database.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-ack-first",
-        "form": "pick",
-        "prompt_md": "The consumer crashes while saving. What does the queue do?",
-        "spec": {
-          "options": [
-            {
-              "id": "a",
-              "md": "Resends the message, so the order is saved twice",
-              "why_md": "The acknowledgement already arrived, so the queue considers the message done.",
-              "misconception": "mc-dg-ack-first-duplicates"
-            },
-            {
-              "id": "b",
-              "md": "Does nothing, and the order is never saved",
-              "why_md": "Right. The queue was told the message was done, so nothing is resent.",
-              "correct": true
-            },
-            {
-              "id": "c",
-              "md": "Resends it until the consumer acknowledges again",
-              "why_md": "It was already acknowledged; there is nothing left for the queue to retry."
-            }
-          ]
-        },
-        "explain_md": "The acknowledgement came before the work, so the queue deleted the message. The crash loses the order and nothing repeats it."
-      }
-    },
-    {
-      "id": "s-exactly-once-needs-dedup",
-      "kind": "explain",
-      "title": "Exactly-once processing needs deduplication",
-      "md": "The network cannot make exactly-once delivery work in general: a sender cannot tell a lost message from a lost acknowledgement. Systems instead resend, then **deduplicate**: the consumer records each message ID in the same database transaction as its effect, so a repeat fails and changes nothing. A destination that gives the same result however often a request repeats is idempotent.",
-      "block": {
-        "type": "code",
-        "lang": "sql",
-        "code": "BEGIN;\nINSERT INTO processed (message_id) VALUES ('m-17');\nUPDATE accounts SET balance = balance - 20 WHERE id = 7;\nCOMMIT;",
-        "caption_md": "message_id is the primary key of processed. A repeat of m-17 makes the insert fail and the whole transaction is rolled back."
-      }
-    },
-    {
-      "id": "s-sort-repeat-safety",
-      "kind": "try",
-      "title": "Sort the handlers by repeat safety",
-      "md": "Under at-least-once delivery, a handler may run twice for one message.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-sort-repeats",
-        "form": "sort",
-        "prompt_md": "Is each handler safe when its message is delivered twice?",
-        "spec": {
-          "buckets": [
-            {
-              "id": "safe",
-              "label": "Safe on repeat"
-            },
-            {
-              "id": "unsafe",
-              "label": "Repeats the effect"
-            }
-          ],
-          "items": [
-            {
-              "id": "i1",
-              "md": "Set order 42's status to \"shipped\"",
-              "bucket": "safe",
-              "why_md": "Setting the same value twice leaves the same result."
-            },
-            {
-              "id": "i2",
-              "md": "Add \\$20 to a balance each time the message arrives",
-              "bucket": "unsafe",
-              "why_md": "Each delivery adds again, so the balance ends up \\$40 higher."
-            },
-            {
-              "id": "i3",
-              "md": "Insert the message ID, then update, in one transaction",
-              "bucket": "safe",
-              "why_md": "The second insert fails and the update rolls back."
-            },
-            {
-              "id": "i4",
-              "md": "Send an SMS each time the message arrives",
-              "bucket": "unsafe",
-              "why_md": "A repeated delivery sends another SMS, so the customer gets duplicates."
-            }
-          ]
-        },
-        "explain_md": "A handler is safe on repeat if a second run changes nothing, because it sets a value or checks a recorded message ID first."
-      }
+      "id": "kc-exactly-once-processing",
+      "version": 2,
+      "statement": "A queue cannot know whether a silent consumer did the work. A message may arrive more than once; its effect can happen once if the record of having done it is made together with the effect, by whoever makes the effect."
     }
   ],
-  "recap": {
-    "ask": "A queue must not lose payment messages. Where should the consumer acknowledge, and what then stops a double charge?",
-    "points": [
-      "Acknowledge before processing: a crash loses the message but never repeats it (at-most-once).",
-      "Acknowledge after processing: a crash causes a resend, so duplicates are possible (at-least-once).",
-      "Exactly-once processing is at-least-once delivery plus deduplication that commits with the effect."
-    ],
-    "pitfall": "A broker's \"exactly-once\" label does not make your database write happen once. If the effect is not deduplicated or idempotent, a resend repeats it."
-  },
-  "deeper": [
-    {
-      "title": "Why exactly-once delivery is not achievable in general",
-      "md": "The queue only learns that a message was handled when the acknowledgement arrives. If no acknowledgement arrives, the queue cannot tell whether the consumer crashed, was slow, or the acknowledgement was lost in the network. It must either resend, risking a duplicate, or give up, risking loss. Some systems offer exactly-once inside their own boundaries, but an effect on an outside system, such as a database or a payment provider, still needs deduplication or an idempotent destination."
-    },
-    {
-      "title": "Interview angle: avoiding a double charge",
-      "md": "Asked how to avoid double-charging when the queue is at-least-once, say that the consumer sends a stable ID for the payment, such as the order number, to the payment provider as an idempotency key. A repeat with the same key returns the first result instead of charging again. Mention the alternative: record the message ID in the same transaction as the charge record."
-    },
-    {
-      "title": "Choosing a guarantee for a job",
-      "md": "Match the guarantee to the cost of each failure. Sampled metrics can accept at-most-once: a lost sample barely matters. Payments and inventory changes usually need at-least-once with deduplication, because a loss is unacceptable and a repeat must be harmless. Push notifications often use at-least-once, because a repeat is usually better than a missing alert."
-    }
+  "mode_hint": "prediction",
+  "mode": "prediction",
+  "requires": [
+    "sd-message-queues"
   ],
-  "visual_fit": {
-    "kind": "sequence",
-    "why": "A crash before the acknowledgement is about the order of messages between queue, consumer and card, which a sequence shows."
-  },
-  "glossary": [
-    {
-      "term": "at-most-once delivery",
-      "md": "The consumer acknowledges before processing, so a crash loses the message but never duplicates it."
-    },
-    {
-      "term": "exactly-once processing",
-      "md": "Each message's effect happens once, achieved by at-least-once delivery plus deduplication or an idempotent destination."
-    },
-    {
-      "term": "deduplication",
-      "md": "Recording which messages were handled so that a repeat does nothing."
-    },
-    {
-      "term": "idempotent",
-      "md": "Giving the same result however many times the same request is repeated."
-    }
+  "suggests": [
+    "sd-event-streaming"
+  ],
+  "confusable_with": [
+    "sd-idempotency"
+  ],
+  "introduces": [
+    "at-most-once delivery",
+    "exactly-once processing"
+  ],
+  "uses": [
+    "message queue",
+    "consumer",
+    "acknowledgement",
+    "at-least-once delivery"
   ],
   "misconceptions": [
     {
-      "id": "mc-dg-ack-first-duplicates",
-      "statement": "Acknowledging before processing can still produce duplicates when the consumer crashes.",
+      "id": "mc-dg-done-first-safe",
+      "statement": "Saying done before the work makes a double charge impossible and loses nothing.",
       "tags": [
         "kc-at-most-once"
       ]
     },
     {
-      "id": "mc-dg-ack-after-no-duplicates",
-      "statement": "Acknowledging after processing means each message is handled exactly once.",
+      "id": "mc-dg-right-moment",
+      "statement": "There is a moment to say done that is safe from both loss and repeat.",
       "tags": [
         "kc-at-least-once"
       ]
     },
     {
-      "id": "mc-dg-broker-exactly-once",
-      "statement": "If the broker promises exactly-once, the consumer's database write also happens exactly once.",
+      "id": "mc-dg-crash-only",
+      "statement": "A job only repeats when a worker crashes.",
+      "tags": [
+        "kc-at-least-once"
+      ]
+    },
+    {
+      "id": "mc-dg-queue-knows",
+      "statement": "The queue can find out whether a silent worker did the work.",
+      "tags": [
+        "kc-exactly-once-processing"
+      ]
+    },
+    {
+      "id": "mc-dg-label",
+      "statement": "A queue sold as exactly-once stops a repeat in work done outside it.",
       "tags": [
         "kc-exactly-once-processing"
       ]
     }
   ],
-  "anticipated_doubts": [
+  "glossary": [
     {
-      "id": "d-dg-queue-cant-tell",
-      "beat": "b-lesson",
-      "question": "Why can't the queue tell whether the consumer finished?",
-      "match": [
-        "can't tell",
-        "cannot tell",
-        "does the queue know",
-        "lost ack",
-        "finished"
-      ],
-      "answer_md": "The queue only sees whether an acknowledgement arrives. A crash, slow work and a lost acknowledgement all look the same: silence. So it resends after a wait.",
-      "deeper_md": "This is why at-least-once is the usual safe choice: resending risks a duplicate, while giving up risks loss.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "Three kinds of silence",
-        "md": "The consumer crashed before the work, crashed after it, or finished and its acknowledgement got lost. The queue sees no acknowledgement in all three cases.",
-        "verify": {
-          "id": "q-br-dg-silence",
-          "kind": "mcq",
-          "difficulty": 2,
-          "kcs": [
-            "kc-at-least-once"
+      "term": "at-most-once delivery",
+      "md": "Each job is done once or not at all: done is said before the work."
+    },
+    {
+      "term": "exactly-once processing",
+      "md": "A message may arrive more than once, and its effect happens once, because the record of doing it is made together with the effect."
+    }
+  ],
+  "format": "diagnosis-clinic",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-lease",
+      "form": "pick",
+      "prompt_md": "In *Message queues and load leveling*, why does a queue hide a taken job instead of deleting it at once?",
+      "spec": {
+        "options": [
+          {
+            "md": "So that two workers can share the job between them",
+            "why_md": "Nobody shares a job. Hiding it is there so that one worker has it at a time.",
+            "id": "a"
+          },
+          {
+            "md": "So that the job can come back if the worker dies",
+            "why_md": "Yes. A deleted job dies with its worker.",
+            "correct": true,
+            "id": "b"
+          },
+          {
+            "md": "So that the sender can change it while it waits",
+            "why_md": "Senders don't edit jobs that are waiting.",
+            "id": "c"
+          }
+        ]
+      },
+      "explain_md": "It is crossed off only when the worker says done."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-two-charges",
+      "title": "Two charges, one pre-order",
+      "md": "It is release night. A new book comes out at midnight, and every reader who pre-ordered it is charged then. (Bookbay, its readers and every figure in this lesson are invented.) In the morning Nia sends this from her bank.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "text",
+          "code": "00:00:41   BOOKBAY   -299\n00:01:11   BOOKBAY   -299",
+          "caption_md": "Nia's bank statement, for one pre-order"
+        },
+        {
+          "type": "prose",
+          "md": "She placed **one** pre-order, number 5120. The shop's database holds one order, and the queue was given one job: *charge order 5120*. Yet the money left twice, thirty seconds apart.\n\nThirty seconds is a clue. In *Message queues and load leveling* a worker takes a job, and the queue hides it for 30 seconds (the **lease**). If the worker doesn't say **done** (the **ack**) in that time, the queue hands the job to somebody else. That lesson ended on a worker that dies after its work and before it says so. Now you will stop a worker yourself, in every place it can stop."
+        }
+      ]
+    },
+    {
+      "id": "s-cut-after",
+      "title": "Stop the worker in each place",
+      "layout": "wide",
+      "md": "Here is one worker's whole job. It takes it from the queue, asks the card company to charge 299, hears *charged*, and tells the queue **done**.\n\n**Stop the worker dead in each of the four places.** Before you look, say how often Nia is charged.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-ack-after",
+          "kind": "sequence",
+          "title": "Done is said after the charge",
+          "alt": "Queue, worker and card company. The worker takes a job, asks for the charge, hears charged, then says done.",
+          "spec": {
+            "participants": [
+              {
+                "id": "q",
+                "label": "Queue"
+              },
+              {
+                "id": "w",
+                "label": "Worker"
+              },
+              {
+                "id": "c",
+                "label": "Card company"
+              }
+            ],
+            "messages": [
+              {
+                "from": "w",
+                "label": "take a job",
+                "to": "q"
+              },
+              {
+                "from": "q",
+                "label": "charge order 5120",
+                "to": "w"
+              },
+              {
+                "from": "w",
+                "label": "charge 299",
+                "to": "c"
+              },
+              {
+                "from": "c",
+                "label": "charged",
+                "to": "w"
+              },
+              {
+                "from": "w",
+                "label": "done",
+                "to": "q"
+              }
+            ],
+            "faults": {
+              "outcomes": [
+                "charged once",
+                "charged twice",
+                "never charged"
+              ],
+              "ok": "charged once",
+              "predict": true,
+              "points": [
+                {
+                  "id": "before-ask",
+                  "kind": "crash",
+                  "after": 2,
+                  "at": "w",
+                  "label": "Dies before asking",
+                  "outcome": "charged once",
+                  "md": "The card company never heard. After 30 seconds the queue hands the job to another worker, which charges. Nia pays once, half a minute late.",
+                  "skip": [
+                    3,
+                    4,
+                    5
+                  ]
+                },
+                {
+                  "id": "asked",
+                  "kind": "crash",
+                  "after": 3,
+                  "at": "w",
+                  "label": "Dies while waiting for the answer",
+                  "outcome": "charged twice",
+                  "md": "The request had arrived, and Nia was charged. The answer found nobody. No **done** reached the queue, so another worker takes the job and charges again.",
+                  "skip": [
+                    4,
+                    5
+                  ]
+                },
+                {
+                  "id": "charged",
+                  "kind": "crash",
+                  "after": 4,
+                  "at": "w",
+                  "label": "Dies after hearing charged",
+                  "outcome": "charged twice",
+                  "md": "This worker even knew she had paid. It died before telling anyone, and what it knew died with it. The next worker starts from nothing and charges again.",
+                  "skip": [
+                    5
+                  ]
+                },
+                {
+                  "id": "done",
+                  "kind": "crash",
+                  "after": 5,
+                  "at": "w",
+                  "label": "Dies after saying done",
+                  "outcome": "charged once",
+                  "md": "The queue heard **done** and threw the job away. Nothing more happens."
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-done-first",
+      "title": "So say done first",
+      "layout": "wide",
+      "md": "The workers' log shows where Nia's first worker died: after *charged*, before **done**. The queue still believed the job was owed. So a colleague proposes a repair:\n\n> *Say **done** as soon as you take the job. The queue forgets it at once, so nobody can ever be given it twice.*\n\nThe picture now runs in that order. **Stop the worker in each place again**, and say what happens before you look.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-ack-before",
+          "kind": "sequence",
+          "title": "Done is said before the charge",
+          "alt": "Queue, worker and card company. The worker takes a job, says done at once, then asks for the charge and hears charged.",
+          "spec": {
+            "participants": [
+              {
+                "id": "q",
+                "label": "Queue"
+              },
+              {
+                "id": "w",
+                "label": "Worker"
+              },
+              {
+                "id": "c",
+                "label": "Card company"
+              }
+            ],
+            "messages": [
+              {
+                "from": "w",
+                "label": "take a job",
+                "to": "q"
+              },
+              {
+                "from": "q",
+                "label": "charge order 5120",
+                "to": "w"
+              },
+              {
+                "from": "w",
+                "label": "done",
+                "to": "q"
+              },
+              {
+                "from": "w",
+                "label": "charge 299",
+                "to": "c"
+              },
+              {
+                "from": "c",
+                "label": "charged",
+                "to": "w"
+              }
+            ],
+            "faults": {
+              "outcomes": [
+                "charged once",
+                "charged twice",
+                "never charged"
+              ],
+              "ok": "charged once",
+              "predict": true,
+              "points": [
+                {
+                  "id": "before-done",
+                  "kind": "crash",
+                  "after": 2,
+                  "at": "w",
+                  "label": "Dies before saying done",
+                  "outcome": "charged once",
+                  "md": "Nothing was said, so after 30 seconds the job is handed out again, and another worker charges once.",
+                  "skip": [
+                    3,
+                    4,
+                    5
+                  ]
+                },
+                {
+                  "id": "said",
+                  "kind": "crash",
+                  "after": 3,
+                  "at": "w",
+                  "label": "Dies before asking",
+                  "outcome": "never charged",
+                  "md": "The queue was told **done** and has thrown the job away. The card company was never asked and nobody will ask. There is no error, and the order waits unpaid for good.",
+                  "skip": [
+                    4,
+                    5
+                  ]
+                },
+                {
+                  "id": "asked",
+                  "kind": "crash",
+                  "after": 4,
+                  "at": "w",
+                  "label": "Dies while waiting for the answer",
+                  "outcome": "charged once",
+                  "md": "The card company got the request and charged. No second worker comes, so no second charge. The shop never hears, and its order still says unpaid.",
+                  "skip": [
+                    5
+                  ]
+                },
+                {
+                  "id": "end",
+                  "kind": "crash",
+                  "after": 5,
+                  "at": "w",
+                  "label": "Dies after hearing charged",
+                  "outcome": "charged once",
+                  "md": "Charged once, and the job was already gone. Nothing repeats it."
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-two-orders",
+      "title": "Twice, or not at all",
+      "md": "The double charge is gone, and in its place is a charge that never happens. Put the two orders side by side.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Where done is said",
+          "columns": [
+            "",
+            "After the work",
+            "Before the work"
           ],
-          "prompt_md": "A consumer finished its work, but its acknowledgement was lost in the network. What does an at-least-once queue do?",
-          "options": [
+          "rows": [
+            [
+              "A worker dies in the middle",
+              "the job is handed out again",
+              "nobody has the job any more"
+            ],
+            [
+              "The work is done",
+              "once or more",
+              "once or not at all"
+            ],
+            [
+              "Its name",
+              "**at least once**",
+              "**at most once**"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "You met the first name in *Message queues and load leveling*; the second is its mirror image, and both are in every queue's manual. Amazon SQS and Kafka give you *at least once* unless you arrange otherwise, because losing work is usually the worse mistake.\n\n*Can't I say done at exactly the right moment?* There is none. The money moves at the card company and the job is forgotten at the queue. They are two machines, told by two messages, and a worker can die between any two messages. Whichever you send first, there is a gap where one has happened and the other has not.\n\n*Can't the next worker look whether the order is already paid?* It can look in Bookbay's database. But *paid* is written there only after the charge, which is one more step, and a worker can die before it."
+        }
+      ],
+      "introduces": [
+        "at-most-once delivery"
+      ]
+    },
+    {
+      "id": "s-choose",
+      "title": "Choose for each job",
+      "md": "Neither order is right for everything. Ask a job two things: **must it happen, and does it hurt if it happens twice?** Sort these jobs of Bookbay's.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-jobs",
+        "form": "sort",
+        "prompt_md": "Where does each job go?",
+        "spec": {
+          "buckets": [
             {
-              "id": "a",
-              "md": "Resends the message",
-              "correct": true,
-              "why_md": "Right. It sees no acknowledgement, so it cannot tell the work was done."
+              "id": "lose",
+              "label": "May be lost: saying done first is fine"
             },
             {
-              "id": "b",
-              "md": "Deletes it, because the work was done",
-              "correct": false,
-              "why_md": "The queue cannot know the work was done; it only knows no acknowledgement arrived."
+              "id": "after",
+              "label": "Must happen, and a repeat is harmless"
+            },
+            {
+              "id": "more",
+              "label": "Must happen, and a repeat hurts"
+            }
+          ],
+          "items": [
+            {
+              "id": "i1",
+              "md": "Pass on *Nia is reading now*, which her app sends again every 10 seconds",
+              "bucket": "lose",
+              "why_md": "A lost one is replaced in 10 seconds, so nobody needs it to be retried."
+            },
+            {
+              "id": "i2",
+              "md": "Make the small cover picture from the publisher's upload and save it under one fixed name",
+              "bucket": "after",
+              "why_md": "It must exist. Making it again writes the same picture over the same name."
+            },
+            {
+              "id": "i3",
+              "md": "Set order 5120's status to *shipped*",
+              "bucket": "after",
+              "why_md": "It must happen, and writing *shipped* a second time changes nothing."
+            },
+            {
+              "id": "i4",
+              "md": "Add 10 loyalty points to Nia's total",
+              "bucket": "more",
+              "why_md": "She is owed them once. A second run gives her 20."
+            },
+            {
+              "id": "i5",
+              "md": "Charge Nia's card 299",
+              "bucket": "more",
+              "why_md": "Losing it gives the book away; repeating it takes her money twice."
+            }
+          ]
+        }
+      },
+      "after_md": "The last group is the trouble, and it holds the things that matter most. You keep the job, so you say **done** after the work, and *something else* has to make a repeat harmless. The next two lessons are that something."
+    },
+    {
+      "id": "s-sender",
+      "title": "The queue can be given it twice",
+      "md": "A job can also double before any worker sees it. The checkout tells the queue *charge order 5120* and waits to hear *stored*. The queue stores it. The reply is lost.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-sent-twice",
+          "kind": "sequence",
+          "title": "A lost reply, and a second copy",
+          "alt": "The checkout sends the job, the queue stores it but the reply is lost, so the checkout sends it again and the queue holds two.",
+          "spec": {
+            "participants": [
+              {
+                "id": "s",
+                "label": "Checkout"
+              },
+              {
+                "id": "q",
+                "label": "Queue"
+              }
+            ],
+            "messages": [
+              {
+                "from": "s",
+                "label": "charge order 5120",
+                "to": "q"
+              },
+              {
+                "from": "q",
+                "label": "stored; its reply is lost",
+                "kind": "note"
+              },
+              {
+                "from": "s",
+                "label": "no reply: send again",
+                "kind": "note"
+              },
+              {
+                "from": "s",
+                "label": "charge order 5120",
+                "to": "q"
+              },
+              {
+                "from": "q",
+                "label": "now holds two jobs",
+                "kind": "note"
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "This is the lost reply of *HTTP: requests, status codes and the lost reply*, between two programs of your own. **No answer is not a no**, so the checkout sends again, and now two messages, each with its own id, ask for one charge. Two workers can each behave perfectly and Nia pays twice.\n\n*Then don't resend?* When the message itself is lost instead of the reply, nobody would ever charge. That is *at most once* again, one step earlier."
+        }
+      ]
+    },
+    {
+      "id": "s-silence",
+      "title": "Couldn't the queue just find out?",
+      "md": "*Surely the queue can check whether the worker charged her, and only then hand the job out again.* Look at what reaches the queue on four different nights.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Four nights, seen from the queue",
+          "columns": [
+            "The worker",
+            "Nia charged?",
+            "What the queue heard"
+          ],
+          "rows": [
+            [
+              "died before asking",
+              "no",
+              "nothing"
+            ],
+            [
+              "died while waiting for the answer",
+              "yes",
+              "nothing"
+            ],
+            [
+              "died after hearing *charged*",
+              "yes",
+              "nothing"
+            ],
+            [
+              "is alive, but the card company is slow",
+              "not yet",
+              "nothing"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "The last column is the same every time, so **no rule of the queue's can do the right thing on all four nights**. A rule can only use what the queue knows. Hand the job out again at once and the second and third nights charge her again. Throw it away and the first night loses the only memory that she owes 299. Wait longer, and only the fourth night is helped.\n\nThe queue can only choose which mistake to risk, which is the choice you have just made: say done before the work, or after it. Asking the card company *did you charge 5120?* is a real idea, but it is the **worker's** work. The queue carries the job and has no notion of what a charge is. Look at the fourth night too: a worker that is only slow gets a twin, and both are at work at once."
+        }
+      ]
+    },
+    {
+      "id": "s-sentence",
+      "title": "Exactly once, said carefully",
+      "md": "So what can **exactly once** mean? Here is the smallest sentence that is true, and that you can defend:\n\n> **A message may arrive more than once. Its effect can happen once, if the record of having done it is made together with the effect.**\n\nRead it with Nia. The effect is money moving. A worker that charges and then writes *charged* in Bookbay's database takes two steps, and you can stop it between them. If the card company, which moves the money, also notes *I have charged order 5120*, the record and the effect are made together, on one machine. A second request finds the note. The message still arrived twice. She paid once. (How the company knows that the second request is the same one is the subject of the next two lessons.)",
+      "introduces": [
+        "exactly-once processing"
+      ]
+    },
+    {
+      "id": "s-label",
+      "title": "What the label on the box covers",
+      "md": "Some products print *exactly once* on the box. Each promises something narrower than it sounds, so read what. Amazon's FIFO queues promise that a **sender** who retries within 5 minutes adds no second copy: it covers the lost *stored* reply, for five minutes. Kafka can do it for work that reads from Kafka and writes back to Kafka. For other destinations its own manual says it \"generally requires cooperation\" with them.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-claim",
+        "form": "pick",
+        "prompt_md": "A worker takes a job from a queue sold as *exactly once*, asks a mail company to send a mail, and dies before saying done. What can happen?",
+        "spec": {
+          "options": [
+            {
+              "md": "Nothing: the queue's promise covers the mail",
+              "why_md": "The mail company is not the queue's to promise for. It did what it was asked and has no idea about jobs.",
+              "id": "a"
+            },
+            {
+              "md": "The mail is asked for again, and sent twice",
+              "why_md": "Yes. The queue heard no done, and the mail company keeps no note of this job.",
+              "correct": true,
+              "id": "b"
+            },
+            {
+              "md": "The mail is lost, because it will not repeat it",
+              "why_md": "No done reached the queue, so it has not thrown the job away.",
+              "id": "c"
             }
           ]
         }
       }
     },
     {
-      "id": "d-dg-how-dedup-works",
-      "beat": "b-lesson",
-      "question": "How does deduplication actually stop a repeat?",
-      "match": [
-        "deduplication",
-        "dedup",
-        "message id",
-        "repeat",
-        "idempotency key"
-      ],
-      "answer_md": "The consumer stores each message's ID where it also stores the effect, in one transaction. A repeat tries to store the same ID, fails, and the transaction undoes the effect.",
-      "deeper_md": "Storing the ID separately from the effect leaves a gap: a crash between the two writes brings back duplicates or losses.",
-      "bridge": {
-        "kind": "worked-example",
-        "title": "The second m-17",
-        "md": "First m-17: the insert works and the balance falls by 20. Second m-17: the insert fails because the ID exists, the transaction rolls back, and the balance is unchanged.",
-        "verify": {
-          "id": "q-br-dg-dedup",
-          "kind": "mcq",
-          "difficulty": 2,
-          "kcs": [
-            "kc-exactly-once-processing"
-          ],
-          "prompt_md": "Message m-17 is delivered twice. The insert of its ID and the balance update share one transaction. What happens on the second delivery?",
-          "options": [
+      "id": "s-say-it",
+      "title": "Say it to an interviewer",
+      "md": "*Workers hardly ever die*, somebody says. Say Bookbay puts out a new version three times a day, and each time 8 workers are stopped in the middle of a job. That is up to 24 jobs a day handed out again, with no crash anywhere.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-interview",
+        "form": "open",
+        "prompt_md": "An interviewer says: *Our queue guarantees exactly-once delivery, so a double charge can't happen.* Answer in three or four sentences.",
+        "spec": {
+          "rubric": [
             {
-              "id": "a",
-              "md": "The insert fails and the balance does not change again",
-              "correct": true,
-              "why_md": "Right. The existing ID makes the whole transaction roll back."
+              "id": "r1",
+              "md": "Names a way it still repeats: a worker dies or stalls between work and done, or the sender resends"
             },
             {
-              "id": "b",
-              "md": "The balance changes again, because the insert is separate",
-              "correct": false,
-              "why_md": "They share a transaction, so a failed insert undoes the update."
+              "id": "r2",
+              "md": "Says the queue's promise does not reach the card company"
+            },
+            {
+              "id": "r3",
+              "md": "Says what does help: a record made together with the charge, by the card company"
+            },
+            {
+              "id": "r4",
+              "md": "Claims no more than that: the message may come twice, the effect happens once"
             }
-          ]
+          ],
+          "model_md": "I'd ask what the promise covers. A worker can charge and die before saying done, so the job runs again, and a sender that missed a reply can add a second copy. The queue can't undo or see a charge. What I can promise is that the effect happens once, if the card company records the charge together with making it and we ask it in a way it can recognise.",
+          "pushback": {
+            "md": "Then we'll say done before we charge, and nothing ever runs twice.",
+            "model_md": "That trades a double charge for a missing one. If the worker dies after done and before asking, the job is gone and nobody will ever charge or notice. For money I keep the job and make the repeat harmless."
+          }
         }
-      }
+      },
+      "after_md": "Some of your jobs need no machinery at all. *Idempotency and safe retries* shows which are already safe to run twice, and which become safe when you change a few words."
     }
+  ],
+  "recap": {
+    "ask": "A queue job charges a card. When do you say done, and what does that leave you to solve?",
+    "points": [
+      "Done after the work: at least once. Done before the work: at most once. No moment is safe from both.",
+      "A sender that misses a reply sends again, so the queue may hold the same work twice.",
+      "A message may arrive more than once; its effect can happen once, if the record is made together with the effect."
+    ],
+    "pitfall": "Trusting an exactly-once label for work that leaves the queue's own system."
+  },
+  "deeper": [
+    {
+      "title": "A lease that is longer, or kept alive",
+      "md": "A lease shorter than the job guarantees a twin. Make it longer than the slowest job, or let the worker extend it while it is still working. Neither removes the repeat: a worker can still die between its work and its done."
+    },
+    {
+      "title": "What two brokers say",
+      "md": "RabbitMQ: a delivery that was not acked \"is automatically requeued when the channel (or connection)\" closes, so consumers \"must be prepared to handle redeliveries\". Kafka: it \"guarantees at-least-once delivery by default\", and lets you have at most once by committing your place before you process."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "A crash before the done message is about the order of messages between queue, worker and card company."
+  },
+  "exit_ticket": [
+    "sd-delivery-guarantees/exit-1",
+    "sd-delivery-guarantees/exit-2",
+    "sd-delivery-guarantees/exit-3"
   ],
   "depth_threads": [
     {
@@ -387,57 +692,107 @@
       "status": "stub"
     }
   ],
-  "schema": "adhy.topic/2",
-  "id": "sd-delivery-guarantees",
-  "version": 1,
-  "title": "At-most-once, at-least-once, exactly-once",
-  "size": "standard",
-  "est_min": 28,
-  "kcs": [
+  "anticipated_doubts": [
     {
-      "id": "kc-at-most-once",
-      "version": 1,
-      "statement": "With at-most-once delivery the consumer acknowledges before processing, so a crash during processing loses the message but never duplicates it."
+      "id": "d-dg-done-late",
+      "beat": "b-lesson",
+      "question": "Why not say done at exactly the right moment?",
+      "match": [
+        "right moment",
+        "same time",
+        "at once"
+      ],
+      "answer_md": "There is no such moment. The money moves at the card company and the job is forgotten at the queue: two machines, told by two messages, and a worker can die between any two.",
+      "deeper_md": "Whichever message goes first leaves a gap where one has happened and the other has not.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Two messages, one gap",
+        "md": "Charge first, then done: die in between and the job repeats. Done first, then charge: die in between and the charge is lost.",
+        "verify": {
+          "id": "q-br-dg-done-late",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-at-least-once"
+          ],
+          "prompt_md": "A worker writes a file, then says done. It dies between. What happens?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The job is lost, because the file is written",
+              "correct": false,
+              "why_md": "The queue knows nothing about the file."
+            },
+            {
+              "id": "b",
+              "md": "The job is handed out again",
+              "correct": true,
+              "why_md": "Right: no done arrived."
+            },
+            {
+              "id": "c",
+              "md": "The queue finishes the job itself",
+              "correct": false,
+              "why_md": "A queue only carries jobs."
+            }
+          ]
+        }
+      }
     },
     {
-      "id": "kc-at-least-once",
-      "version": 1,
-      "statement": "With at-least-once delivery the consumer acknowledges after processing, so a crash after processing but before the acknowledgement causes redelivery and therefore duplicates."
-    },
-    {
-      "id": "kc-exactly-once-processing",
-      "version": 1,
-      "statement": "Exactly-once delivery over an unreliable network is not achievable in general; systems get exactly-once processing only by combining at-least-once delivery with deduplication that commits atomically with the side effect, or with a destination that itself enforces idempotency."
+      "id": "d-dg-exactly-once-queue",
+      "beat": "b-lesson",
+      "question": "Don't some queues promise exactly once?",
+      "match": [
+        "exactly once queue",
+        "fifo",
+        "kafka"
+      ],
+      "answer_md": "They promise it for their own part: for example that a resent message is not stored twice for a while. Work your worker does on another machine is outside the promise.",
+      "deeper_md": "Read which machines the promise covers.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Where the promise ends",
+        "md": "A FIFO queue drops a sender's repeat for 5 minutes. A mail your worker asked for is not undone by it.",
+        "verify": {
+          "id": "q-br-dg-exactly-once-queue",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-exactly-once-processing"
+          ],
+          "prompt_md": "A queue drops repeats from senders. A worker mails and dies before done. What can happen?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The queue drops the second mail for the worker",
+              "correct": false,
+              "why_md": "The queue never sees the mail."
+            },
+            {
+              "id": "b",
+              "md": "The mail is sent twice",
+              "correct": true,
+              "why_md": "Right: the job is handed out again."
+            },
+            {
+              "id": "c",
+              "md": "Nothing is sent at all",
+              "correct": false,
+              "why_md": "The first run had already sent it."
+            }
+          ]
+        }
+      }
     }
   ],
-  "mode_hint": "quiz",
-  "requires": [
-    "sd-message-queues"
-  ],
-  "suggests": [
-    "sd-event-streaming"
-  ],
-  "confusable_with": [
-    "sd-idempotency"
-  ],
-  "introduces": [
-    "at-most-once delivery",
-    "exactly-once processing"
-  ],
-  "uses": [
-    "message queue",
-    "consumer",
-    "offset",
-    "acknowledgement",
-    "at-least-once delivery"
-  ],
   "problem_ideas": [
-    "Trace a timeline: consumer charges a card, crashes before ack—what happens under each guarantee?",
-    "Pick a guarantee for metrics sampling, payment capture, push notifications and inventory decrement",
-    "A consumer commits its offset every 1,000 messages and crashes after 700: how many messages are reprocessed?",
-    "Why can't the broker alone guarantee exactly-once if the consumer writes to an external database?",
-    "Failure story: customers received the same SMS three times—diagnose",
-    "Interviewer: 'your queue is at-least-once; how do you avoid double-charging?'"
+    "Say for each of a shop's jobs whether done is said before or after the work, and what a crash does",
+    "Find every way one job can run twice without any crash",
+    "Answer an interviewer who says the queue makes a double charge impossible",
+    "A lease is shorter than the job: work out how many workers start it",
+    "Explain what an exactly-once label on a queue does and does not cover",
+    "Find where a sender's resend puts a second copy, and what a queue can do about it"
   ],
   "sources": [
     {
@@ -453,16 +808,11 @@
       "entry": "features-2/features"
     }
   ],
-  "mode": "quiz",
-  "exit_ticket": [
-    "sd-delivery-guarantees/exit-1",
-    "sd-delivery-guarantees/exit-2",
-    "sd-delivery-guarantees/exit-3"
-  ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-delivery-guarantees"
+    "origin": "static",
+    "job": "sd-u17-build-sd-delivery-guarantees",
+    "note": "Rebuilt as a screen lesson from design.md and the lead's build message."
   },
   "parts": [
     {
@@ -477,68 +827,78 @@
             "kc-at-least-once",
             "kc-exactly-once-processing"
           ],
-          "est_minutes": 25,
+          "est_minutes": 16,
           "blocks": [
             {
-              "id": "blk-sd-delivery-guarantees-hook-01",
-              "block": {
-                "type": "prose",
-                "md": "A consumer takes the message \"charge card for order 42\" from a queue and charges the card. Then it crashes before sending the queue its acknowledgement (\"done, you can delete this\", from the message-queues lesson). The queue resends any message it has no acknowledgement for."
-              }
-            },
-            {
-              "id": "blk-sd-delivery-guarantees-hook-02",
+              "id": "blk-sd-delivery-guarantees-recall-01",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-crash",
+                "id": "tn-recall-lease",
                 "form": "pick",
-                "prompt_md": "The queue resends any message it has no acknowledgement for. What happens to the customer?",
+                "prompt_md": "In *Message queues and load leveling*, why does a queue hide a taken job instead of deleting it at once?",
                 "spec": {
                   "options": [
                     {
-                      "id": "a",
-                      "md": "The card is charged twice",
-                      "why_md": "Right. The first charge happened, and the resend causes a second.",
-                      "correct": true
+                      "md": "So that two workers can share the job between them",
+                      "why_md": "Nobody shares a job. Hiding it is there so that one worker has it at a time.",
+                      "id": "a"
                     },
                     {
-                      "id": "b",
-                      "md": "The card is charged once",
-                      "why_md": "That would mean the resent message was ignored, but the queue sends it again."
+                      "md": "So that the job can come back if the worker dies",
+                      "why_md": "Yes. A deleted job dies with its worker.",
+                      "correct": true,
+                      "id": "b"
                     },
                     {
-                      "id": "c",
-                      "md": "The card is not charged",
-                      "why_md": "The consumer already charged the card before it crashed."
+                      "md": "So that the sender can change it while it waits",
+                      "why_md": "Senders don't edit jobs that are waiting.",
+                      "id": "c"
                     }
                   ]
                 },
-                "explain_md": "The charge happened before the crash, but the queue only knows it received no acknowledgement. It resends, and the consumer charges again."
+                "explain_md": "It is crossed off only when the worker says done."
               }
             },
             {
-              "id": "blk-sd-delivery-guarantees-hook-03",
+              "id": "blk-sd-delivery-guarantees-two-charges-01",
               "block": {
                 "type": "prose",
-                "md": "Where a consumer acknowledges decides what a crash does. Acknowledge before processing and a crash loses the message (**at-most-once**); acknowledge after and a crash causes duplicates (**at-least-once**)."
+                "title": "Two charges, one pre-order",
+                "md": "It is release night. A new book comes out at midnight, and every reader who pre-ordered it is charged then. (Bookbay, its readers and every figure in this lesson are invented.) In the morning Nia sends this from her bank."
               }
             },
             {
-              "id": "blk-sd-delivery-guarantees-crash-after-the-work-01",
+              "id": "blk-sd-delivery-guarantees-two-charges-11",
+              "block": {
+                "type": "code",
+                "lang": "text",
+                "code": "00:00:41   BOOKBAY   -299\n00:01:11   BOOKBAY   -299",
+                "caption_md": "Nia's bank statement, for one pre-order"
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-two-charges-12",
               "block": {
                 "type": "prose",
-                "title": "A crash after the work causes a repeat",
-                "md": "The consumer takes \"charge card for order 42\", charges the card, then crashes before acknowledging. The queue sees no acknowledgement, so it resends the message and the card is charged again. Had the consumer acknowledged first and crashed mid-charge, the queue would not resend and the card would never be charged."
+                "md": "She placed **one** pre-order, number 5120. The shop's database holds one order, and the queue was given one job: *charge order 5120*. Yet the money left twice, thirty seconds apart.\n\nThirty seconds is a clue. In *Message queues and load leveling* a worker takes a job, and the queue hides it for 30 seconds (the **lease**). If the worker doesn't say **done** (the **ack**) in that time, the queue hands the job to somebody else. That lesson ended on a worker that dies after its work and before it says so. Now you will stop a worker yourself, in every place it can stop."
               }
             },
             {
-              "id": "blk-sd-delivery-guarantees-crash-after-the-work-02",
+              "id": "blk-sd-delivery-guarantees-cut-after-01",
+              "block": {
+                "type": "prose",
+                "title": "Stop the worker in each place",
+                "md": "Here is one worker's whole job. It takes it from the queue, asks the card company to charge 299, hears *charged*, and tells the queue **done**.\n\n**Stop the worker dead in each of the four places.** Before you look, say how often Nia is charged."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-cut-after-11",
               "block": {
                 "type": "diagram",
-                "id": "dg-crash-before-ack",
+                "id": "dg-ack-after",
                 "kind": "sequence",
-                "title": "Crash before the acknowledgement",
-                "alt": "The queue gives the consumer the message charge order 42. The consumer charges the card, then crashes before acknowledging. The queue sees no acknowledgement, resends, and the consumer charges the card a second time.",
+                "title": "Done is said after the charge",
+                "alt": "Queue, worker and card company. The worker takes a job, asks for the charge, hears charged, then says done.",
                 "spec": {
                   "participants": [
                     {
@@ -546,204 +906,557 @@
                       "label": "Queue"
                     },
                     {
-                      "id": "c",
-                      "label": "Consumer"
+                      "id": "w",
+                      "label": "Worker"
                     },
                     {
-                      "id": "k",
-                      "label": "Card"
+                      "id": "c",
+                      "label": "Card company"
                     }
                   ],
                   "messages": [
                     {
-                      "from": "q",
-                      "to": "c",
-                      "label": "charge order 42"
-                    },
-                    {
-                      "from": "c",
-                      "to": "k",
-                      "label": "charge card"
-                    },
-                    {
-                      "from": "c",
-                      "kind": "note",
-                      "label": "crash before ack"
+                      "from": "w",
+                      "label": "take a job",
+                      "to": "q"
                     },
                     {
                       "from": "q",
-                      "to": "c",
-                      "label": "no ack: resend"
+                      "label": "charge order 5120",
+                      "to": "w"
+                    },
+                    {
+                      "from": "w",
+                      "label": "charge 299",
+                      "to": "c"
                     },
                     {
                       "from": "c",
-                      "to": "k",
-                      "label": "charge card again"
+                      "label": "charged",
+                      "to": "w"
+                    },
+                    {
+                      "from": "w",
+                      "label": "done",
+                      "to": "q"
+                    }
+                  ],
+                  "faults": {
+                    "outcomes": [
+                      "charged once",
+                      "charged twice",
+                      "never charged"
+                    ],
+                    "ok": "charged once",
+                    "predict": true,
+                    "points": [
+                      {
+                        "id": "before-ask",
+                        "kind": "crash",
+                        "after": 2,
+                        "at": "w",
+                        "label": "Dies before asking",
+                        "outcome": "charged once",
+                        "md": "The card company never heard. After 30 seconds the queue hands the job to another worker, which charges. Nia pays once, half a minute late.",
+                        "skip": [
+                          3,
+                          4,
+                          5
+                        ]
+                      },
+                      {
+                        "id": "asked",
+                        "kind": "crash",
+                        "after": 3,
+                        "at": "w",
+                        "label": "Dies while waiting for the answer",
+                        "outcome": "charged twice",
+                        "md": "The request had arrived, and Nia was charged. The answer found nobody. No **done** reached the queue, so another worker takes the job and charges again.",
+                        "skip": [
+                          4,
+                          5
+                        ]
+                      },
+                      {
+                        "id": "charged",
+                        "kind": "crash",
+                        "after": 4,
+                        "at": "w",
+                        "label": "Dies after hearing charged",
+                        "outcome": "charged twice",
+                        "md": "This worker even knew she had paid. It died before telling anyone, and what it knew died with it. The next worker starts from nothing and charges again.",
+                        "skip": [
+                          5
+                        ]
+                      },
+                      {
+                        "id": "done",
+                        "kind": "crash",
+                        "after": 5,
+                        "at": "w",
+                        "label": "Dies after saying done",
+                        "outcome": "charged once",
+                        "md": "The queue heard **done** and threw the job away. Nothing more happens."
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-done-first-01",
+              "block": {
+                "type": "prose",
+                "title": "So say done first",
+                "md": "The workers' log shows where Nia's first worker died: after *charged*, before **done**. The queue still believed the job was owed. So a colleague proposes a repair:\n\n> *Say **done** as soon as you take the job. The queue forgets it at once, so nobody can ever be given it twice.*\n\nThe picture now runs in that order. **Stop the worker in each place again**, and say what happens before you look."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-done-first-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-ack-before",
+                "kind": "sequence",
+                "title": "Done is said before the charge",
+                "alt": "Queue, worker and card company. The worker takes a job, says done at once, then asks for the charge and hears charged.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "q",
+                      "label": "Queue"
+                    },
+                    {
+                      "id": "w",
+                      "label": "Worker"
+                    },
+                    {
+                      "id": "c",
+                      "label": "Card company"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "w",
+                      "label": "take a job",
+                      "to": "q"
+                    },
+                    {
+                      "from": "q",
+                      "label": "charge order 5120",
+                      "to": "w"
+                    },
+                    {
+                      "from": "w",
+                      "label": "done",
+                      "to": "q"
+                    },
+                    {
+                      "from": "w",
+                      "label": "charge 299",
+                      "to": "c"
+                    },
+                    {
+                      "from": "c",
+                      "label": "charged",
+                      "to": "w"
+                    }
+                  ],
+                  "faults": {
+                    "outcomes": [
+                      "charged once",
+                      "charged twice",
+                      "never charged"
+                    ],
+                    "ok": "charged once",
+                    "predict": true,
+                    "points": [
+                      {
+                        "id": "before-done",
+                        "kind": "crash",
+                        "after": 2,
+                        "at": "w",
+                        "label": "Dies before saying done",
+                        "outcome": "charged once",
+                        "md": "Nothing was said, so after 30 seconds the job is handed out again, and another worker charges once.",
+                        "skip": [
+                          3,
+                          4,
+                          5
+                        ]
+                      },
+                      {
+                        "id": "said",
+                        "kind": "crash",
+                        "after": 3,
+                        "at": "w",
+                        "label": "Dies before asking",
+                        "outcome": "never charged",
+                        "md": "The queue was told **done** and has thrown the job away. The card company was never asked and nobody will ask. There is no error, and the order waits unpaid for good.",
+                        "skip": [
+                          4,
+                          5
+                        ]
+                      },
+                      {
+                        "id": "asked",
+                        "kind": "crash",
+                        "after": 4,
+                        "at": "w",
+                        "label": "Dies while waiting for the answer",
+                        "outcome": "charged once",
+                        "md": "The card company got the request and charged. No second worker comes, so no second charge. The shop never hears, and its order still says unpaid.",
+                        "skip": [
+                          5
+                        ]
+                      },
+                      {
+                        "id": "end",
+                        "kind": "crash",
+                        "after": 5,
+                        "at": "w",
+                        "label": "Dies after hearing charged",
+                        "outcome": "charged once",
+                        "md": "Charged once, and the job was already gone. Nothing repeats it."
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-two-orders-01",
+              "block": {
+                "type": "prose",
+                "title": "Twice, or not at all",
+                "md": "The double charge is gone, and in its place is a charge that never happens. Put the two orders side by side."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-two-orders-11",
+              "block": {
+                "type": "compare",
+                "title": "Where done is said",
+                "columns": [
+                  "",
+                  "After the work",
+                  "Before the work"
+                ],
+                "rows": [
+                  [
+                    "A worker dies in the middle",
+                    "the job is handed out again",
+                    "nobody has the job any more"
+                  ],
+                  [
+                    "The work is done",
+                    "once or more",
+                    "once or not at all"
+                  ],
+                  [
+                    "Its name",
+                    "**at least once**",
+                    "**at most once**"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-two-orders-12",
+              "block": {
+                "type": "prose",
+                "md": "You met the first name in *Message queues and load leveling*; the second is its mirror image, and both are in every queue's manual. Amazon SQS and Kafka give you *at least once* unless you arrange otherwise, because losing work is usually the worse mistake.\n\n*Can't I say done at exactly the right moment?* There is none. The money moves at the card company and the job is forgotten at the queue. They are two machines, told by two messages, and a worker can die between any two messages. Whichever you send first, there is a gap where one has happened and the other has not.\n\n*Can't the next worker look whether the order is already paid?* It can look in Bookbay's database. But *paid* is written there only after the charge, which is one more step, and a worker can die before it."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-choose-01",
+              "block": {
+                "type": "prose",
+                "title": "Choose for each job",
+                "md": "Neither order is right for everything. Ask a job two things: **must it happen, and does it hurt if it happens twice?** Sort these jobs of Bookbay's."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-choose-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-jobs",
+                "form": "sort",
+                "prompt_md": "Where does each job go?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "lose",
+                      "label": "May be lost: saying done first is fine"
+                    },
+                    {
+                      "id": "after",
+                      "label": "Must happen, and a repeat is harmless"
+                    },
+                    {
+                      "id": "more",
+                      "label": "Must happen, and a repeat hurts"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "i1",
+                      "md": "Pass on *Nia is reading now*, which her app sends again every 10 seconds",
+                      "bucket": "lose",
+                      "why_md": "A lost one is replaced in 10 seconds, so nobody needs it to be retried."
+                    },
+                    {
+                      "id": "i2",
+                      "md": "Make the small cover picture from the publisher's upload and save it under one fixed name",
+                      "bucket": "after",
+                      "why_md": "It must exist. Making it again writes the same picture over the same name."
+                    },
+                    {
+                      "id": "i3",
+                      "md": "Set order 5120's status to *shipped*",
+                      "bucket": "after",
+                      "why_md": "It must happen, and writing *shipped* a second time changes nothing."
+                    },
+                    {
+                      "id": "i4",
+                      "md": "Add 10 loyalty points to Nia's total",
+                      "bucket": "more",
+                      "why_md": "She is owed them once. A second run gives her 20."
+                    },
+                    {
+                      "id": "i5",
+                      "md": "Charge Nia's card 299",
+                      "bucket": "more",
+                      "why_md": "Losing it gives the book away; repeating it takes her money twice."
                     }
                   ]
                 }
               }
             },
             {
-              "id": "blk-sd-delivery-guarantees-ack-position-decides-01",
+              "id": "blk-sd-delivery-guarantees-choose-04",
               "block": {
                 "type": "prose",
-                "title": "Where the acknowledgement sits decides the failure",
-                "md": "Acknowledge **before** processing and the queue never resends, so a crash loses the message but never repeats it. This is at-most-once. Acknowledge **after** processing and a crash before the acknowledgement causes a resend, so you get duplicates but no loss. This is at-least-once."
+                "md": "The last group is the trouble, and it holds the things that matter most. You keep the job, so you say **done** after the work, and *something else* has to make a repeat harmless. The next two lessons are that something."
               }
             },
             {
-              "id": "blk-sd-delivery-guarantees-ack-position-decides-02",
+              "id": "blk-sd-delivery-guarantees-sender-01",
+              "block": {
+                "type": "prose",
+                "title": "The queue can be given it twice",
+                "md": "A job can also double before any worker sees it. The checkout tells the queue *charge order 5120* and waits to hear *stored*. The queue stores it. The reply is lost."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-sender-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-sent-twice",
+                "kind": "sequence",
+                "title": "A lost reply, and a second copy",
+                "alt": "The checkout sends the job, the queue stores it but the reply is lost, so the checkout sends it again and the queue holds two.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "s",
+                      "label": "Checkout"
+                    },
+                    {
+                      "id": "q",
+                      "label": "Queue"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "s",
+                      "label": "charge order 5120",
+                      "to": "q"
+                    },
+                    {
+                      "from": "q",
+                      "label": "stored; its reply is lost",
+                      "kind": "note"
+                    },
+                    {
+                      "from": "s",
+                      "label": "no reply: send again",
+                      "kind": "note"
+                    },
+                    {
+                      "from": "s",
+                      "label": "charge order 5120",
+                      "to": "q"
+                    },
+                    {
+                      "from": "q",
+                      "label": "now holds two jobs",
+                      "kind": "note"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-sender-12",
+              "block": {
+                "type": "prose",
+                "md": "This is the lost reply of *HTTP: requests, status codes and the lost reply*, between two programs of your own. **No answer is not a no**, so the checkout sends again, and now two messages, each with its own id, ask for one charge. Two workers can each behave perfectly and Nia pays twice.\n\n*Then don't resend?* When the message itself is lost instead of the reply, nobody would ever charge. That is *at most once* again, one step earlier."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-silence-01",
+              "block": {
+                "type": "prose",
+                "title": "Couldn't the queue just find out?",
+                "md": "*Surely the queue can check whether the worker charged her, and only then hand the job out again.* Look at what reaches the queue on four different nights."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-silence-11",
               "block": {
                 "type": "compare",
-                "title": "Two guarantees",
+                "title": "Four nights, seen from the queue",
                 "columns": [
-                  "",
-                  "At-most-once",
-                  "At-least-once"
+                  "The worker",
+                  "Nia charged?",
+                  "What the queue heard"
                 ],
                 "rows": [
                   [
-                    "Acknowledge",
-                    "Before processing",
-                    "After processing"
+                    "died before asking",
+                    "no",
+                    "nothing"
                   ],
                   [
-                    "Crash mid-work",
-                    "Message lost",
-                    "Message resent"
+                    "died while waiting for the answer",
+                    "yes",
+                    "nothing"
                   ],
                   [
-                    "Duplicates?",
-                    "Never",
-                    "Possible"
+                    "died after hearing *charged*",
+                    "yes",
+                    "nothing"
+                  ],
+                  [
+                    "is alive, but the card company is slow",
+                    "not yet",
+                    "nothing"
                   ]
                 ]
               }
             },
             {
-              "id": "blk-sd-delivery-guarantees-predict-the-crash-01",
+              "id": "blk-sd-delivery-guarantees-silence-12",
               "block": {
                 "type": "prose",
-                "title": "Predict a crash mid-save",
-                "md": "A consumer acknowledges a message first, then starts saving the order to a database."
+                "md": "The last column is the same every time, so **no rule of the queue's can do the right thing on all four nights**. A rule can only use what the queue knows. Hand the job out again at once and the second and third nights charge her again. Throw it away and the first night loses the only memory that she owes 299. Wait longer, and only the fourth night is helped.\n\nThe queue can only choose which mistake to risk, which is the choice you have just made: say done before the work, or after it. Asking the card company *did you charge 5120?* is a real idea, but it is the **worker's** work. The queue carries the job and has no notion of what a charge is. Look at the fourth night too: a worker that is only slow gets a twin, and both are at work at once."
               }
             },
             {
-              "id": "blk-sd-delivery-guarantees-predict-the-crash-03",
+              "id": "blk-sd-delivery-guarantees-sentence-01",
+              "block": {
+                "type": "prose",
+                "title": "Exactly once, said carefully",
+                "md": "So what can **exactly once** mean? Here is the smallest sentence that is true, and that you can defend:\n\n> **A message may arrive more than once. Its effect can happen once, if the record of having done it is made together with the effect.**\n\nRead it with Nia. The effect is money moving. A worker that charges and then writes *charged* in Bookbay's database takes two steps, and you can stop it between them. If the card company, which moves the money, also notes *I have charged order 5120*, the record and the effect are made together, on one machine. A second request finds the note. The message still arrived twice. She paid once. (How the company knows that the second request is the same one is the subject of the next two lessons.)"
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-label-01",
+              "block": {
+                "type": "prose",
+                "title": "What the label on the box covers",
+                "md": "Some products print *exactly once* on the box. Each promises something narrower than it sounds, so read what. Amazon's FIFO queues promise that a **sender** who retries within 5 minutes adds no second copy: it covers the lost *stored* reply, for five minutes. Kafka can do it for work that reads from Kafka and writes back to Kafka. For other destinations its own manual says it \"generally requires cooperation\" with them."
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-label-03",
               "block": {
                 "type": "turn",
-                "id": "tn-ack-first",
+                "id": "tn-claim",
                 "form": "pick",
-                "prompt_md": "The consumer crashes while saving. What does the queue do?",
+                "prompt_md": "A worker takes a job from a queue sold as *exactly once*, asks a mail company to send a mail, and dies before saying done. What can happen?",
                 "spec": {
                   "options": [
                     {
-                      "id": "a",
-                      "md": "Resends the message, so the order is saved twice",
-                      "why_md": "The acknowledgement already arrived, so the queue considers the message done.",
-                      "misconception": "mc-dg-ack-first-duplicates"
+                      "md": "Nothing: the queue's promise covers the mail",
+                      "why_md": "The mail company is not the queue's to promise for. It did what it was asked and has no idea about jobs.",
+                      "id": "a"
                     },
                     {
-                      "id": "b",
-                      "md": "Does nothing, and the order is never saved",
-                      "why_md": "Right. The queue was told the message was done, so nothing is resent.",
-                      "correct": true
+                      "md": "The mail is asked for again, and sent twice",
+                      "why_md": "Yes. The queue heard no done, and the mail company keeps no note of this job.",
+                      "correct": true,
+                      "id": "b"
                     },
                     {
-                      "id": "c",
-                      "md": "Resends it until the consumer acknowledges again",
-                      "why_md": "It was already acknowledged; there is nothing left for the queue to retry."
+                      "md": "The mail is lost, because it will not repeat it",
+                      "why_md": "No done reached the queue, so it has not thrown the job away.",
+                      "id": "c"
                     }
                   ]
-                },
-                "explain_md": "The acknowledgement came before the work, so the queue deleted the message. The crash loses the order and nothing repeats it."
+                }
               }
             },
             {
-              "id": "blk-sd-delivery-guarantees-exactly-once-needs-dedup-01",
+              "id": "blk-sd-delivery-guarantees-say-it-01",
               "block": {
                 "type": "prose",
-                "title": "Exactly-once processing needs deduplication",
-                "md": "The network cannot make exactly-once delivery work in general: a sender cannot tell a lost message from a lost acknowledgement. Systems instead resend, then **deduplicate**: the consumer records each message ID in the same database transaction as its effect, so a repeat fails and changes nothing. A destination that gives the same result however often a request repeats is idempotent."
+                "title": "Say it to an interviewer",
+                "md": "*Workers hardly ever die*, somebody says. Say Bookbay puts out a new version three times a day, and each time 8 workers are stopped in the middle of a job. That is up to 24 jobs a day handed out again, with no crash anywhere."
               }
             },
             {
-              "id": "blk-sd-delivery-guarantees-exactly-once-needs-dedup-02",
-              "block": {
-                "type": "code",
-                "lang": "sql",
-                "code": "BEGIN;\nINSERT INTO processed (message_id) VALUES ('m-17');\nUPDATE accounts SET balance = balance - 20 WHERE id = 7;\nCOMMIT;",
-                "caption_md": "message_id is the primary key of processed. A repeat of m-17 makes the insert fail and the whole transaction is rolled back."
-              }
-            },
-            {
-              "id": "blk-sd-delivery-guarantees-sort-repeat-safety-01",
-              "block": {
-                "type": "prose",
-                "title": "Sort the handlers by repeat safety",
-                "md": "Under at-least-once delivery, a handler may run twice for one message."
-              }
-            },
-            {
-              "id": "blk-sd-delivery-guarantees-sort-repeat-safety-03",
+              "id": "blk-sd-delivery-guarantees-say-it-03",
               "block": {
                 "type": "turn",
-                "id": "tn-sort-repeats",
-                "form": "sort",
-                "prompt_md": "Is each handler safe when its message is delivered twice?",
+                "id": "tn-interview",
+                "form": "open",
+                "prompt_md": "An interviewer says: *Our queue guarantees exactly-once delivery, so a double charge can't happen.* Answer in three or four sentences.",
                 "spec": {
-                  "buckets": [
+                  "rubric": [
                     {
-                      "id": "safe",
-                      "label": "Safe on repeat"
+                      "id": "r1",
+                      "md": "Names a way it still repeats: a worker dies or stalls between work and done, or the sender resends"
                     },
                     {
-                      "id": "unsafe",
-                      "label": "Repeats the effect"
+                      "id": "r2",
+                      "md": "Says the queue's promise does not reach the card company"
+                    },
+                    {
+                      "id": "r3",
+                      "md": "Says what does help: a record made together with the charge, by the card company"
+                    },
+                    {
+                      "id": "r4",
+                      "md": "Claims no more than that: the message may come twice, the effect happens once"
                     }
                   ],
-                  "items": [
-                    {
-                      "id": "i1",
-                      "md": "Set order 42's status to \"shipped\"",
-                      "bucket": "safe",
-                      "why_md": "Setting the same value twice leaves the same result."
-                    },
-                    {
-                      "id": "i2",
-                      "md": "Add \\$20 to a balance each time the message arrives",
-                      "bucket": "unsafe",
-                      "why_md": "Each delivery adds again, so the balance ends up \\$40 higher."
-                    },
-                    {
-                      "id": "i3",
-                      "md": "Insert the message ID, then update, in one transaction",
-                      "bucket": "safe",
-                      "why_md": "The second insert fails and the update rolls back."
-                    },
-                    {
-                      "id": "i4",
-                      "md": "Send an SMS each time the message arrives",
-                      "bucket": "unsafe",
-                      "why_md": "A repeated delivery sends another SMS, so the customer gets duplicates."
-                    }
-                  ]
-                },
-                "explain_md": "A handler is safe on repeat if a second run changes nothing, because it sets a value or checks a recorded message ID first."
+                  "model_md": "I'd ask what the promise covers. A worker can charge and die before saying done, so the job runs again, and a sender that missed a reply can add a second copy. The queue can't undo or see a charge. What I can promise is that the effect happens once, if the card company records the charge together with making it and we ask it in a way it can recognise.",
+                  "pushback": {
+                    "md": "Then we'll say done before we charge, and nothing ever runs twice.",
+                    "model_md": "That trades a double charge for a missing one. If the worker dies after done and before asking, the job is gone and nobody will ever charge or notice. For money I keep the job and make the repeat harmless."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-delivery-guarantees-say-it-04",
+              "block": {
+                "type": "prose",
+                "md": "Some of your jobs need no machinery at all. *Idempotency and safe retries* shows which are already safe to run twice, and which become safe when you change a few words."
               }
             },
             {
               "id": "blk-sd-delivery-guarantees-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "A queue must not lose payment messages. Where should the consumer acknowledge, and what then stops a double charge?",
+                "ask": "A queue job charges a card. When do you say done, and what does that leave you to solve?",
                 "points": [
-                  "Acknowledge before processing: a crash loses the message but never repeats it (at-most-once).",
-                  "Acknowledge after processing: a crash causes a resend, so duplicates are possible (at-least-once).",
-                  "Exactly-once processing is at-least-once delivery plus deduplication that commits with the effect."
+                  "Done after the work: at least once. Done before the work: at most once. No moment is safe from both.",
+                  "A sender that misses a reply sends again, so the queue may hold the same work twice.",
+                  "A message may arrive more than once; its effect can happen once, if the record is made together with the effect."
                 ],
-                "pitfall": "A broker's \"exactly-once\" label does not make your database write happen once. If the effect is not deduplicated or idempotent, a resend repeats it."
+                "pitfall": "Trusting an exactly-once label for work that leaves the queue's own system."
               }
             },
             {
@@ -751,8 +1464,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Why exactly-once delivery is not achievable in general",
-                "md": "The queue only learns that a message was handled when the acknowledgement arrives. If no acknowledgement arrives, the queue cannot tell whether the consumer crashed, was slow, or the acknowledgement was lost in the network. It must either resend, risking a duplicate, or give up, risking loss. Some systems offer exactly-once inside their own boundaries, but an effect on an outside system, such as a database or a payment provider, still needs deduplication or an idempotent destination."
+                "title": "A lease that is longer, or kept alive",
+                "md": "A lease shorter than the job guarantees a twin. Make it longer than the slowest job, or let the worker extend it while it is still working. Neither removes the repeat: a worker can still die between its work and its done."
               }
             },
             {
@@ -760,17 +1473,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Interview angle: avoiding a double charge",
-                "md": "Asked how to avoid double-charging when the queue is at-least-once, say that the consumer sends a stable ID for the payment, such as the order number, to the payment provider as an idempotency key. A repeat with the same key returns the first result instead of charging again. Mention the alternative: record the message ID in the same transaction as the charge record."
-              }
-            },
-            {
-              "id": "blk-sd-delivery-guarantees-deeper3-01",
-              "block": {
-                "type": "callout",
-                "kind": "tip",
-                "title": "Choosing a guarantee for a job",
-                "md": "Match the guarantee to the cost of each failure. Sampled metrics can accept at-most-once: a lost sample barely matters. Payments and inventory changes usually need at-least-once with deduplication, because a loss is unacceptable and a repeat must be harmless. Push notifications often use at-least-once, because a repeat is usually better than a missing alert."
+                "title": "What two brokers say",
+                "md": "RabbitMQ: a delivery that was not acked \"is automatically requeued when the channel (or connection)\" closes, so consumers \"must be prepared to handle redeliveries\". Kafka: it \"guarantees at-least-once delivery by default\", and lets you have at most once by committing your place before you process."
               }
             }
           ]
