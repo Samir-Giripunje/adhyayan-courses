@@ -1,264 +1,50 @@
 {
-  "hook": {
-    "md": "A shop's order runs in three services, each with its own database: reserve stock, charge the card, create the order. The card is charged, then creating the order fails. No single database transaction covers all three services, so nothing rolls the charge back automatically. What should happen to the charge?",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-charge",
-      "form": "pick",
-      "prompt_md": "What should the shop do about the charge?",
-      "spec": {
-        "options": [
-          {
-            "id": "a",
-            "md": "Leave it: the customer was charged, so the order stands",
-            "why_md": "That would mean the customer pays for nothing. The order was never created, so the charge has no purchase behind it."
-          },
-          {
-            "id": "b",
-            "md": "Run a new step that refunds the charge",
-            "correct": true,
-            "why_md": "Right. The charge really happened, so a new refund transaction is what undoes it."
-          },
-          {
-            "id": "c",
-            "md": "Delete the payment record and say nothing",
-            "misconception": "mc-compensation-is-rollback",
-            "why_md": "That would mean erasing the row returns the money. The card was really charged, so deleting a row leaves the customer out of pocket."
-          }
-        ]
-      },
-      "explain_md": "A step that already committed cannot be rolled back. The way to undo it is a second, opposite transaction, here a refund."
-    }
-  },
-  "answer": "A **saga** splits a distributed transaction into a chain of local transactions. When a later step fails, a **compensating transaction** undoes each earlier step, for example a refund for a card charge.",
-  "flow": [
+  "schema": "adhy.topic/2",
+  "id": "sd-sagas",
+  "version": 2,
+  "title": "Sagas and compensating transactions",
+  "size": "standard",
+  "est_min": 18,
+  "kcs": [
     {
-      "id": "s-failed-order-runs-compensations",
-      "kind": "example",
-      "title": "A failed order runs its compensations backwards",
-      "md": "A local transaction is an ordinary transaction inside one service's database. Each saga step is one, paired with a compensation that undoes its effect.\n\n1. Reserve stock. Compensation: release the stock.\n2. Charge the card. Compensation: refund.\n3. Create the order. This step fails.\n4. Run the compensations in reverse order: refund, then release the stock.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-saga-compensate",
-        "kind": "flow",
-        "title": "An order saga that fails at step three",
-        "alt": "Three steps run in order: reserve stock, charge card, create order. The third step fails, so a refund runs, followed by releasing the stock.",
-        "spec": {
-          "direction": "LR",
-          "nodes": [
-            {
-              "id": "r",
-              "label": "Reserve stock",
-              "step": 1
-            },
-            {
-              "id": "c",
-              "label": "Charge card",
-              "step": 2
-            },
-            {
-              "id": "o",
-              "label": "Create order",
-              "sub": "fails",
-              "step": 3
-            },
-            {
-              "id": "f",
-              "label": "Refund",
-              "step": 4
-            },
-            {
-              "id": "rs",
-              "label": "Release stock",
-              "step": 4
-            }
-          ],
-          "edges": [
-            {
-              "from": "r",
-              "to": "c",
-              "label": "ok",
-              "step": 2
-            },
-            {
-              "from": "c",
-              "to": "o",
-              "label": "ok",
-              "step": 3
-            },
-            {
-              "from": "o",
-              "to": "f",
-              "label": "failed",
-              "dashed": true,
-              "step": 4
-            },
-            {
-              "from": "f",
-              "to": "rs",
-              "dashed": true,
-              "step": 4
-            }
-          ]
-        }
-      }
+      "id": "kc-saga-def",
+      "version": 2,
+      "statement": "A saga is a row of steps, each committed on its own, each that can be taken back having a way back (a compensating transaction, a new action and not a rewind). Put every step that can refuse, and whatever can be taken back unseen, before the point of no return; after it, steps only retry until done."
     },
     {
-      "id": "s-pick-compensation-for-email",
-      "kind": "try",
-      "title": "Choose a compensation for an email",
-      "md": "A saga's second step sent a confirmation email. A later step then failed.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-pick-email-comp",
-        "form": "pick",
-        "prompt_md": "Which compensation fits the email step?",
-        "spec": {
-          "options": [
-            {
-              "id": "a",
-              "md": "Unsend the email",
-              "misconception": "mc-compensation-is-rollback",
-              "why_md": "That would mean a sent email can be pulled back. It cannot: the customer already has it."
-            },
-            {
-              "id": "b",
-              "md": "Send a cancellation email",
-              "correct": true,
-              "why_md": "Right. A compensation is a new action that undoes the effect in meaning: the customer is told the order is cancelled."
-            },
-            {
-              "id": "c",
-              "md": "Do nothing, since an email is not a database change",
-              "why_md": "That would leave the customer believing an order exists that does not. The effect on the customer still needs undoing."
-            }
-          ]
-        },
-        "explain_md": "A compensation does not turn back time. It makes a new change that cancels the old one in meaning: a refund for a charge, a cancellation notice for an email."
-      }
+      "id": "kc-saga-orch-chor",
+      "version": 2,
+      "statement": "One program with a row per order can drive the steps (orchestration), or each service can react to the last one's event (choreography). Both must survive a stop: every step and way back takes an idempotency key, and a way back that keeps failing ends in a state a person sees."
     },
     {
-      "id": "s-who-decides-the-next-step",
-      "kind": "explain",
-      "title": "Who decides the next step",
-      "md": "In an **orchestrated** saga a central orchestrator tells each service what to do next. In a choreographed saga there is no controller: each service reacts to an event from the previous step and publishes its own. Orchestration keeps the flow in one place. Choreography has no central part, but the flow is spread across services.",
-      "block": {
-        "type": "compare",
-        "title": "Orchestration and choreography",
-        "columns": [
-          "",
-          "Orchestration",
-          "Choreography"
-        ],
-        "rows": [
-          [
-            "Who decides the next step",
-            "A central orchestrator",
-            "Each service, reacting to events"
-          ],
-          [
-            "What starts a step",
-            "A command from the orchestrator",
-            "An event from the previous step"
-          ],
-          [
-            "Where the flow is written",
-            "One place",
-            "Spread across the services"
-          ],
-          [
-            "Easy to follow end to end",
-            "Yes",
-            "Harder"
-          ]
-        ]
-      }
-    },
-    {
-      "id": "s-no-locks-so-halfway-states-show",
-      "kind": "explain",
-      "title": "No locks, so halfway states are visible",
-      "md": "Unlike two-phase commit, a saga holds no locks across its steps. While it runs, other requests can see the middle state: stock reserved, card not yet charged.\n\nA saga also repeats work. A step or compensation may be retried after a timeout, so each must be idempotent, for example by carrying an idempotency key."
-    },
-    {
-      "id": "s-what-a-second-customer-sees",
-      "kind": "try",
-      "title": "What a second customer sees",
-      "md": "A saga has reserved the last chair but has not charged the card yet.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-pick-halfway",
-        "form": "pick",
-        "prompt_md": "A second customer looks at that chair. What do they see?",
-        "spec": {
-          "options": [
-            {
-              "id": "a",
-              "md": "The stock already reduced, though it may be released later",
-              "correct": true,
-              "why_md": "Right. The reservation is committed and visible, since the saga holds no lock. The compensation may release it later."
-            },
-            {
-              "id": "b",
-              "md": "Nothing new: the first order locks the chair until it finishes",
-              "misconception": "mc-saga-holds-locks",
-              "why_md": "That would mean the saga holds locks across steps. That is two-phase commit, not a saga."
-            },
-            {
-              "id": "c",
-              "md": "An error, because the chair is mid-transaction",
-              "why_md": "That would mean other requests are blocked. A saga blocks no one, so the reader sees the committed reservation."
-            }
-          ]
-        },
-        "explain_md": "Each step commits on its own, so its effect is visible at once. Designs show a pending state, such as a reserved item, to cover the gap."
-      }
+      "id": "kc-saga-isolation",
+      "version": 2,
+      "statement": "A saga is not a transaction: others see the middle, so the data must say what is true (reserved, not sold). Where one database holds everything, use one transaction."
     }
   ],
-  "recap": {
-    "ask": "A saga's third step fails after two steps succeeded. Which actions run, and in what order?",
-    "points": [
-      "A saga is local transactions, each with a compensation that undoes its effect with a new action.",
-      "Orchestration: a central controller directs the steps. Choreography: services react to each other's events.",
-      "A saga holds no locks, so others see halfway states, and its steps must be idempotent."
-    ],
-    "pitfall": "A compensation is not a rollback. The earlier step really committed, so you undo its effect with a new transaction."
-  },
-  "deeper": [
-    {
-      "title": "When a compensation itself fails",
-      "md": "A compensation must not be left undone, or the system stays inconsistent. Because compensations are idempotent, the saga retries a failed one, with backoff and a limit. If it keeps failing, the saga parks the order for a person to fix, for example in a dead-letter queue, and raises an alert."
-    },
-    {
-      "title": "Publishing each step's event reliably",
-      "md": "A step must save its local change and tell the next step. If it saves, then crashes before publishing, the saga stalls. A transactional outbox fixes this: the event is written in the same local transaction as the change, and a separate process publishes it later. The next step may receive the event more than once, so it must be idempotent."
-    },
-    {
-      "title": "Saga or two-phase commit in an interview",
-      "md": "Two-phase commit gives atomicity and isolation across a few tightly coupled databases, at the cost of locks and blocking. A saga gives up isolation but holds no locks across services, so it suits long-running business flows. Name the trade: with a saga you design for visible halfway states, such as a pending status, and write a compensation for every step."
-    }
+  "mode_hint": "quiz",
+  "mode": "quiz",
+  "requires": [
+    "sd-relational-acid",
+    "sd-idempotency-keys"
   ],
-  "visual_fit": {
-    "kind": "flow",
-    "why": "A flow diagram shows the steps running forward and the compensations running back, in order."
-  },
-  "glossary": [
-    {
-      "term": "saga",
-      "md": "A distributed transaction split into a sequence of local transactions, each with a compensating transaction for when a later step fails."
-    },
-    {
-      "term": "compensating transaction",
-      "md": "A new transaction that undoes the effect of an earlier committed step, such as a refund for a charge."
-    },
-    {
-      "term": "orchestration",
-      "md": "A saga style where a central orchestrator tells each service what to do next."
-    },
-    {
-      "term": "choreography",
-      "md": "A saga style with no central controller: each service reacts to events from the previous step."
-    }
+  "suggests": [
+    "sd-change-data-capture"
+  ],
+  "confusable_with": [
+    "sd-two-phase-commit"
+  ],
+  "introduces": [
+    "saga",
+    "compensating transaction",
+    "orchestration",
+    "choreography"
+  ],
+  "uses": [
+    "transaction",
+    "idempotency",
+    "transactional outbox",
+    "distributed transaction"
   ],
   "misconceptions": [
     {
@@ -281,6 +67,611 @@
       "tags": [
         "kc-saga-orch-chor"
       ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "saga",
+      "md": "A row of steps, each committed on its own, with a way back for those that can be taken back."
+    },
+    {
+      "term": "compensating transaction",
+      "md": "A new action that takes back the effect of an earlier step, such as releasing a hold or refunding."
+    },
+    {
+      "term": "orchestration",
+      "md": "One program drives the saga's steps and remembers where each order is."
+    },
+    {
+      "term": "choreography",
+      "md": "No driver: each service acts on the event of the step before it."
+    }
+  ],
+  "format": "tinker-lab",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-acid",
+      "form": "pick",
+      "prompt_md": "In *Relational databases, ACID and transactions*, what does *all or nothing* promise?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Two machines of different companies agree before either saves",
+            "why_md": "A transaction of one database ends at that database."
+          },
+          {
+            "id": "b",
+            "md": "Every write of one transaction happens, or none of them does",
+            "why_md": "Yes. That holds inside one database.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "Nobody else can read the database while a transaction runs",
+            "why_md": "Others can read. They just don't see the half-done changes."
+          }
+        ]
+      },
+      "explain_md": "Inside one database, all or nothing is free of charge."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-key",
+      "form": "pick",
+      "prompt_md": "In *Idempotency keys and idempotent consumers*, what lets a repeated *take 299* be harmless?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "The worker waits longer before it tries the call again",
+            "why_md": "Waiting does not tell the card company that this is a repeat."
+          },
+          {
+            "id": "b",
+            "md": "A key made from the order, which the card company remembers",
+            "why_md": "Yes. The same key, and no second charge.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "A rollback in the worker's own database after a crash",
+            "why_md": "A rollback never reaches the card company."
+          }
+        ]
+      },
+      "explain_md": "The other side has to remember."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-six-steps",
+      "title": "One paper copy, six steps",
+      "md": "Nia orders a paper copy of *The Salt Ledger* for 299: order 6208. Bookbay doesn't keep this one on a shelf of its own: it has to be set aside, paid through a card company and carried by a courier. (Bookbay and every figure here are invented.) Behind one tap on **Buy**, six things happen.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The six steps of Nia's order",
+          "columns": [
+            "Step",
+            "Done by",
+            "Can it say no?",
+            "How to take it back"
+          ],
+          "rows": [
+            [
+              "reserve the copy",
+              "Bookbay's database: order row and stock count together",
+              "yes: sold out",
+              "release the copy"
+            ],
+            [
+              "hold the money",
+              "the card company",
+              "yes: card declined",
+              "release the hold"
+            ],
+            [
+              "book the courier",
+              "the courier company",
+              "yes: no courier for her address",
+              "cancel the booking"
+            ],
+            [
+              "take the money",
+              "the card company",
+              "yes: the hold has run out",
+              "refund"
+            ],
+            [
+              "hand over the parcel",
+              "Bookbay's packers, to the courier",
+              "no",
+              "it can't be called back"
+            ],
+            [
+              "mail: on its way",
+              "a mail company",
+              "no",
+              "it can't be unsent"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "**Holding the money is not taking it.** A hold sets 299 aside on Nia's card. Her bank may even list it, but no money has moved, and letting it go costs her nothing. Taking the money (card companies call this *capture*) is the payment, and giving it back after that is a refund, a second line on her statement. A hold also has an end: if it isn't taken in time, it lapses."
+        }
+      ]
+    },
+    {
+      "id": "s-why-saga",
+      "title": "One transaction can't reach them",
+      "introduces": [
+        "saga"
+      ],
+      "md": "*Why not put all six inside one transaction, and roll back if something fails?* In Bookbay's database that works: nothing is kept until the commit. But the card company and the courier keep their records in databases of their own.",
+      "blocks": [
+        {
+          "type": "prose",
+          "md": "Your rollback ends at your own database. It can't take back anything those two have already done. Nor do they offer the *prepare* step of *Distributed transactions and two-phase commit*, which would let them wait for your word. And even if they did, rows would stay locked while you waited for two other companies to answer."
+        },
+        {
+          "type": "prose",
+          "md": "So each step is **committed on its own**, and each step that can be taken back has a way back. If a later step says no, the program runs the ways back of the steps already done. A row of steps like this is a **saga**."
+        }
+      ]
+    },
+    {
+      "id": "s-find-order",
+      "title": "Find an order that leaves nothing behind",
+      "layout": "wide",
+      "md": "A colleague wrote the first checkout and took the money early: *it's the important part*. `shopnights.py` plays one evening for each step that can say no, takes back what was done, and prints what Nia is left with.\n\nKeep all six steps, each once. Some need an earlier one: the money is taken only after it is held, the parcel leaves only after the copy is reserved and the courier booked, and the *on its way* mail goes after the parcel.",
+      "blocks": [
+        {
+          "type": "steps",
+          "items": [
+            {
+              "md": "Press **Run**, and read the two evenings marked `BAD`.",
+              "when": "ran",
+              "once": true
+            },
+            {
+              "md": "Move the lines of `ORDER` until every evening is clean. Run after each change.",
+              "when": "clean"
+            }
+          ]
+        },
+        {
+          "type": "code_cell",
+          "id": "cc-checkout",
+          "lang": "python",
+          "file": "checkout.py",
+          "code": "import shopnights\n\nORDER = [\n    \"hold the money\",\n    \"take the money\",\n    \"reserve the copy\",\n    \"book the courier\",\n    \"hand over the parcel\",\n    \"mail: on its way\",\n]\n\nshopnights.play(ORDER)",
+          "given": [
+            {
+              "name": "shopnights.py",
+              "code": "\"\"\"Bookbay's checkout for one paper copy, made small (every name and price is invented).\nplay(ORDER) lets each step that can say no, say no, and tells what Nia is left with.\"\"\"\n\nPRICE = 299\n\n# step: (who says no, how it can, what it needs done before it)\nSTEPS = {\n    \"reserve the copy\":     (\"sold out\", ()),\n    \"hold the money\":       (\"card declined\", ()),\n    \"book the courier\":     (\"no courier for her address\", ()),\n    \"take the money\":       (\"the hold has run out\", (\"hold the money\",)),\n    \"hand over the parcel\": (None, (\"reserve the copy\", \"book the courier\")),\n    \"mail: on its way\":     (None, (\"hand over the parcel\",)),\n}\n\n\ndef problems(order):\n    \"\"\"Why the list cannot run at all. Empty if it can.\"\"\"\n    out = []\n    for name in order:\n        if name not in STEPS:\n            out.append(f\"There is no step called {name!r}. The six are spelt as in STEPS.\")\n    if out:\n        return out\n    for name in STEPS:\n        n = order.count(name)\n        if n == 0:\n            out.append(f\"{name!r} is missing from ORDER.\")\n        elif n > 1:\n            out.append(f\"{name!r} is in ORDER {n} times.\")\n    if out:\n        return out\n    for i, name in enumerate(order):\n        for need in STEPS[name][1]:\n            if need not in order[:i]:\n                out.append(f\"{name!r} cannot come before {need!r}.\")\n    return out\n\n\ndef night(order, refuser):\n    \"\"\"One evening on which `refuser` says no. Returns (what Nia is left with, is it clean).\"\"\"\n    done = order[:order.index(refuser)]\n    parcel = \"hand over the parcel\" in done\n    paid = \"take the money\" in done\n    if parcel and not paid:\n        return \"she gets the book and never pays\", False\n    if paid:\n        return f\"she paid {PRICE}, got {PRICE} back, has no book\", False\n    return \"nothing is left behind\", True\n\n\n# how each step is taken back (None: it cannot be)\nBACK = {\"reserve the copy\": \"release the copy\", \"hold the money\": \"release the hold\",\n        \"book the courier\": \"cancel the courier\", \"take the money\": \"refund the money\",\n        \"hand over the parcel\": None, \"mail: on its way\": None}\n\n\ndef take_back(order, refuser):\n    \"\"\"The ways back that run, newest step first.\"\"\"\n    done = order[:order.index(refuser)]\n    out = [BACK[s] for s in reversed(done) if BACK[s]]\n    if \"take the money\" in done:  # once taken there is no hold left to release\n        out = [x for x in out if x != \"release the hold\"]\n    return out\n\n\ndef bad_nights(order):\n    return [(STEPS[s][0], night(order, s)[0]) for s in order\n            if STEPS[s][0] and not night(order, s)[1]]\n\n\ndef play(order):\n    wrong = problems(order)\n    if wrong:\n        print(\"This list cannot run:\")\n        for line in wrong:\n            print(\"  \" + line)\n        return\n    print(\"Every step says yes:\")\n    print(f\"  Nia has the book and has paid {PRICE}.\")\n    bad = []\n    for step in order:\n        no = STEPS[step][0]\n        if no is None:\n            continue\n        said, ok = night(order, step)\n        if not ok:\n            bad.append(f\"  {step!r} says no: {said}\")\n        print()\n        print(f\"{step!r} says no ({no}):\")\n        undo = take_back(order, step)\n        print(\"  taken back: \" + (\", \".join(undo) if undo else \"nothing to take back\"))\n        print(f\"  {'ok ' if ok else 'BAD'}  {said}\")\n    print()\n    if not bad:\n        print(\"Every evening is clean.\")\n        return\n    if len(bad) == 1:\n        print(\"1 evening leaves something behind:\")\n    else:\n        print(f\"{len(bad)} evenings leave something behind:\")\n    for line in bad:\n        print(line)\n",
+              "note_md": "Plays one evening for each step that can say no."
+            }
+          ],
+          "check": {
+            "tests": [
+              {
+                "id": "whole",
+                "name": "Every step once, each after what it needs",
+                "code": "import shopnights\nbad = shopnights.problems(ORDER)\nassert not bad, bad[0]",
+                "fail_md": "`ORDER` has to hold the six steps, each once, spelt as they are now, and each after the step it needs."
+              },
+              {
+                "id": "no-refund",
+                "name": "Nobody pays for nothing",
+                "code": "import shopnights\nbad = [b for _, b in shopnights.bad_nights(ORDER)]\nassert not any(b.startswith('she paid') for b in bad)",
+                "fail_md": "On some evening Nia pays, gets it back, and never sees a book. Read which step says no that evening, and find where it stands in your list."
+              },
+              {
+                "id": "no-gift",
+                "name": "No parcel without payment",
+                "code": "import shopnights\nbad = [b for _, b in shopnights.bad_nights(ORDER)]\nassert not any(b.startswith('she gets the book') for b in bad)",
+                "fail_md": "On some evening the parcel is already in Nia's hands when something says no, and no money was taken. A parcel cannot be called back. What has to be certain before it leaves?"
+              },
+              {
+                "id": "clean",
+                "name": "Every evening is clean",
+                "code": "import shopnights\nassert not shopnights.bad_nights(ORDER)",
+                "fail_md": "One evening still leaves something behind. Run, and read the line marked BAD."
+              }
+            ],
+            "errors": [
+              {
+                "error": "SyntaxError",
+                "md": "A list line needs its quotes and its comma: `\"reserve the copy\",`."
+              },
+              {
+                "error": "NameError",
+                "md": "Python doesn't know a name. Keep the step names inside quotes, and `import shopnights` at the top."
+              },
+              {
+                "error": "IndentationError",
+                "md": "The lines inside `ORDER` are indented; `ORDER = [` and `]` start at the margin."
+              }
+            ]
+          },
+          "solution": "import shopnights\n\nORDER = [\n    \"reserve the copy\",\n    \"hold the money\",\n    \"book the courier\",\n    \"take the money\",\n    \"hand over the parcel\",\n    \"mail: on its way\",\n]\n\nshopnights.play(ORDER)",
+          "hints": [
+            "Take one `BAD` evening. Which step says no, and what had already happened that Nia would notice?",
+            "Let everything that can say no have its say before anything Nia would notice.",
+            "The money can be taken only when nothing else can say no: after the copy, the hold and the courier, and before the parcel."
+          ],
+          "success_md": "Every evening is clean. More than one order does it, and yours is one of them."
+        }
+      ]
+    },
+    {
+      "id": "s-point-of-no-return",
+      "title": "Where is the point of no return?",
+      "introduces": [
+        "compensating transaction"
+      ],
+      "md": "Whatever order you found, it has three parts. The way back of a step has a name: a **compensating transaction**.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The three parts of a clean order",
+          "columns": [
+            "Part",
+            "In checkout",
+            "If a step here fails"
+          ],
+          "rows": [
+            [
+              "before the point of no return",
+              "reserve, hold, book",
+              "run the ways back, newest first"
+            ],
+            [
+              "the point of no return",
+              "take the money",
+              "a no still takes back; after a yes, only forward"
+            ],
+            [
+              "after it",
+              "parcel, mail",
+              "these may not say no: try again until done"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "*Can't the program first check that everything will say yes, and only then start?* A check is true for a moment: the copy can be sold between the check and the charge. Reserving and holding are checks that stay true, because they set the thing aside. That is why they come first, and why each needs a way back."
+        },
+        {
+          "type": "prose",
+          "md": "**The ways back run newest first**, because a later step can lean on an earlier one. Cancel the courier before you release the copy it was booked for."
+        },
+        {
+          "type": "prose",
+          "md": "**Taking back is a new deed, not a rewind.** Releasing the hold is a second message to the card company. A refund is a second line on Nia's statement, and the first line stays. A mail can't be unsent; you can only send another one that says sorry. So a way back can be slow, or fail, like any other step, and it needs the same care."
+        },
+        {
+          "type": "prose",
+          "md": "*Why is the point of no return the money, and not the parcel? Money can be given back.* It can, but Nia sees it, and a reader charged for nothing is what you set out to avoid. The point is a choice about **this** purchase: once the money is taken, Bookbay stops asking *whether* and works only on *finishing*. If the courier's van breaks down after that, you don't refund first: you send another courier. (The usual names for the three parts are *compensable*, *pivot* and *retryable* steps.)"
+        }
+      ]
+    },
+    {
+      "id": "s-stops-halfway",
+      "title": "The program that runs it can stop",
+      "md": "Something has to carry each order from step to step. Give that job to one program, and give each order **a row that says how far it got**. Here the program stops at the worst moment: after the money is taken, before the row says so.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-saga-restart",
+          "kind": "sequence",
+          "title": "Stopped after the money",
+          "start": 1,
+          "alt": "The checkout program takes the money, stops before updating the order's row, starts again, reads the row, asks to take the money with the same key, and the card company answers that it is already taken.",
+          "spec": {
+            "participants": [
+              {
+                "id": "p",
+                "label": "Checkout"
+              },
+              {
+                "id": "d",
+                "label": "Order row"
+              },
+              {
+                "id": "c",
+                "label": "Card company"
+              }
+            ],
+            "messages": [
+              {
+                "from": "p",
+                "to": "d",
+                "label": "row: courier booked"
+              },
+              {
+                "from": "p",
+                "to": "c",
+                "label": "take, charge:6208"
+              },
+              {
+                "from": "c",
+                "to": "p",
+                "label": "taken",
+                "kind": "reply"
+              },
+              {
+                "from": "p",
+                "to": "p",
+                "label": "stops and restarts",
+                "kind": "note"
+              },
+              {
+                "from": "p",
+                "to": "d",
+                "label": "read row"
+              },
+              {
+                "from": "d",
+                "to": "p",
+                "label": "courier booked",
+                "kind": "reply"
+              },
+              {
+                "from": "p",
+                "to": "c",
+                "label": "take, charge:6208"
+              },
+              {
+                "from": "c",
+                "to": "p",
+                "label": "already taken",
+                "kind": "reply"
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "The program starts again, reads the row and does the next step **again**. That is safe only because the step carries an idempotency key made from the order, `charge:6208`, as in *Idempotency keys and idempotent consumers*. Every step and every way back needs one, because any of them may run twice."
+        },
+        {
+          "type": "prose",
+          "md": "A way back can fail too: the card company is down when you try to release the hold. The row says `releasing`, and the program tries again with the same key. If that still fails after a long while, the row says **needs a person**, and somebody is told. A saga that can't finish must end where someone will see it, not in silence."
+        }
+      ]
+    },
+    {
+      "id": "s-two-ways",
+      "title": "One driver, or a chain of events",
+      "introduces": [
+        "orchestration",
+        "choreography"
+      ],
+      "md": "One program holding the row is called **orchestration**. There is a second way. Each service does its step when it hears that the step before happened, and then announces its own: the shop announces *reserved*, the payment service hears it, holds the money and announces *held*. That is **choreography**, and each announcement leaves safely through an outbox, as in *Change data capture and the outbox pattern*.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-driver",
+          "kind": "flow",
+          "title": "One program in the middle",
+          "alt": "One checkout program, holding a row for each order, tells the shop to reserve, the card company to hold the money, and the courier to book.",
+          "spec": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "p",
+                "label": "Checkout",
+                "sub": "order row"
+              },
+              {
+                "id": "s",
+                "label": "Shop"
+              },
+              {
+                "id": "c",
+                "label": "Card company"
+              },
+              {
+                "id": "k",
+                "label": "Courier"
+              }
+            ],
+            "edges": [
+              {
+                "from": "p",
+                "to": "s",
+                "label": "1 reserve"
+              },
+              {
+                "from": "p",
+                "to": "c",
+                "label": "2 hold"
+              },
+              {
+                "from": "p",
+                "to": "k",
+                "label": "3 book"
+              }
+            ]
+          }
+        },
+        {
+          "type": "diagram",
+          "id": "dg-chain",
+          "kind": "flow",
+          "title": "A chain of announcements",
+          "alt": "The shop announces reserved, the payment service hears it, holds the money and announces held, and the courier service hears that and books.",
+          "spec": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "s",
+                "label": "Shop"
+              },
+              {
+                "id": "c",
+                "label": "Payments"
+              },
+              {
+                "id": "k",
+                "label": "Courier"
+              }
+            ],
+            "edges": [
+              {
+                "from": "s",
+                "to": "c",
+                "label": "reserved"
+              },
+              {
+                "from": "c",
+                "to": "k",
+                "label": "held"
+              }
+            ]
+          }
+        },
+        {
+          "type": "compare",
+          "title": "What the pictures don't show",
+          "columns": [
+            "",
+            "One program",
+            "Announcements"
+          ],
+          "rows": [
+            [
+              "Adding a step or a branch",
+              "change one program",
+              "several services must change"
+            ],
+            [
+              "Finding a stuck order",
+              "read its row",
+              "follow events through many logs"
+            ],
+            [
+              "If one program stops",
+              "if it is the driver, no order moves on",
+              "only the steps of that service wait"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Checkout has six steps and ways back, so one program with a row is easier to read at three in the morning. Announcements are tidy when there are two or three steps and no branches. Choose by how much you need to see in one place."
+        }
+      ]
+    },
+    {
+      "id": "s-the-middle",
+      "title": "Everybody else sees the middle",
+      "md": "One transaction hides its half-done state: nobody ever sees the stock lowered with no order. A saga can't do that. Each step is committed at once, so **everyone else can see the middle**.\n\nNia's order has reserved the last copy. The courier company is slow to answer. Just then, Omar opens the page of the same book.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-omar",
+        "form": "pick",
+        "prompt_md": "What should Omar's page say about this book?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "*Sold out*, with the buy button taken away",
+              "why_md": "If the courier then says no, the copy is free again a minute later. Omar has gone, and the shop lost a sale."
+            },
+            {
+              "id": "b",
+              "md": "*1 copy left*, with the buy button open",
+              "why_md": "That copy is spoken for. If Omar's order takes it too, one of the two gets an apology."
+            },
+            {
+              "id": "c",
+              "md": "*Reserved just now*: check again soon",
+              "why_md": "Yes. It is the true state: the copy is set aside, and it may still come back.",
+              "correct": true
+            }
+          ]
+        },
+        "explain_md": "Show what the saga knows, not a guess about how it will end."
+      },
+      "after_md": "Give the copy a state of its own, *reserved*, between *free* and *sold*. A saga holds no lock that could hide its middle, so the data has to say that the middle exists, until the point of no return turns *reserved* into *sold*."
+    },
+    {
+      "id": "s-one-commit",
+      "title": "When one commit is enough",
+      "md": "Look again at step 1. The order row and the stock count both live in Bookbay's database, so they change together in one transaction. A colleague, now fond of sagas, proposes to split it into two steps, *write the order* and *lower the count*, each with its own way back.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-split",
+        "form": "pick",
+        "prompt_md": "What do you say to the proposal?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Keep one transaction, which already does both writes or neither",
+              "why_md": "Yes. Nobody sees one without the other, and there is no way back to write and test.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "Split them, so that every step of checkout is built alike",
+              "why_md": "Sameness isn't worth it: you would add a visible middle and two ways back, to get what the database does for free."
+            },
+            {
+              "id": "c",
+              "md": "Split them, so that the stock row isn't locked while the courier is asked",
+              "why_md": "The courier is asked after step 1 has committed. Its two writes hold the row for a moment, while nobody waits on another company."
+            }
+          ]
+        },
+        "explain_md": "A saga is for what one commit can't reach."
+      },
+      "after_md": "**A saga is for what one commit can't reach.** Where one database holds everything, use its transaction: it is simpler, and it gives you what a saga can't, a middle that nobody sees.\n\nOne thing is left. The program that drives the sagas runs on one machine, and if that machine dies, orders stop halfway. Put the program on three, and two of them may drive Nia's order at once. Who says whose turn it is? That is *Leader election, split brain and fencing*."
+    }
+  ],
+  "recap": {
+    "ask": "A purchase needs steps at three companies. In what order, and what happens when one says no?",
+    "points": [
+      "A saga commits step by step; each way back is a new deed, run newest first.",
+      "Everything that can refuse goes before the point of no return; after it, only retry.",
+      "Others see the middle. Where one database holds it all, use one transaction."
+    ],
+    "pitfall": "Charging first because the money matters most."
+  },
+  "deeper": [
+    {
+      "title": "When the hold runs out",
+      "md": "A hold on a card lasts days, not months, and the card company decides how long. If a book can take longer than that to send, don't stretch the hold: take the money at the order and say so, or ask for the card again later. The order of your saga changes with that choice, so write down which one you made."
+    },
+    {
+      "title": "Two sagas at once",
+      "md": "Because a saga holds no locks, two sagas can act on the same thing. A state such as *reserved* works as a lock you write yourself. Change it with one conditional update, so that only one saga can move a row from *free* to *reserved*."
+    }
+  ],
+  "exit_ticket": [
+    "sd-sagas/exit-1",
+    "sd-sagas/exit-2",
+    "sd-sagas/exit-3"
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-saga-states",
+      "kind": "mechanism",
+      "title": "Tracking a saga's state and recovering after a crash",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-saga-isolation-countermeasures",
+      "kind": "edge",
+      "title": "Living with missing isolation: pending states and semantic locks",
+      "level": 3,
+      "status": "stub"
     }
   ],
   "anticipated_doubts": [
@@ -408,70 +799,6 @@
       }
     }
   ],
-  "depth_threads": [
-    {
-      "id": "dt-saga-states",
-      "kind": "mechanism",
-      "title": "Tracking a saga's state and recovering after a crash",
-      "level": 2,
-      "status": "stub"
-    },
-    {
-      "id": "dt-saga-isolation-countermeasures",
-      "kind": "edge",
-      "title": "Living with missing isolation: pending states and semantic locks",
-      "level": 3,
-      "status": "stub"
-    }
-  ],
-  "schema": "adhy.topic/2",
-  "id": "sd-sagas",
-  "version": 1,
-  "title": "Sagas and compensating transactions",
-  "size": "standard",
-  "est_min": 28,
-  "kcs": [
-    {
-      "id": "kc-saga-def",
-      "version": 1,
-      "statement": "A saga splits a distributed transaction into a sequence of local transactions, each paired with a compensating transaction that semantically undoes it if a later step fails."
-    },
-    {
-      "id": "kc-saga-orch-chor",
-      "version": 1,
-      "statement": "In an orchestrated saga a central orchestrator tells each service what to do next; in a choreographed saga each service reacts to events from the previous step, with no central controller."
-    },
-    {
-      "id": "kc-saga-isolation",
-      "version": 1,
-      "statement": "Unlike two-phase commit, a saga holds no locks across steps, so other requests can see intermediate states, and its steps and compensations must be idempotent because they may be retried."
-    }
-  ],
-  "mode_hint": "quiz",
-  "requires": [
-    "sd-two-phase-commit"
-  ],
-  "suggests": [
-    "sd-change-data-capture",
-    "sd-idempotency-keys"
-  ],
-  "confusable_with": [
-    "sd-two-phase-commit"
-  ],
-  "introduces": [
-    "saga",
-    "compensating transaction",
-    "orchestration",
-    "choreography"
-  ],
-  "uses": [
-    "two-phase commit",
-    "distributed transaction",
-    "transaction",
-    "message queue",
-    "idempotency",
-    "transactional outbox"
-  ],
   "problem_ideas": [
     "Write the steps and compensations for order → reserve stock → charge card → ship",
     "The charge step fails after stock was reserved: list the compensations that run",
@@ -498,16 +825,11 @@
       "entry": "messaging/choreography"
     }
   ],
-  "mode": "quiz",
-  "exit_ticket": [
-    "sd-sagas/exit-1",
-    "sd-sagas/exit-2",
-    "sd-sagas/exit-3"
-  ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-sagas"
+    "origin": "static",
+    "job": "sd-u22-build-sd-sagas",
+    "note": "Rebuilt as a screen lesson from design.md and the build brief."
   },
   "parts": [
     {
@@ -522,268 +844,640 @@
             "kc-saga-orch-chor",
             "kc-saga-isolation"
           ],
-          "est_minutes": 25,
+          "est_minutes": 15,
           "blocks": [
             {
-              "id": "blk-sd-sagas-hook-01",
-              "block": {
-                "type": "prose",
-                "md": "A shop's order runs in three services, each with its own database: reserve stock, charge the card, create the order. The card is charged, then creating the order fails. No single database transaction covers all three services, so nothing rolls the charge back automatically. What should happen to the charge?"
-              }
-            },
-            {
-              "id": "blk-sd-sagas-hook-02",
+              "id": "blk-sd-sagas-recall-01",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-charge",
+                "id": "tn-recall-acid",
                 "form": "pick",
-                "prompt_md": "What should the shop do about the charge?",
+                "prompt_md": "In *Relational databases, ACID and transactions*, what does *all or nothing* promise?",
                 "spec": {
                   "options": [
                     {
                       "id": "a",
-                      "md": "Leave it: the customer was charged, so the order stands",
-                      "why_md": "That would mean the customer pays for nothing. The order was never created, so the charge has no purchase behind it."
+                      "md": "Two machines of different companies agree before either saves",
+                      "why_md": "A transaction of one database ends at that database."
                     },
                     {
                       "id": "b",
-                      "md": "Run a new step that refunds the charge",
-                      "correct": true,
-                      "why_md": "Right. The charge really happened, so a new refund transaction is what undoes it."
+                      "md": "Every write of one transaction happens, or none of them does",
+                      "why_md": "Yes. That holds inside one database.",
+                      "correct": true
                     },
                     {
                       "id": "c",
-                      "md": "Delete the payment record and say nothing",
-                      "misconception": "mc-compensation-is-rollback",
-                      "why_md": "That would mean erasing the row returns the money. The card was really charged, so deleting a row leaves the customer out of pocket."
+                      "md": "Nobody else can read the database while a transaction runs",
+                      "why_md": "Others can read. They just don't see the half-done changes."
                     }
                   ]
                 },
-                "explain_md": "A step that already committed cannot be rolled back. The way to undo it is a second, opposite transaction, here a refund."
+                "explain_md": "Inside one database, all or nothing is free of charge."
               }
             },
             {
-              "id": "blk-sd-sagas-hook-03",
+              "id": "blk-sd-sagas-recall-02",
               "block": {
-                "type": "prose",
-                "md": "A **saga** splits a distributed transaction into a chain of local transactions. When a later step fails, a **compensating transaction** undoes each earlier step, for example a refund for a card charge."
-              }
-            },
-            {
-              "id": "blk-sd-sagas-failed-order-runs-compensations-01",
-              "block": {
-                "type": "prose",
-                "title": "A failed order runs its compensations backwards",
-                "md": "A local transaction is an ordinary transaction inside one service's database. Each saga step is one, paired with a compensation that undoes its effect.\n\n1. Reserve stock. Compensation: release the stock.\n2. Charge the card. Compensation: refund.\n3. Create the order. This step fails.\n4. Run the compensations in reverse order: refund, then release the stock."
-              }
-            },
-            {
-              "id": "blk-sd-sagas-failed-order-runs-compensations-02",
-              "block": {
-                "type": "diagram",
-                "id": "dg-saga-compensate",
-                "kind": "flow",
-                "title": "An order saga that fails at step three",
-                "alt": "Three steps run in order: reserve stock, charge card, create order. The third step fails, so a refund runs, followed by releasing the stock.",
+                "type": "turn",
+                "id": "tn-recall-key",
+                "form": "pick",
+                "prompt_md": "In *Idempotency keys and idempotent consumers*, what lets a repeated *take 299* be harmless?",
                 "spec": {
-                  "direction": "LR",
-                  "nodes": [
+                  "options": [
                     {
-                      "id": "r",
-                      "label": "Reserve stock",
-                      "step": 1
+                      "id": "a",
+                      "md": "The worker waits longer before it tries the call again",
+                      "why_md": "Waiting does not tell the card company that this is a repeat."
+                    },
+                    {
+                      "id": "b",
+                      "md": "A key made from the order, which the card company remembers",
+                      "why_md": "Yes. The same key, and no second charge.",
+                      "correct": true
                     },
                     {
                       "id": "c",
-                      "label": "Charge card",
-                      "step": 2
+                      "md": "A rollback in the worker's own database after a crash",
+                      "why_md": "A rollback never reaches the card company."
+                    }
+                  ]
+                },
+                "explain_md": "The other side has to remember."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-six-steps-01",
+              "block": {
+                "type": "prose",
+                "title": "One paper copy, six steps",
+                "md": "Nia orders a paper copy of *The Salt Ledger* for 299: order 6208. Bookbay doesn't keep this one on a shelf of its own: it has to be set aside, paid through a card company and carried by a courier. (Bookbay and every figure here are invented.) Behind one tap on **Buy**, six things happen."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-six-steps-11",
+              "block": {
+                "type": "compare",
+                "title": "The six steps of Nia's order",
+                "columns": [
+                  "Step",
+                  "Done by",
+                  "Can it say no?",
+                  "How to take it back"
+                ],
+                "rows": [
+                  [
+                    "reserve the copy",
+                    "Bookbay's database: order row and stock count together",
+                    "yes: sold out",
+                    "release the copy"
+                  ],
+                  [
+                    "hold the money",
+                    "the card company",
+                    "yes: card declined",
+                    "release the hold"
+                  ],
+                  [
+                    "book the courier",
+                    "the courier company",
+                    "yes: no courier for her address",
+                    "cancel the booking"
+                  ],
+                  [
+                    "take the money",
+                    "the card company",
+                    "yes: the hold has run out",
+                    "refund"
+                  ],
+                  [
+                    "hand over the parcel",
+                    "Bookbay's packers, to the courier",
+                    "no",
+                    "it can't be called back"
+                  ],
+                  [
+                    "mail: on its way",
+                    "a mail company",
+                    "no",
+                    "it can't be unsent"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-sagas-six-steps-12",
+              "block": {
+                "type": "prose",
+                "md": "**Holding the money is not taking it.** A hold sets 299 aside on Nia's card. Her bank may even list it, but no money has moved, and letting it go costs her nothing. Taking the money (card companies call this *capture*) is the payment, and giving it back after that is a refund, a second line on her statement. A hold also has an end: if it isn't taken in time, it lapses."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-why-saga-01",
+              "block": {
+                "type": "prose",
+                "title": "One transaction can't reach them",
+                "md": "*Why not put all six inside one transaction, and roll back if something fails?* In Bookbay's database that works: nothing is kept until the commit. But the card company and the courier keep their records in databases of their own."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-why-saga-11",
+              "block": {
+                "type": "prose",
+                "md": "Your rollback ends at your own database. It can't take back anything those two have already done. Nor do they offer the *prepare* step of *Distributed transactions and two-phase commit*, which would let them wait for your word. And even if they did, rows would stay locked while you waited for two other companies to answer."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-why-saga-12",
+              "block": {
+                "type": "prose",
+                "md": "So each step is **committed on its own**, and each step that can be taken back has a way back. If a later step says no, the program runs the ways back of the steps already done. A row of steps like this is a **saga**."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-find-order-01",
+              "block": {
+                "type": "prose",
+                "title": "Find an order that leaves nothing behind",
+                "md": "A colleague wrote the first checkout and took the money early: *it's the important part*. `shopnights.py` plays one evening for each step that can say no, takes back what was done, and prints what Nia is left with.\n\nKeep all six steps, each once. Some need an earlier one: the money is taken only after it is held, the parcel leaves only after the copy is reserved and the courier booked, and the *on its way* mail goes after the parcel."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-find-order-11",
+              "block": {
+                "type": "steps",
+                "items": [
+                  {
+                    "md": "Press **Run**, and read the two evenings marked `BAD`.",
+                    "when": "ran",
+                    "once": true
+                  },
+                  {
+                    "md": "Move the lines of `ORDER` until every evening is clean. Run after each change.",
+                    "when": "clean"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-sagas-find-order-12",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-checkout",
+                "lang": "python",
+                "file": "checkout.py",
+                "code": "import shopnights\n\nORDER = [\n    \"hold the money\",\n    \"take the money\",\n    \"reserve the copy\",\n    \"book the courier\",\n    \"hand over the parcel\",\n    \"mail: on its way\",\n]\n\nshopnights.play(ORDER)",
+                "given": [
+                  {
+                    "name": "shopnights.py",
+                    "code": "\"\"\"Bookbay's checkout for one paper copy, made small (every name and price is invented).\nplay(ORDER) lets each step that can say no, say no, and tells what Nia is left with.\"\"\"\n\nPRICE = 299\n\n# step: (who says no, how it can, what it needs done before it)\nSTEPS = {\n    \"reserve the copy\":     (\"sold out\", ()),\n    \"hold the money\":       (\"card declined\", ()),\n    \"book the courier\":     (\"no courier for her address\", ()),\n    \"take the money\":       (\"the hold has run out\", (\"hold the money\",)),\n    \"hand over the parcel\": (None, (\"reserve the copy\", \"book the courier\")),\n    \"mail: on its way\":     (None, (\"hand over the parcel\",)),\n}\n\n\ndef problems(order):\n    \"\"\"Why the list cannot run at all. Empty if it can.\"\"\"\n    out = []\n    for name in order:\n        if name not in STEPS:\n            out.append(f\"There is no step called {name!r}. The six are spelt as in STEPS.\")\n    if out:\n        return out\n    for name in STEPS:\n        n = order.count(name)\n        if n == 0:\n            out.append(f\"{name!r} is missing from ORDER.\")\n        elif n > 1:\n            out.append(f\"{name!r} is in ORDER {n} times.\")\n    if out:\n        return out\n    for i, name in enumerate(order):\n        for need in STEPS[name][1]:\n            if need not in order[:i]:\n                out.append(f\"{name!r} cannot come before {need!r}.\")\n    return out\n\n\ndef night(order, refuser):\n    \"\"\"One evening on which `refuser` says no. Returns (what Nia is left with, is it clean).\"\"\"\n    done = order[:order.index(refuser)]\n    parcel = \"hand over the parcel\" in done\n    paid = \"take the money\" in done\n    if parcel and not paid:\n        return \"she gets the book and never pays\", False\n    if paid:\n        return f\"she paid {PRICE}, got {PRICE} back, has no book\", False\n    return \"nothing is left behind\", True\n\n\n# how each step is taken back (None: it cannot be)\nBACK = {\"reserve the copy\": \"release the copy\", \"hold the money\": \"release the hold\",\n        \"book the courier\": \"cancel the courier\", \"take the money\": \"refund the money\",\n        \"hand over the parcel\": None, \"mail: on its way\": None}\n\n\ndef take_back(order, refuser):\n    \"\"\"The ways back that run, newest step first.\"\"\"\n    done = order[:order.index(refuser)]\n    out = [BACK[s] for s in reversed(done) if BACK[s]]\n    if \"take the money\" in done:  # once taken there is no hold left to release\n        out = [x for x in out if x != \"release the hold\"]\n    return out\n\n\ndef bad_nights(order):\n    return [(STEPS[s][0], night(order, s)[0]) for s in order\n            if STEPS[s][0] and not night(order, s)[1]]\n\n\ndef play(order):\n    wrong = problems(order)\n    if wrong:\n        print(\"This list cannot run:\")\n        for line in wrong:\n            print(\"  \" + line)\n        return\n    print(\"Every step says yes:\")\n    print(f\"  Nia has the book and has paid {PRICE}.\")\n    bad = []\n    for step in order:\n        no = STEPS[step][0]\n        if no is None:\n            continue\n        said, ok = night(order, step)\n        if not ok:\n            bad.append(f\"  {step!r} says no: {said}\")\n        print()\n        print(f\"{step!r} says no ({no}):\")\n        undo = take_back(order, step)\n        print(\"  taken back: \" + (\", \".join(undo) if undo else \"nothing to take back\"))\n        print(f\"  {'ok ' if ok else 'BAD'}  {said}\")\n    print()\n    if not bad:\n        print(\"Every evening is clean.\")\n        return\n    if len(bad) == 1:\n        print(\"1 evening leaves something behind:\")\n    else:\n        print(f\"{len(bad)} evenings leave something behind:\")\n    for line in bad:\n        print(line)\n",
+                    "note_md": "Plays one evening for each step that can say no."
+                  }
+                ],
+                "check": {
+                  "tests": [
+                    {
+                      "id": "whole",
+                      "name": "Every step once, each after what it needs",
+                      "code": "import shopnights\nbad = shopnights.problems(ORDER)\nassert not bad, bad[0]",
+                      "fail_md": "`ORDER` has to hold the six steps, each once, spelt as they are now, and each after the step it needs."
                     },
                     {
-                      "id": "o",
-                      "label": "Create order",
-                      "sub": "fails",
-                      "step": 3
+                      "id": "no-refund",
+                      "name": "Nobody pays for nothing",
+                      "code": "import shopnights\nbad = [b for _, b in shopnights.bad_nights(ORDER)]\nassert not any(b.startswith('she paid') for b in bad)",
+                      "fail_md": "On some evening Nia pays, gets it back, and never sees a book. Read which step says no that evening, and find where it stands in your list."
                     },
                     {
-                      "id": "f",
-                      "label": "Refund",
-                      "step": 4
+                      "id": "no-gift",
+                      "name": "No parcel without payment",
+                      "code": "import shopnights\nbad = [b for _, b in shopnights.bad_nights(ORDER)]\nassert not any(b.startswith('she gets the book') for b in bad)",
+                      "fail_md": "On some evening the parcel is already in Nia's hands when something says no, and no money was taken. A parcel cannot be called back. What has to be certain before it leaves?"
                     },
                     {
-                      "id": "rs",
-                      "label": "Release stock",
-                      "step": 4
+                      "id": "clean",
+                      "name": "Every evening is clean",
+                      "code": "import shopnights\nassert not shopnights.bad_nights(ORDER)",
+                      "fail_md": "One evening still leaves something behind. Run, and read the line marked BAD."
                     }
                   ],
-                  "edges": [
+                  "errors": [
                     {
-                      "from": "r",
+                      "error": "SyntaxError",
+                      "md": "A list line needs its quotes and its comma: `\"reserve the copy\",`."
+                    },
+                    {
+                      "error": "NameError",
+                      "md": "Python doesn't know a name. Keep the step names inside quotes, and `import shopnights` at the top."
+                    },
+                    {
+                      "error": "IndentationError",
+                      "md": "The lines inside `ORDER` are indented; `ORDER = [` and `]` start at the margin."
+                    }
+                  ]
+                },
+                "solution": "import shopnights\n\nORDER = [\n    \"reserve the copy\",\n    \"hold the money\",\n    \"book the courier\",\n    \"take the money\",\n    \"hand over the parcel\",\n    \"mail: on its way\",\n]\n\nshopnights.play(ORDER)",
+                "hints": [
+                  "Take one `BAD` evening. Which step says no, and what had already happened that Nia would notice?",
+                  "Let everything that can say no have its say before anything Nia would notice.",
+                  "The money can be taken only when nothing else can say no: after the copy, the hold and the courier, and before the parcel."
+                ],
+                "success_md": "Every evening is clean. More than one order does it, and yours is one of them."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-point-of-no-return-01",
+              "block": {
+                "type": "prose",
+                "title": "Where is the point of no return?",
+                "md": "Whatever order you found, it has three parts. The way back of a step has a name: a **compensating transaction**."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-point-of-no-return-11",
+              "block": {
+                "type": "compare",
+                "title": "The three parts of a clean order",
+                "columns": [
+                  "Part",
+                  "In checkout",
+                  "If a step here fails"
+                ],
+                "rows": [
+                  [
+                    "before the point of no return",
+                    "reserve, hold, book",
+                    "run the ways back, newest first"
+                  ],
+                  [
+                    "the point of no return",
+                    "take the money",
+                    "a no still takes back; after a yes, only forward"
+                  ],
+                  [
+                    "after it",
+                    "parcel, mail",
+                    "these may not say no: try again until done"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-sagas-point-of-no-return-12",
+              "block": {
+                "type": "prose",
+                "md": "*Can't the program first check that everything will say yes, and only then start?* A check is true for a moment: the copy can be sold between the check and the charge. Reserving and holding are checks that stay true, because they set the thing aside. That is why they come first, and why each needs a way back."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-point-of-no-return-13",
+              "block": {
+                "type": "prose",
+                "md": "**The ways back run newest first**, because a later step can lean on an earlier one. Cancel the courier before you release the copy it was booked for."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-point-of-no-return-14",
+              "block": {
+                "type": "prose",
+                "md": "**Taking back is a new deed, not a rewind.** Releasing the hold is a second message to the card company. A refund is a second line on Nia's statement, and the first line stays. A mail can't be unsent; you can only send another one that says sorry. So a way back can be slow, or fail, like any other step, and it needs the same care."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-point-of-no-return-15",
+              "block": {
+                "type": "prose",
+                "md": "*Why is the point of no return the money, and not the parcel? Money can be given back.* It can, but Nia sees it, and a reader charged for nothing is what you set out to avoid. The point is a choice about **this** purchase: once the money is taken, Bookbay stops asking *whether* and works only on *finishing*. If the courier's van breaks down after that, you don't refund first: you send another courier. (The usual names for the three parts are *compensable*, *pivot* and *retryable* steps.)"
+              }
+            },
+            {
+              "id": "blk-sd-sagas-stops-halfway-01",
+              "block": {
+                "type": "prose",
+                "title": "The program that runs it can stop",
+                "md": "Something has to carry each order from step to step. Give that job to one program, and give each order **a row that says how far it got**. Here the program stops at the worst moment: after the money is taken, before the row says so."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-stops-halfway-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-saga-restart",
+                "kind": "sequence",
+                "title": "Stopped after the money",
+                "start": 1,
+                "alt": "The checkout program takes the money, stops before updating the order's row, starts again, reads the row, asks to take the money with the same key, and the card company answers that it is already taken.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "p",
+                      "label": "Checkout"
+                    },
+                    {
+                      "id": "d",
+                      "label": "Order row"
+                    },
+                    {
+                      "id": "c",
+                      "label": "Card company"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "p",
+                      "to": "d",
+                      "label": "row: courier booked"
+                    },
+                    {
+                      "from": "p",
                       "to": "c",
-                      "label": "ok",
-                      "step": 2
+                      "label": "take, charge:6208"
                     },
                     {
                       "from": "c",
-                      "to": "o",
-                      "label": "ok",
-                      "step": 3
+                      "to": "p",
+                      "label": "taken",
+                      "kind": "reply"
                     },
                     {
-                      "from": "o",
-                      "to": "f",
-                      "label": "failed",
-                      "dashed": true,
-                      "step": 4
+                      "from": "p",
+                      "to": "p",
+                      "label": "stops and restarts",
+                      "kind": "note"
                     },
                     {
-                      "from": "f",
-                      "to": "rs",
-                      "dashed": true,
-                      "step": 4
+                      "from": "p",
+                      "to": "d",
+                      "label": "read row"
+                    },
+                    {
+                      "from": "d",
+                      "to": "p",
+                      "label": "courier booked",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "p",
+                      "to": "c",
+                      "label": "take, charge:6208"
+                    },
+                    {
+                      "from": "c",
+                      "to": "p",
+                      "label": "already taken",
+                      "kind": "reply"
                     }
                   ]
                 }
               }
             },
             {
-              "id": "blk-sd-sagas-pick-compensation-for-email-01",
+              "id": "blk-sd-sagas-stops-halfway-12",
               "block": {
                 "type": "prose",
-                "title": "Choose a compensation for an email",
-                "md": "A saga's second step sent a confirmation email. A later step then failed."
+                "md": "The program starts again, reads the row and does the next step **again**. That is safe only because the step carries an idempotency key made from the order, `charge:6208`, as in *Idempotency keys and idempotent consumers*. Every step and every way back needs one, because any of them may run twice."
               }
             },
             {
-              "id": "blk-sd-sagas-pick-compensation-for-email-03",
+              "id": "blk-sd-sagas-stops-halfway-13",
               "block": {
-                "type": "turn",
-                "id": "tn-pick-email-comp",
-                "form": "pick",
-                "prompt_md": "Which compensation fits the email step?",
+                "type": "prose",
+                "md": "A way back can fail too: the card company is down when you try to release the hold. The row says `releasing`, and the program tries again with the same key. If that still fails after a long while, the row says **needs a person**, and somebody is told. A saga that can't finish must end where someone will see it, not in silence."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-two-ways-01",
+              "block": {
+                "type": "prose",
+                "title": "One driver, or a chain of events",
+                "md": "One program holding the row is called **orchestration**. There is a second way. Each service does its step when it hears that the step before happened, and then announces its own: the shop announces *reserved*, the payment service hears it, holds the money and announces *held*. That is **choreography**, and each announcement leaves safely through an outbox, as in *Change data capture and the outbox pattern*."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-two-ways-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-driver",
+                "kind": "flow",
+                "title": "One program in the middle",
+                "alt": "One checkout program, holding a row for each order, tells the shop to reserve, the card company to hold the money, and the courier to book.",
                 "spec": {
-                  "options": [
+                  "direction": "LR",
+                  "nodes": [
                     {
-                      "id": "a",
-                      "md": "Unsend the email",
-                      "misconception": "mc-compensation-is-rollback",
-                      "why_md": "That would mean a sent email can be pulled back. It cannot: the customer already has it."
+                      "id": "p",
+                      "label": "Checkout",
+                      "sub": "order row"
                     },
                     {
-                      "id": "b",
-                      "md": "Send a cancellation email",
-                      "correct": true,
-                      "why_md": "Right. A compensation is a new action that undoes the effect in meaning: the customer is told the order is cancelled."
+                      "id": "s",
+                      "label": "Shop"
                     },
                     {
                       "id": "c",
-                      "md": "Do nothing, since an email is not a database change",
-                      "why_md": "That would leave the customer believing an order exists that does not. The effect on the customer still needs undoing."
+                      "label": "Card company"
+                    },
+                    {
+                      "id": "k",
+                      "label": "Courier"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "p",
+                      "to": "s",
+                      "label": "1 reserve"
+                    },
+                    {
+                      "from": "p",
+                      "to": "c",
+                      "label": "2 hold"
+                    },
+                    {
+                      "from": "p",
+                      "to": "k",
+                      "label": "3 book"
                     }
                   ]
-                },
-                "explain_md": "A compensation does not turn back time. It makes a new change that cancels the old one in meaning: a refund for a charge, a cancellation notice for an email."
+                }
               }
             },
             {
-              "id": "blk-sd-sagas-who-decides-the-next-step-01",
+              "id": "blk-sd-sagas-two-ways-12",
               "block": {
-                "type": "prose",
-                "title": "Who decides the next step",
-                "md": "In an **orchestrated** saga a central orchestrator tells each service what to do next. In a choreographed saga there is no controller: each service reacts to an event from the previous step and publishes its own. Orchestration keeps the flow in one place. Choreography has no central part, but the flow is spread across services."
+                "type": "diagram",
+                "id": "dg-chain",
+                "kind": "flow",
+                "title": "A chain of announcements",
+                "alt": "The shop announces reserved, the payment service hears it, holds the money and announces held, and the courier service hears that and books.",
+                "spec": {
+                  "direction": "LR",
+                  "nodes": [
+                    {
+                      "id": "s",
+                      "label": "Shop"
+                    },
+                    {
+                      "id": "c",
+                      "label": "Payments"
+                    },
+                    {
+                      "id": "k",
+                      "label": "Courier"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "s",
+                      "to": "c",
+                      "label": "reserved"
+                    },
+                    {
+                      "from": "c",
+                      "to": "k",
+                      "label": "held"
+                    }
+                  ]
+                }
               }
             },
             {
-              "id": "blk-sd-sagas-who-decides-the-next-step-02",
+              "id": "blk-sd-sagas-two-ways-13",
               "block": {
                 "type": "compare",
-                "title": "Orchestration and choreography",
+                "title": "What the pictures don't show",
                 "columns": [
                   "",
-                  "Orchestration",
-                  "Choreography"
+                  "One program",
+                  "Announcements"
                 ],
                 "rows": [
                   [
-                    "Who decides the next step",
-                    "A central orchestrator",
-                    "Each service, reacting to events"
+                    "Adding a step or a branch",
+                    "change one program",
+                    "several services must change"
                   ],
                   [
-                    "What starts a step",
-                    "A command from the orchestrator",
-                    "An event from the previous step"
+                    "Finding a stuck order",
+                    "read its row",
+                    "follow events through many logs"
                   ],
                   [
-                    "Where the flow is written",
-                    "One place",
-                    "Spread across the services"
-                  ],
-                  [
-                    "Easy to follow end to end",
-                    "Yes",
-                    "Harder"
+                    "If one program stops",
+                    "if it is the driver, no order moves on",
+                    "only the steps of that service wait"
                   ]
                 ]
               }
             },
             {
-              "id": "blk-sd-sagas-no-locks-so-halfway-states-show-01",
+              "id": "blk-sd-sagas-two-ways-14",
               "block": {
                 "type": "prose",
-                "title": "No locks, so halfway states are visible",
-                "md": "Unlike two-phase commit, a saga holds no locks across its steps. While it runs, other requests can see the middle state: stock reserved, card not yet charged.\n\nA saga also repeats work. A step or compensation may be retried after a timeout, so each must be idempotent, for example by carrying an idempotency key."
+                "md": "Checkout has six steps and ways back, so one program with a row is easier to read at three in the morning. Announcements are tidy when there are two or three steps and no branches. Choose by how much you need to see in one place."
               }
             },
             {
-              "id": "blk-sd-sagas-what-a-second-customer-sees-01",
+              "id": "blk-sd-sagas-the-middle-01",
               "block": {
                 "type": "prose",
-                "title": "What a second customer sees",
-                "md": "A saga has reserved the last chair but has not charged the card yet."
+                "title": "Everybody else sees the middle",
+                "md": "One transaction hides its half-done state: nobody ever sees the stock lowered with no order. A saga can't do that. Each step is committed at once, so **everyone else can see the middle**.\n\nNia's order has reserved the last copy. The courier company is slow to answer. Just then, Omar opens the page of the same book."
               }
             },
             {
-              "id": "blk-sd-sagas-what-a-second-customer-sees-03",
+              "id": "blk-sd-sagas-the-middle-03",
               "block": {
                 "type": "turn",
-                "id": "tn-pick-halfway",
+                "id": "tn-omar",
                 "form": "pick",
-                "prompt_md": "A second customer looks at that chair. What do they see?",
+                "prompt_md": "What should Omar's page say about this book?",
                 "spec": {
                   "options": [
                     {
                       "id": "a",
-                      "md": "The stock already reduced, though it may be released later",
-                      "correct": true,
-                      "why_md": "Right. The reservation is committed and visible, since the saga holds no lock. The compensation may release it later."
+                      "md": "*Sold out*, with the buy button taken away",
+                      "why_md": "If the courier then says no, the copy is free again a minute later. Omar has gone, and the shop lost a sale."
                     },
                     {
                       "id": "b",
-                      "md": "Nothing new: the first order locks the chair until it finishes",
-                      "misconception": "mc-saga-holds-locks",
-                      "why_md": "That would mean the saga holds locks across steps. That is two-phase commit, not a saga."
+                      "md": "*1 copy left*, with the buy button open",
+                      "why_md": "That copy is spoken for. If Omar's order takes it too, one of the two gets an apology."
                     },
                     {
                       "id": "c",
-                      "md": "An error, because the chair is mid-transaction",
-                      "why_md": "That would mean other requests are blocked. A saga blocks no one, so the reader sees the committed reservation."
+                      "md": "*Reserved just now*: check again soon",
+                      "why_md": "Yes. It is the true state: the copy is set aside, and it may still come back.",
+                      "correct": true
                     }
                   ]
                 },
-                "explain_md": "Each step commits on its own, so its effect is visible at once. Designs show a pending state, such as a reserved item, to cover the gap."
+                "explain_md": "Show what the saga knows, not a guess about how it will end."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-the-middle-04",
+              "block": {
+                "type": "prose",
+                "md": "Give the copy a state of its own, *reserved*, between *free* and *sold*. A saga holds no lock that could hide its middle, so the data has to say that the middle exists, until the point of no return turns *reserved* into *sold*."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-one-commit-01",
+              "block": {
+                "type": "prose",
+                "title": "When one commit is enough",
+                "md": "Look again at step 1. The order row and the stock count both live in Bookbay's database, so they change together in one transaction. A colleague, now fond of sagas, proposes to split it into two steps, *write the order* and *lower the count*, each with its own way back."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-one-commit-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-split",
+                "form": "pick",
+                "prompt_md": "What do you say to the proposal?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Keep one transaction, which already does both writes or neither",
+                      "why_md": "Yes. Nobody sees one without the other, and there is no way back to write and test.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Split them, so that every step of checkout is built alike",
+                      "why_md": "Sameness isn't worth it: you would add a visible middle and two ways back, to get what the database does for free."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Split them, so that the stock row isn't locked while the courier is asked",
+                      "why_md": "The courier is asked after step 1 has committed. Its two writes hold the row for a moment, while nobody waits on another company."
+                    }
+                  ]
+                },
+                "explain_md": "A saga is for what one commit can't reach."
+              }
+            },
+            {
+              "id": "blk-sd-sagas-one-commit-04",
+              "block": {
+                "type": "prose",
+                "md": "**A saga is for what one commit can't reach.** Where one database holds everything, use its transaction: it is simpler, and it gives you what a saga can't, a middle that nobody sees.\n\nOne thing is left. The program that drives the sagas runs on one machine, and if that machine dies, orders stop halfway. Put the program on three, and two of them may drive Nia's order at once. Who says whose turn it is? That is *Leader election, split brain and fencing*."
               }
             },
             {
               "id": "blk-sd-sagas-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "A saga's third step fails after two steps succeeded. Which actions run, and in what order?",
+                "ask": "A purchase needs steps at three companies. In what order, and what happens when one says no?",
                 "points": [
-                  "A saga is local transactions, each with a compensation that undoes its effect with a new action.",
-                  "Orchestration: a central controller directs the steps. Choreography: services react to each other's events.",
-                  "A saga holds no locks, so others see halfway states, and its steps must be idempotent."
+                  "A saga commits step by step; each way back is a new deed, run newest first.",
+                  "Everything that can refuse goes before the point of no return; after it, only retry.",
+                  "Others see the middle. Where one database holds it all, use one transaction."
                 ],
-                "pitfall": "A compensation is not a rollback. The earlier step really committed, so you undo its effect with a new transaction."
+                "pitfall": "Charging first because the money matters most."
               }
             },
             {
@@ -791,8 +1485,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "When a compensation itself fails",
-                "md": "A compensation must not be left undone, or the system stays inconsistent. Because compensations are idempotent, the saga retries a failed one, with backoff and a limit. If it keeps failing, the saga parks the order for a person to fix, for example in a dead-letter queue, and raises an alert."
+                "title": "When the hold runs out",
+                "md": "A hold on a card lasts days, not months, and the card company decides how long. If a book can take longer than that to send, don't stretch the hold: take the money at the order and say so, or ask for the card again later. The order of your saga changes with that choice, so write down which one you made."
               }
             },
             {
@@ -800,17 +1494,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Publishing each step's event reliably",
-                "md": "A step must save its local change and tell the next step. If it saves, then crashes before publishing, the saga stalls. A transactional outbox fixes this: the event is written in the same local transaction as the change, and a separate process publishes it later. The next step may receive the event more than once, so it must be idempotent."
-              }
-            },
-            {
-              "id": "blk-sd-sagas-deeper3-01",
-              "block": {
-                "type": "callout",
-                "kind": "tip",
-                "title": "Saga or two-phase commit in an interview",
-                "md": "Two-phase commit gives atomicity and isolation across a few tightly coupled databases, at the cost of locks and blocking. A saga gives up isolation but holds no locks across services, so it suits long-running business flows. Name the trade: with a saga you design for visible halfway states, such as a pending status, and write a compensation for every step."
+                "title": "Two sagas at once",
+                "md": "Because a saga holds no locks, two sagas can act on the same thing. A state such as *reserved* works as a lock you write yourself. Change it with one conditional update, so that only one saga can move a row from *free* to *reserved*."
               }
             }
           ]
