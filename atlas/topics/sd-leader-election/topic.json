@@ -1,42 +1,44 @@
 {
   "schema": "adhy.topic/2",
   "id": "sd-leader-election",
-  "version": 1,
+  "version": 2,
   "title": "Leader election, split brain and fencing",
   "size": "standard",
-  "est_min": 25,
+  "est_min": 20,
   "kcs": [
     {
       "id": "kc-leader-election-why",
-      "version": 1,
-      "statement": "Leader election picks exactly one node to perform a role, such as accepting writes or running a scheduler, and picks a new one when heartbeats show the leader is gone."
+      "version": 2,
+      "statement": "Where a job must not run twice, first make the second run harmless (a unique row, an idempotency key). Where that is not enough, machines take turns: a lease in one place, taken by one conditional update, renewed while the holder lives, and free again when it ends."
     },
     {
       "id": "kc-split-brain",
-      "version": 1,
-      "statement": "Split brain happens when a network partition lets two nodes both believe they are leader; requiring votes from a majority prevents it because only one side of a partition can hold a majority."
+      "version": 2,
+      "statement": "A holder can stop (a pause, a lost link) past the end of its lease and not know: when it goes on, it acts as holder while another does too. No check on the holder's side closes the gap between the check and the act."
     },
     {
       "id": "kc-fencing-token",
-      "version": 1,
-      "statement": "A leader holds a time-limited lease, and a fencing token (a number that increases with each new leader) lets storage reject writes from a stale former leader whose lease has expired."
+      "version": 2,
+      "statement": "Every new holder gets a bigger number (a fencing token); the thing written to refuses an older one, inside the write itself. It guards only what checks it: elsewhere use an idempotency key, or accept the risk."
     }
   ],
   "mode_hint": "quiz",
+  "mode": "quiz",
   "requires": [
-    "sd-health-checks-heartbeats"
+    "sd-idempotency-keys",
+    "sd-relational-acid"
   ],
   "suggests": [
-    "sd-failover",
-    "sd-consensus"
+    "sd-consensus",
+    "sd-sync-async-replication"
   ],
   "confusable_with": [
     "sd-consensus"
   ],
   "introduces": [
     "leader election",
-    "split brain",
     "lease",
+    "split brain",
     "fencing token"
   ],
   "uses": [
@@ -44,6 +46,604 @@
     "leader-follower replication",
     "failover",
     "network partition"
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-leader-every-job",
+      "statement": "Any job that runs on several machines needs a leader.",
+      "tags": [
+        "kc-leader-election-why"
+      ]
+    },
+    {
+      "id": "mc-lease-one-actor",
+      "statement": "A lease with a timeout means only one machine can ever be acting.",
+      "tags": [
+        "kc-split-brain"
+      ]
+    },
+    {
+      "id": "mc-check-before-write",
+      "statement": "Checking the lease just before writing stops a stale holder.",
+      "tags": [
+        "kc-split-brain",
+        "kc-fencing-token"
+      ]
+    },
+    {
+      "id": "mc-token-protects-all",
+      "statement": "A fencing token protects every effect of a job, whether or not the other side checks it.",
+      "tags": [
+        "kc-fencing-token"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "leader election",
+      "md": "Choosing one machine out of several to do a job, and another when it goes quiet."
+    },
+    {
+      "term": "lease",
+      "md": "A turn that ends by itself unless the holder renews it."
+    },
+    {
+      "term": "split brain",
+      "md": "Two machines both acting as the one in charge."
+    },
+    {
+      "term": "fencing token",
+      "md": "A number that grows with every new holder, so that the thing written to can refuse an older one."
+    }
+  ],
+  "format": "tinker-lab",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-lease",
+      "form": "pick",
+      "prompt_md": "In *Message queues and load leveling*, a worker holds a job under a lease. When the lease runs out, what happens?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "The worker is switched off before anyone else gets the job",
+            "why_md": "Nothing reaches into the worker. It may still be at work."
+          },
+          {
+            "id": "b",
+            "md": "The queue can hand the job to another worker",
+            "why_md": "Yes. It may do that even while the first one is still busy.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "The job is thrown away, since it was not finished",
+            "why_md": "The queue keeps it, and offers it again."
+          }
+        ]
+      },
+      "explain_md": "A lease is a turn with an end."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-update",
+      "form": "pick",
+      "prompt_md": "In *Relational databases, ACID and transactions*, why does a conditional update sell the last copy once?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "It reads the row first and then writes it a moment later",
+            "why_md": "Two programs could both read before either writes."
+          },
+          {
+            "id": "b",
+            "md": "It locks the whole table until the buyer has paid",
+            "why_md": "Nothing holds a lock while somebody pays."
+          },
+          {
+            "id": "c",
+            "md": "Checking and changing happen as one step inside the database",
+            "why_md": "Yes. No second program fits between them.",
+            "correct": true
+          }
+        ]
+      },
+      "explain_md": "The check travels with the change."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-paid-thrice",
+      "title": "Paid three times",
+      "md": "Bookbay sells second-hand books for small shops and pays each shop every night. On one morning, Quill Lane Books sees this. (Bookbay and every figure here are invented.)",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "text",
+          "code": "02:00:03   BOOKBAY PAYOUT   +4200\n02:00:03   BOOKBAY PAYOUT   +4200\n02:00:04   BOOKBAY PAYOUT   +4200",
+          "caption_md": "Quill Lane Books' bank statement"
+        },
+        {
+          "type": "prose",
+          "md": "The job ran on one machine, and one night that machine was down, so nobody was paid. The repair was to put the job on three machines. Now all three see 02:00 and all three do it."
+        },
+        {
+          "type": "prose",
+          "md": "**First ask whether running it three times can be made harmless.** Often it can, and then you need nothing else. Give the night's payment one name, `payout:quill-lane:2026-03-14`: as a unique row in your database, and as the idempotency key you send to the payment company. A second and third try then pay nothing, as in *Idempotency keys and idempotent consumers*."
+        },
+        {
+          "type": "prose",
+          "md": "Here it is not quite enough. Each run also mails the shop its statement, and the mail company takes no key. A row noted before the mail loses the mail if the machine dies between the two; noted after it, three runs still send three. So we would like **one machine at a time to do the job, and another to take over if it dies**. Choosing that one is called **leader election**."
+        }
+      ],
+      "introduces": [
+        "leader election"
+      ]
+    },
+    {
+      "id": "s-a-turn-that-ends",
+      "title": "A turn that ends",
+      "introduces": [
+        "lease"
+      ],
+      "md": "The three machines already share a database, so put the question there: one row that says who has the job, and until when.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "sql",
+          "code": "UPDATE lease\nSET    holder = 'B', until = now + 10\nWHERE  job = 'payouts'\n  AND  until < now;",
+          "caption_md": "B asks for the job. now is the database's clock, in seconds"
+        },
+        {
+          "type": "prose",
+          "md": "It changes one row if the last turn is over and no row if it is not. Two machines asking at once cannot both win, because the check and the change are one step, the **conditional update**. The machine that changed a row is the leader, until the time in `until`."
+        },
+        {
+          "type": "prose",
+          "md": "While it works, the leader puts `until` another 10 seconds ahead, every 3 seconds (the same update, `WHERE holder` is itself). The others keep trying every few seconds. If the leader dies, it stops renewing, and soon after its 10 seconds are up another one gets the row. A turn that ends like this is a **lease**, the same word as for a job in a queue."
+        },
+        {
+          "type": "prose",
+          "md": "**Why must it end?** A turn with no end is safe while the holder lives, and when the holder dies nobody else can ever take over. The 10 seconds are how long you are willing to wait after a death.\n\n*Why not hold a database lock for the whole run instead?* A lock of an open transaction lasts as long as its connection, and a machine that has stopped may keep its connection open for a long time. A lease ends on its own."
+        }
+      ]
+    },
+    {
+      "id": "s-a-stops",
+      "title": "A stops for 15 seconds",
+      "introduces": [
+        "split brain"
+      ],
+      "md": "Machine A has the lease and is writing the statements. Then it stops for 15 seconds. Programs do stop like that: the language tidies its memory, the machine is moved or short of memory, or a laptop's lid closes. Step through the evening.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-split",
+          "kind": "sequence",
+          "title": "Two leaders at once",
+          "start": 1,
+          "alt": "Machine A takes the lease and reads a seller's sales, then stops. Its lease ends, machine B takes it and writes the statement. A wakes and writes the statement too, still believing it holds the lease.",
+          "spec": {
+            "participants": [
+              {
+                "id": "a",
+                "label": "Machine A"
+              },
+              {
+                "id": "d",
+                "label": "Database"
+              },
+              {
+                "id": "b",
+                "label": "Machine B"
+              }
+            ],
+            "messages": [
+              {
+                "from": "a",
+                "to": "d",
+                "label": "take lease: A"
+              },
+              {
+                "from": "a",
+                "to": "d",
+                "label": "read sales: 4200"
+              },
+              {
+                "from": "a",
+                "to": "a",
+                "label": "stops for 15 s",
+                "kind": "note"
+              },
+              {
+                "from": "b",
+                "to": "d",
+                "label": "take lease: B"
+              },
+              {
+                "from": "b",
+                "to": "d",
+                "label": "write statement: 3900"
+              },
+              {
+                "from": "a",
+                "to": "a",
+                "label": "wakes, goes on",
+                "kind": "note"
+              },
+              {
+                "from": "a",
+                "to": "d",
+                "label": "write statement: 4200"
+              }
+            ]
+          },
+          "pauses": [
+            {
+              "before": 4,
+              "note_md": "Ten seconds pass without a renewal, so A's lease has ended. A doesn't know: it isn't running."
+            },
+            {
+              "before": 7,
+              "note_md": "Ask both who is in charge. B says **I am**, and it is right. A says **I am** too, because it was when it last looked."
+            }
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "A did not fail, and it did nothing its program didn't say. It went on with the next line, as if no time had passed, because for A none had. A return had come in during the pause, so B's figure, 3900, is the true one, and A wrote 4200 over it."
+        },
+        {
+          "type": "prose",
+          "md": "Two machines both acting as leader is **split brain**, the name you met in *Synchronous vs asynchronous replication*. A network cut makes it too: A runs happily but cannot reach the database, so it cannot renew, and B takes over while A still works."
+        }
+      ]
+    },
+    {
+      "id": "s-help-a-know",
+      "title": "Can A find out in time?",
+      "layout": "wide",
+      "md": "A's program is on the right. It asks who holds the lease, then writes. **Can A find out in time that it has lost its turn?** `payrun.py` plays one evening for each place where A can stop: during the stop B takes the lease and writes 3900. A line is `ok` if seller 31 ends with the right figure.",
+      "blocks": [
+        {
+          "type": "steps",
+          "items": [
+            {
+              "md": "Press **Run**, and find the line marked `BAD`.",
+              "when": "ran",
+              "once": true
+            },
+            {
+              "md": "Try two or three checks of your own: move the check, or add a second one right before the write. Run after each."
+            },
+            {
+              "md": "Then decide: can A find out in time?"
+            }
+          ]
+        },
+        {
+          "type": "code_cell",
+          "id": "cc-payout",
+          "lang": "python",
+          "file": "payout.py",
+          "code": "import payrun\n\n\ndef write_statement(db, me, total):\n    asked = db.execute(\"SELECT holder FROM lease\")\n    holder = asked.fetchone()[0]\n    if holder != me:\n        return\n    db.execute(\n        \"UPDATE statements SET total=?, written_by=?\"\n        \" WHERE seller=31\", (total, me))\n\n\npayrun.play(write_statement)",
+          "given": [
+            {
+              "name": "payrun.py",
+              "code": "\"\"\"The sellers' night job, made small (all figures are invented).\nA holds the job and has added up 4200 for seller 31. The program lets A stop for 15 seconds\njust before each thing it asks of the database, one evening per place. While A is stopped its\nlease ends, B takes the job, adds up again (a book came back: 3900) and writes.\"\"\"\nimport sqlite3\n\nA_TOTAL, B_TOTAL = 4200, 3900\nA_NUMBER, B_NUMBER = 7, 8\n\n\nclass Db:\n    def __init__(self, stop_at, meanwhile):\n        self.real = sqlite3.connect(\":memory:\", isolation_level=None)\n        self.real.execute(\"CREATE TABLE lease(holder TEXT, token INT)\")\n        self.real.execute(\"INSERT INTO lease VALUES ('A', ?)\", (A_NUMBER,))\n        self.real.execute(\"CREATE TABLE statements(seller INT PRIMARY KEY,\"\n                          \" total INT, written_by TEXT, token INT)\")\n        self.real.execute(\"INSERT INTO statements VALUES (31, 0, '', ?)\",\n                          (A_NUMBER,))\n        self.stop_at, self.meanwhile = stop_at, meanwhile\n        self.asked, self.on = [], True\n\n    def execute(self, sql, args=()):\n        if self.on:\n            self.asked.append(sql.split()[0].upper())\n            if len(self.asked) == self.stop_at:\n                self.on = False\n                self.meanwhile(self)\n                self.on = True\n        return self.real.execute(sql, args)\n\n    def row(self):\n        return self.real.execute(\n            \"SELECT total, written_by, token FROM statements\").fetchone()\n\n\ndef _evenings(one_evening):\n    seen = one_evening(None)\n    places = [None] + list(range(1, len(seen.asked) + 1))\n    return [(stop, one_evening(stop), seen.asked) for stop in places]\n\n\ndef _label(stop, asked):\n    if stop is None:\n        return \"A never stops\"\n    word = asked[stop - 1]\n    if asked.count(word) == 1:\n        return f\"before A's {word}\"\n    nth = asked[:stop].count(word)\n    return f\"before A's {word} #{nth}\"\n\n\ndef check_by_name(write):\n    \"\"\"Every evening as (stop, database). The write is write(db, me, total).\"\"\"\n    def b_takes_over(db):\n        db.real.execute(\"UPDATE lease SET holder='B', token=?\", (B_NUMBER,))\n        db.real.execute(\"UPDATE statements SET total=?, written_by='B',\"\n                        \" token=? WHERE seller=31\", (B_TOTAL, B_NUMBER))\n\n    def one(stop):\n        db = Db(stop, b_takes_over)\n        write(db, \"A\", A_TOTAL)\n        return db\n    return _evenings(one)\n\n\ndef check_by_number(write):\n    \"\"\"Every evening as (stop, database). The write is write(db, number, total).\"\"\"\n    def b_takes_over(db):\n        db.real.execute(\"UPDATE lease SET holder='B', token=?\", (B_NUMBER,))\n        db.real.execute(\"UPDATE statements SET token=?\", (B_NUMBER,))\n        write(db, B_NUMBER, B_TOTAL)\n\n    def one(stop):\n        db = Db(stop, b_takes_over)\n        write(db, A_NUMBER, A_TOTAL)\n        return db\n    return _evenings(one)\n\n\ndef play(write):\n    print(\"A stops for 15 s...    seller 31 ends with\")\n    all_good = True\n    for stop, db, asked in check_by_name(write):\n        total, who, _ = db.row()\n        good = (total, who) == ((A_TOTAL, \"A\") if stop is None\n                                else (B_TOTAL, \"B\"))\n        shown = f\"{total}, by {who}\" if who else \"nothing written\"\n        print(f\"  {_label(stop, asked):20} {shown:16} {'ok' if good else 'BAD'}\")\n        all_good = all_good and good\n    if all_good:\n        print()\n        print(\"Every line is ok: your test sits inside the write.\")\n        print(\"That is the next screen, and you got there first.\")\n\n\ndef play_numbered(write):\n    print(\"A stops for 15 s...    seller 31 ends with\")\n    for stop, db, asked in check_by_number(write):\n        total, _, token = db.row()\n        good = total == (A_TOTAL if stop is None else B_TOTAL)\n        shown = f\"{total}, number {token}\" if total else \"nothing written\"\n        print(f\"  {_label(stop, asked):20} {shown:17} {'ok' if good else 'BAD'}\")\n",
+              "note_md": "Stops machine A just before each thing it asks of the database."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-fencing-token",
+      "title": "Let the table refuse",
+      "layout": "wide",
+      "introduces": [
+        "fencing token"
+      ],
+      "md": "However close you put a check to the write, A can stop **between them**. A check that A runs can only tell it what was true a moment ago. So stop asking A, and let the table that is written to decide.\n\nGive every new holder a bigger number: the take-over also sets `token = token + 1` (a renewal doesn't). The new holder writes its number on tonight's rows before it reads them, **so the table has already seen 8 when A's late 7 arrives**. A still carries 7, and B carries 8. This number is a **fencing token**, and the write now carries it.",
+      "blocks": [
+        {
+          "type": "steps",
+          "items": [
+            {
+              "md": "Press **Run**: with no condition, the old number wins.",
+              "when": "ran",
+              "once": true
+            },
+            {
+              "md": "Add to the `WHERE` a condition so that an older number changes nothing, and put its value into the brackets after it. A's own write, with its own number, must still pass. Run until every line is `ok`.",
+              "when": "all"
+            }
+          ]
+        },
+        {
+          "type": "code_cell",
+          "id": "cc-numbered",
+          "lang": "python",
+          "file": "numbered.py",
+          "code": "import payrun\n\n\ndef write_statement(db, number, total):\n    db.execute(\n        \"UPDATE statements SET total=?, token=?\"\n        \" WHERE seller=31\",\n        (total, number))\n\n\npayrun.play_numbered(write_statement)",
+          "given": [
+            {
+              "name": "payrun.py",
+              "code": "\"\"\"The sellers' night job, made small (all figures are invented).\nA holds the job and has added up 4200 for seller 31. The program lets A stop for 15 seconds\njust before each thing it asks of the database, one evening per place. While A is stopped its\nlease ends, B takes the job, adds up again (a book came back: 3900) and writes.\"\"\"\nimport sqlite3\n\nA_TOTAL, B_TOTAL = 4200, 3900\nA_NUMBER, B_NUMBER = 7, 8\n\n\nclass Db:\n    def __init__(self, stop_at, meanwhile):\n        self.real = sqlite3.connect(\":memory:\", isolation_level=None)\n        self.real.execute(\"CREATE TABLE lease(holder TEXT, token INT)\")\n        self.real.execute(\"INSERT INTO lease VALUES ('A', ?)\", (A_NUMBER,))\n        self.real.execute(\"CREATE TABLE statements(seller INT PRIMARY KEY,\"\n                          \" total INT, written_by TEXT, token INT)\")\n        self.real.execute(\"INSERT INTO statements VALUES (31, 0, '', ?)\",\n                          (A_NUMBER,))\n        self.stop_at, self.meanwhile = stop_at, meanwhile\n        self.asked, self.on = [], True\n\n    def execute(self, sql, args=()):\n        if self.on:\n            self.asked.append(sql.split()[0].upper())\n            if len(self.asked) == self.stop_at:\n                self.on = False\n                self.meanwhile(self)\n                self.on = True\n        return self.real.execute(sql, args)\n\n    def row(self):\n        return self.real.execute(\n            \"SELECT total, written_by, token FROM statements\").fetchone()\n\n\ndef _evenings(one_evening):\n    seen = one_evening(None)\n    places = [None] + list(range(1, len(seen.asked) + 1))\n    return [(stop, one_evening(stop), seen.asked) for stop in places]\n\n\ndef _label(stop, asked):\n    if stop is None:\n        return \"A never stops\"\n    word = asked[stop - 1]\n    if asked.count(word) == 1:\n        return f\"before A's {word}\"\n    nth = asked[:stop].count(word)\n    return f\"before A's {word} #{nth}\"\n\n\ndef check_by_name(write):\n    \"\"\"Every evening as (stop, database). The write is write(db, me, total).\"\"\"\n    def b_takes_over(db):\n        db.real.execute(\"UPDATE lease SET holder='B', token=?\", (B_NUMBER,))\n        db.real.execute(\"UPDATE statements SET total=?, written_by='B',\"\n                        \" token=? WHERE seller=31\", (B_TOTAL, B_NUMBER))\n\n    def one(stop):\n        db = Db(stop, b_takes_over)\n        write(db, \"A\", A_TOTAL)\n        return db\n    return _evenings(one)\n\n\ndef check_by_number(write):\n    \"\"\"Every evening as (stop, database). The write is write(db, number, total).\"\"\"\n    def b_takes_over(db):\n        db.real.execute(\"UPDATE lease SET holder='B', token=?\", (B_NUMBER,))\n        db.real.execute(\"UPDATE statements SET token=?\", (B_NUMBER,))\n        write(db, B_NUMBER, B_TOTAL)\n\n    def one(stop):\n        db = Db(stop, b_takes_over)\n        write(db, A_NUMBER, A_TOTAL)\n        return db\n    return _evenings(one)\n\n\ndef play(write):\n    print(\"A stops for 15 s...    seller 31 ends with\")\n    all_good = True\n    for stop, db, asked in check_by_name(write):\n        total, who, _ = db.row()\n        good = (total, who) == ((A_TOTAL, \"A\") if stop is None\n                                else (B_TOTAL, \"B\"))\n        shown = f\"{total}, by {who}\" if who else \"nothing written\"\n        print(f\"  {_label(stop, asked):20} {shown:16} {'ok' if good else 'BAD'}\")\n        all_good = all_good and good\n    if all_good:\n        print()\n        print(\"Every line is ok: your test sits inside the write.\")\n        print(\"That is the next screen, and you got there first.\")\n\n\ndef play_numbered(write):\n    print(\"A stops for 15 s...    seller 31 ends with\")\n    for stop, db, asked in check_by_number(write):\n        total, _, token = db.row()\n        good = total == (A_TOTAL if stop is None else B_TOTAL)\n        shown = f\"{total}, number {token}\" if total else \"nothing written\"\n        print(f\"  {_label(stop, asked):20} {shown:17} {'ok' if good else 'BAD'}\")\n",
+              "note_md": "Stops machine A just before each thing it asks of the database."
+            }
+          ],
+          "check": {
+            "tests": [
+              {
+                "id": "normal",
+                "name": "The holder can still write",
+                "code": "import payrun\nnight = payrun.check_by_number(write_statement)\nassert night[0][1].row()[0] == 4200",
+                "fail_md": "On an evening when A never stops, A's 4200 has to be written. The holder's own write, with the number it was given, must pass: the row already carries that number."
+              },
+              {
+                "id": "stale",
+                "name": "An old number changes nothing",
+                "code": "import payrun\nnight = payrun.check_by_number(write_statement)\nassert all(db.row()[0] == 3900 for stop, db, _ in night[1:])",
+                "fail_md": "On some evening A wakes and writes over B's 3900. A's number is older than the one on the row. Put that test inside the `UPDATE` itself, so that the database makes it at the moment of writing."
+              },
+              {
+                "id": "other",
+                "name": "Other numbers behave too",
+                "code": "import payrun\ndb = payrun.Db(None, None)\ndb.real.execute('UPDATE lease SET token=12')\ndb.real.execute('UPDATE statements SET token=12')\nwrite_statement(db, 11, 1)\nassert db.row()[0] == 0\nwrite_statement(db, 12, 5)\nassert db.row()[0] == 5",
+                "fail_md": "With other numbers it goes wrong: a write with 11 must change nothing when the row says 12, and a write with 12 must pass. Use the `number` that was passed in, not one written into the text."
+              },
+              {
+                "id": "all",
+                "name": "Every evening ends right",
+                "code": "import payrun\nnight = payrun.check_by_number(write_statement)\nassert night[0][1].row()[0] == 4200 and all(db.row()[0] == 3900 for stop, db, _ in night[1:])",
+                "fail_md": "One line is still wrong. Run, and compare the number on the row with the number the write carried."
+              }
+            ],
+            "errors": [
+              {
+                "error": "ProgrammingError",
+                "md": "The number of `?` marks and the number of values in the brackets must match. Count both."
+              },
+              {
+                "error": "OperationalError",
+                "md": "SQLite couldn't read the statement. The table is `statements(seller, total, written_by, token)`."
+              },
+              {
+                "error": "SyntaxError",
+                "md": "Keep the SQL inside quotes, with a space before `AND` where two strings join."
+              }
+            ]
+          },
+          "solution": "import payrun\n\n\ndef write_statement(db, number, total):\n    db.execute(\n        \"UPDATE statements SET total=?, token=?\"\n        \" WHERE seller=31 AND token <= ?\",\n        (total, number, number))\n\n\npayrun.play_numbered(write_statement)",
+          "hints": [
+            "The row carries the newest holder's number. When should a write with `number` be let through?",
+            "Let it through when the row's `token` is not bigger than `number`, and pass `number` once more for the new `?`.",
+            "`... WHERE seller=31 AND token <= ?`, with `(total, number, number)`."
+          ],
+          "success_md": "Every evening ends right. Wherever A stops, its old number gets it nothing, because the database compares the numbers at the moment of the write."
+        }
+      ]
+    },
+    {
+      "id": "s-only-what-checks",
+      "title": "The number guards only what checks it",
+      "md": "A woke and went on. It wants to do three things, and the number protects only one of them.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "What A does after waking",
+          "columns": [
+            "A does",
+            "Can it check the number?",
+            "What protects you"
+          ],
+          "rows": [
+            [
+              "writes the statement row",
+              "yes, if the write says so",
+              "the fencing token"
+            ],
+            [
+              "asks the company to pay Quill Lane",
+              "no, it doesn't know your numbers",
+              "the key `payout:quill-lane:2026-03-14`"
+            ],
+            [
+              "asks the mail company to send",
+              "no",
+              "neither: a second mail may go"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "*Why a number and not the holder's name?* Here the lease and the rows share a database, so a write could compare names. But a machine can hold the lease twice, A, then B, then A again, and a write left over from its first turn would pass. A number is used once. It can also travel with a write to a store that cannot read your lease table, if that store compares it."
+        },
+        {
+          "type": "prose",
+          "md": "A lease alone fences nothing. It is only a note about who *should* act. **Fencing happens where the thing changes, and only if that place checks.** So go through a job one change at a time: where the other side can compare numbers, send the token; where it remembers keys, send a key; where it does neither, decide which you would rather have, the mail twice or not at all, as you did in *Idempotency keys and idempotent consumers*."
+        }
+      ]
+    },
+    {
+      "id": "s-where-the-lease-lives",
+      "title": "Where does the lease live?",
+      "md": "The lease is one row in one database, and that database can fail too. If its follower copies asynchronously, as in *Synchronous vs asynchronous replication*, the new leader may not have the last take-over, and **the same number can be handed out twice**.\n\nSo the lease needs a home that does not forget what it has agreed when one of its machines dies: a small group of machines that agree by majority. That is *Consensus in one idea: Raft and coordination services*.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The same shape, met before",
+          "columns": [
+            "Where",
+            "Who had a turn",
+            "What stops two at once"
+          ],
+          "rows": [
+            [
+              "a database leader that goes quiet",
+              "the old leader",
+              "cut it off before the new one writes"
+            ],
+            [
+              "a pair of load balancers",
+              "the working one",
+              "the other takes over only if a third watcher can't hear the working one either"
+            ],
+            [
+              "a home site cut off",
+              "home",
+              "it stops itself when it can't reach the third site; a number catches it if it stops late"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "The last row keeps the promise made in *CAP theorem: what you give up during a partition, and who gives it up*: a site that reaches nobody has to stop in time."
+        }
+      ]
+    },
+    {
+      "id": "s-say-it",
+      "title": "Say it to an interviewer",
+      "md": "Somebody across the table has a comfortable answer.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-say-lock",
+        "form": "open",
+        "prompt_md": "An interviewer says: *We take a lock with a ten-second timeout, so only one worker ever runs the job.* What do you answer? Three or four sentences.",
+        "spec": {
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "A holder can stop past the timeout and not know"
+            },
+            {
+              "id": "r2",
+              "md": "A check by the holder can't close that gap"
+            },
+            {
+              "id": "r3",
+              "md": "The thing written to refuses an older number, or a key"
+            }
+          ],
+          "model_md": "The timeout ends the lock, but it doesn't stop the old worker. A worker can pause past ten seconds, wake and carry on while a second one has the lock. Checking before the write doesn't help, because it can pause between the check and the write. So the thing being written must refuse an older token, or the work must be harmless to repeat.",
+          "pushback": {
+            "md": "*But we check the lock right before we write.*",
+            "model_md": "Right before is still before. The pause can come after the check. Only a check made by the store, inside the write, has no gap."
+          }
+        }
+      },
+      "after_md": "A lease picks a leader most of the time. It doesn't make one certain. What makes it safe is what you write to. The next question is where the lease itself can safely live: *Consensus in one idea: Raft and coordination services*."
+    }
+  ],
+  "recap": {
+    "ask": "Three machines, one job. How do you keep two from doing it, and what if one only pauses?",
+    "points": [
+      "First make a second run harmless. Only then take turns with a lease.",
+      "A paused holder can't know it lost its turn, so two can act at once.",
+      "The thing written to refuses an older number; where it can't, use a key."
+    ],
+    "pitfall": "Believing a lock with a timeout means only one worker ever acts."
+  },
+  "deeper": [
+    {
+      "title": "Whose clock?",
+      "md": "Let the place that keeps the lease decide with its own clock, as `now` does in the update here. A holder should stop working a little before its lease ends, measured from when it asked, because clocks run at slightly different speeds. That makes a late write less likely, and the token is still what stops it."
+    },
+    {
+      "title": "Rows that B has not reached",
+      "md": "The table can refuse only numbers older than one it has seen on that row. That is why the new holder stamps tonight's rows before it reads them. If the lease and the rows share a database, the write can compare with the lease row itself; where many writers run at once, lock that row in the same transaction."
+    }
+  ],
+  "exit_ticket": [
+    "sd-leader-election/exit-1",
+    "sd-leader-election/exit-2",
+    "sd-leader-election/exit-3"
+  ],
+  "depth_threads": [],
+  "anticipated_doubts": [
+    {
+      "id": "d-leader-clock",
+      "beat": "b-lesson",
+      "question": "Couldn't the holder just check the clock before it writes?",
+      "match": [
+        "check the clock",
+        "check the time",
+        "check the lease first"
+      ],
+      "answer_md": "It can, and it helps a little. But the machine can stop between the check and the write, and then the check was true when it was made and false when the write arrives. So the place that is written to has to do the refusing.",
+      "deeper_md": "A holder that stops early, by its own clock, makes a late write less likely. It does not make it impossible.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Ask, or be refused",
+        "md": "A check that the writer makes is about a moment ago. A condition inside the write is about now.",
+        "verify": {
+          "id": "q-br-leader-clock",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-fencing-token"
+          ],
+          "prompt_md": "Where must the test sit so that a stale write is surely turned away?",
+          "options": [
+            {
+              "id": "a",
+              "md": "In the line just before the write",
+              "why_md": "A pause fits between the two."
+            },
+            {
+              "id": "b",
+              "md": "Inside the write itself",
+              "why_md": "Right. The database tests as it writes.",
+              "correct": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-leader-majority",
+      "beat": "b-lesson",
+      "question": "Why not let the machines vote for a leader themselves?",
+      "match": [
+        "vote",
+        "majority",
+        "quorum",
+        "raft"
+      ],
+      "answer_md": "They can, and some systems do. The vote needs more than half of the machines, so that two halves of a cut network can't both win. That machinery is hard to get right, which is why most programs borrow a turn from a database or a coordination service instead of writing their own.",
+      "deeper_md": "A vote still doesn't stop an old leader that was asleep while it happened. A growing number that is checked where the writes land does.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Choosing, and stopping",
+        "md": "Choosing a new leader and stopping the old one's late writes are two separate jobs.",
+        "verify": {
+          "id": "q-br-leader-majority",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-split-brain"
+          ],
+          "prompt_md": "A new leader has been chosen while the old one was frozen. What does the old one know when it wakes?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Nothing of the choice, until something tells it",
+              "why_md": "Right. It was not running while it happened.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "That it has lost, as the vote reaches everyone",
+              "why_md": "A frozen machine takes in nothing."
+            }
+          ]
+        }
+      }
+    }
   ],
   "problem_ideas": [
     "A cron scheduler runs on 3 nodes: how do you make each job run once?",
@@ -63,5 +663,570 @@
       "entry": "security/leader-election"
     }
   ],
-  "status": "stub"
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "sd-u22-build-sd-leader-election",
+    "note": "Rebuilt as a screen lesson from design.md and the build brief."
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Leader election, split brain and fencing",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Leader election, split brain and fencing",
+          "kcs": [
+            "kc-leader-election-why",
+            "kc-split-brain",
+            "kc-fencing-token"
+          ],
+          "est_minutes": 17,
+          "blocks": [
+            {
+              "id": "blk-sd-leader-election-recall-01",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-lease",
+                "form": "pick",
+                "prompt_md": "In *Message queues and load leveling*, a worker holds a job under a lease. When the lease runs out, what happens?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The worker is switched off before anyone else gets the job",
+                      "why_md": "Nothing reaches into the worker. It may still be at work."
+                    },
+                    {
+                      "id": "b",
+                      "md": "The queue can hand the job to another worker",
+                      "why_md": "Yes. It may do that even while the first one is still busy.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "The job is thrown away, since it was not finished",
+                      "why_md": "The queue keeps it, and offers it again."
+                    }
+                  ]
+                },
+                "explain_md": "A lease is a turn with an end."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-update",
+                "form": "pick",
+                "prompt_md": "In *Relational databases, ACID and transactions*, why does a conditional update sell the last copy once?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "It reads the row first and then writes it a moment later",
+                      "why_md": "Two programs could both read before either writes."
+                    },
+                    {
+                      "id": "b",
+                      "md": "It locks the whole table until the buyer has paid",
+                      "why_md": "Nothing holds a lock while somebody pays."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Checking and changing happen as one step inside the database",
+                      "why_md": "Yes. No second program fits between them.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "The check travels with the change."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-paid-thrice-01",
+              "block": {
+                "type": "prose",
+                "title": "Paid three times",
+                "md": "Bookbay sells second-hand books for small shops and pays each shop every night. On one morning, Quill Lane Books sees this. (Bookbay and every figure here are invented.)"
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-paid-thrice-11",
+              "block": {
+                "type": "code",
+                "lang": "text",
+                "code": "02:00:03   BOOKBAY PAYOUT   +4200\n02:00:03   BOOKBAY PAYOUT   +4200\n02:00:04   BOOKBAY PAYOUT   +4200",
+                "caption_md": "Quill Lane Books' bank statement"
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-paid-thrice-12",
+              "block": {
+                "type": "prose",
+                "md": "The job ran on one machine, and one night that machine was down, so nobody was paid. The repair was to put the job on three machines. Now all three see 02:00 and all three do it."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-paid-thrice-13",
+              "block": {
+                "type": "prose",
+                "md": "**First ask whether running it three times can be made harmless.** Often it can, and then you need nothing else. Give the night's payment one name, `payout:quill-lane:2026-03-14`: as a unique row in your database, and as the idempotency key you send to the payment company. A second and third try then pay nothing, as in *Idempotency keys and idempotent consumers*."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-paid-thrice-14",
+              "block": {
+                "type": "prose",
+                "md": "Here it is not quite enough. Each run also mails the shop its statement, and the mail company takes no key. A row noted before the mail loses the mail if the machine dies between the two; noted after it, three runs still send three. So we would like **one machine at a time to do the job, and another to take over if it dies**. Choosing that one is called **leader election**."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-a-turn-that-ends-01",
+              "block": {
+                "type": "prose",
+                "title": "A turn that ends",
+                "md": "The three machines already share a database, so put the question there: one row that says who has the job, and until when."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-a-turn-that-ends-11",
+              "block": {
+                "type": "code",
+                "lang": "sql",
+                "code": "UPDATE lease\nSET    holder = 'B', until = now + 10\nWHERE  job = 'payouts'\n  AND  until < now;",
+                "caption_md": "B asks for the job. now is the database's clock, in seconds"
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-a-turn-that-ends-12",
+              "block": {
+                "type": "prose",
+                "md": "It changes one row if the last turn is over and no row if it is not. Two machines asking at once cannot both win, because the check and the change are one step, the **conditional update**. The machine that changed a row is the leader, until the time in `until`."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-a-turn-that-ends-13",
+              "block": {
+                "type": "prose",
+                "md": "While it works, the leader puts `until` another 10 seconds ahead, every 3 seconds (the same update, `WHERE holder` is itself). The others keep trying every few seconds. If the leader dies, it stops renewing, and soon after its 10 seconds are up another one gets the row. A turn that ends like this is a **lease**, the same word as for a job in a queue."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-a-turn-that-ends-14",
+              "block": {
+                "type": "prose",
+                "md": "**Why must it end?** A turn with no end is safe while the holder lives, and when the holder dies nobody else can ever take over. The 10 seconds are how long you are willing to wait after a death.\n\n*Why not hold a database lock for the whole run instead?* A lock of an open transaction lasts as long as its connection, and a machine that has stopped may keep its connection open for a long time. A lease ends on its own."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-a-stops-01",
+              "block": {
+                "type": "prose",
+                "title": "A stops for 15 seconds",
+                "md": "Machine A has the lease and is writing the statements. Then it stops for 15 seconds. Programs do stop like that: the language tidies its memory, the machine is moved or short of memory, or a laptop's lid closes. Step through the evening."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-a-stops-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-split",
+                "kind": "sequence",
+                "title": "Two leaders at once",
+                "start": 1,
+                "alt": "Machine A takes the lease and reads a seller's sales, then stops. Its lease ends, machine B takes it and writes the statement. A wakes and writes the statement too, still believing it holds the lease.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "a",
+                      "label": "Machine A"
+                    },
+                    {
+                      "id": "d",
+                      "label": "Database"
+                    },
+                    {
+                      "id": "b",
+                      "label": "Machine B"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "a",
+                      "to": "d",
+                      "label": "take lease: A"
+                    },
+                    {
+                      "from": "a",
+                      "to": "d",
+                      "label": "read sales: 4200"
+                    },
+                    {
+                      "from": "a",
+                      "to": "a",
+                      "label": "stops for 15 s",
+                      "kind": "note"
+                    },
+                    {
+                      "from": "b",
+                      "to": "d",
+                      "label": "take lease: B"
+                    },
+                    {
+                      "from": "b",
+                      "to": "d",
+                      "label": "write statement: 3900"
+                    },
+                    {
+                      "from": "a",
+                      "to": "a",
+                      "label": "wakes, goes on",
+                      "kind": "note"
+                    },
+                    {
+                      "from": "a",
+                      "to": "d",
+                      "label": "write statement: 4200"
+                    }
+                  ]
+                },
+                "pauses": [
+                  {
+                    "before": 4,
+                    "note_md": "Ten seconds pass without a renewal, so A's lease has ended. A doesn't know: it isn't running."
+                  },
+                  {
+                    "before": 7,
+                    "note_md": "Ask both who is in charge. B says **I am**, and it is right. A says **I am** too, because it was when it last looked."
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-a-stops-12",
+              "block": {
+                "type": "prose",
+                "md": "A did not fail, and it did nothing its program didn't say. It went on with the next line, as if no time had passed, because for A none had. A return had come in during the pause, so B's figure, 3900, is the true one, and A wrote 4200 over it."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-a-stops-13",
+              "block": {
+                "type": "prose",
+                "md": "Two machines both acting as leader is **split brain**, the name you met in *Synchronous vs asynchronous replication*. A network cut makes it too: A runs happily but cannot reach the database, so it cannot renew, and B takes over while A still works."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-help-a-know-01",
+              "block": {
+                "type": "prose",
+                "title": "Can A find out in time?",
+                "md": "A's program is on the right. It asks who holds the lease, then writes. **Can A find out in time that it has lost its turn?** `payrun.py` plays one evening for each place where A can stop: during the stop B takes the lease and writes 3900. A line is `ok` if seller 31 ends with the right figure."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-help-a-know-11",
+              "block": {
+                "type": "steps",
+                "items": [
+                  {
+                    "md": "Press **Run**, and find the line marked `BAD`.",
+                    "when": "ran",
+                    "once": true
+                  },
+                  {
+                    "md": "Try two or three checks of your own: move the check, or add a second one right before the write. Run after each."
+                  },
+                  {
+                    "md": "Then decide: can A find out in time?"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-help-a-know-12",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-payout",
+                "lang": "python",
+                "file": "payout.py",
+                "code": "import payrun\n\n\ndef write_statement(db, me, total):\n    asked = db.execute(\"SELECT holder FROM lease\")\n    holder = asked.fetchone()[0]\n    if holder != me:\n        return\n    db.execute(\n        \"UPDATE statements SET total=?, written_by=?\"\n        \" WHERE seller=31\", (total, me))\n\n\npayrun.play(write_statement)",
+                "given": [
+                  {
+                    "name": "payrun.py",
+                    "code": "\"\"\"The sellers' night job, made small (all figures are invented).\nA holds the job and has added up 4200 for seller 31. The program lets A stop for 15 seconds\njust before each thing it asks of the database, one evening per place. While A is stopped its\nlease ends, B takes the job, adds up again (a book came back: 3900) and writes.\"\"\"\nimport sqlite3\n\nA_TOTAL, B_TOTAL = 4200, 3900\nA_NUMBER, B_NUMBER = 7, 8\n\n\nclass Db:\n    def __init__(self, stop_at, meanwhile):\n        self.real = sqlite3.connect(\":memory:\", isolation_level=None)\n        self.real.execute(\"CREATE TABLE lease(holder TEXT, token INT)\")\n        self.real.execute(\"INSERT INTO lease VALUES ('A', ?)\", (A_NUMBER,))\n        self.real.execute(\"CREATE TABLE statements(seller INT PRIMARY KEY,\"\n                          \" total INT, written_by TEXT, token INT)\")\n        self.real.execute(\"INSERT INTO statements VALUES (31, 0, '', ?)\",\n                          (A_NUMBER,))\n        self.stop_at, self.meanwhile = stop_at, meanwhile\n        self.asked, self.on = [], True\n\n    def execute(self, sql, args=()):\n        if self.on:\n            self.asked.append(sql.split()[0].upper())\n            if len(self.asked) == self.stop_at:\n                self.on = False\n                self.meanwhile(self)\n                self.on = True\n        return self.real.execute(sql, args)\n\n    def row(self):\n        return self.real.execute(\n            \"SELECT total, written_by, token FROM statements\").fetchone()\n\n\ndef _evenings(one_evening):\n    seen = one_evening(None)\n    places = [None] + list(range(1, len(seen.asked) + 1))\n    return [(stop, one_evening(stop), seen.asked) for stop in places]\n\n\ndef _label(stop, asked):\n    if stop is None:\n        return \"A never stops\"\n    word = asked[stop - 1]\n    if asked.count(word) == 1:\n        return f\"before A's {word}\"\n    nth = asked[:stop].count(word)\n    return f\"before A's {word} #{nth}\"\n\n\ndef check_by_name(write):\n    \"\"\"Every evening as (stop, database). The write is write(db, me, total).\"\"\"\n    def b_takes_over(db):\n        db.real.execute(\"UPDATE lease SET holder='B', token=?\", (B_NUMBER,))\n        db.real.execute(\"UPDATE statements SET total=?, written_by='B',\"\n                        \" token=? WHERE seller=31\", (B_TOTAL, B_NUMBER))\n\n    def one(stop):\n        db = Db(stop, b_takes_over)\n        write(db, \"A\", A_TOTAL)\n        return db\n    return _evenings(one)\n\n\ndef check_by_number(write):\n    \"\"\"Every evening as (stop, database). The write is write(db, number, total).\"\"\"\n    def b_takes_over(db):\n        db.real.execute(\"UPDATE lease SET holder='B', token=?\", (B_NUMBER,))\n        db.real.execute(\"UPDATE statements SET token=?\", (B_NUMBER,))\n        write(db, B_NUMBER, B_TOTAL)\n\n    def one(stop):\n        db = Db(stop, b_takes_over)\n        write(db, A_NUMBER, A_TOTAL)\n        return db\n    return _evenings(one)\n\n\ndef play(write):\n    print(\"A stops for 15 s...    seller 31 ends with\")\n    all_good = True\n    for stop, db, asked in check_by_name(write):\n        total, who, _ = db.row()\n        good = (total, who) == ((A_TOTAL, \"A\") if stop is None\n                                else (B_TOTAL, \"B\"))\n        shown = f\"{total}, by {who}\" if who else \"nothing written\"\n        print(f\"  {_label(stop, asked):20} {shown:16} {'ok' if good else 'BAD'}\")\n        all_good = all_good and good\n    if all_good:\n        print()\n        print(\"Every line is ok: your test sits inside the write.\")\n        print(\"That is the next screen, and you got there first.\")\n\n\ndef play_numbered(write):\n    print(\"A stops for 15 s...    seller 31 ends with\")\n    for stop, db, asked in check_by_number(write):\n        total, _, token = db.row()\n        good = total == (A_TOTAL if stop is None else B_TOTAL)\n        shown = f\"{total}, number {token}\" if total else \"nothing written\"\n        print(f\"  {_label(stop, asked):20} {shown:17} {'ok' if good else 'BAD'}\")\n",
+                    "note_md": "Stops machine A just before each thing it asks of the database."
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-fencing-token-01",
+              "block": {
+                "type": "prose",
+                "title": "Let the table refuse",
+                "md": "However close you put a check to the write, A can stop **between them**. A check that A runs can only tell it what was true a moment ago. So stop asking A, and let the table that is written to decide.\n\nGive every new holder a bigger number: the take-over also sets `token = token + 1` (a renewal doesn't). The new holder writes its number on tonight's rows before it reads them, **so the table has already seen 8 when A's late 7 arrives**. A still carries 7, and B carries 8. This number is a **fencing token**, and the write now carries it."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-fencing-token-11",
+              "block": {
+                "type": "steps",
+                "items": [
+                  {
+                    "md": "Press **Run**: with no condition, the old number wins.",
+                    "when": "ran",
+                    "once": true
+                  },
+                  {
+                    "md": "Add to the `WHERE` a condition so that an older number changes nothing, and put its value into the brackets after it. A's own write, with its own number, must still pass. Run until every line is `ok`.",
+                    "when": "all"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-fencing-token-12",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-numbered",
+                "lang": "python",
+                "file": "numbered.py",
+                "code": "import payrun\n\n\ndef write_statement(db, number, total):\n    db.execute(\n        \"UPDATE statements SET total=?, token=?\"\n        \" WHERE seller=31\",\n        (total, number))\n\n\npayrun.play_numbered(write_statement)",
+                "given": [
+                  {
+                    "name": "payrun.py",
+                    "code": "\"\"\"The sellers' night job, made small (all figures are invented).\nA holds the job and has added up 4200 for seller 31. The program lets A stop for 15 seconds\njust before each thing it asks of the database, one evening per place. While A is stopped its\nlease ends, B takes the job, adds up again (a book came back: 3900) and writes.\"\"\"\nimport sqlite3\n\nA_TOTAL, B_TOTAL = 4200, 3900\nA_NUMBER, B_NUMBER = 7, 8\n\n\nclass Db:\n    def __init__(self, stop_at, meanwhile):\n        self.real = sqlite3.connect(\":memory:\", isolation_level=None)\n        self.real.execute(\"CREATE TABLE lease(holder TEXT, token INT)\")\n        self.real.execute(\"INSERT INTO lease VALUES ('A', ?)\", (A_NUMBER,))\n        self.real.execute(\"CREATE TABLE statements(seller INT PRIMARY KEY,\"\n                          \" total INT, written_by TEXT, token INT)\")\n        self.real.execute(\"INSERT INTO statements VALUES (31, 0, '', ?)\",\n                          (A_NUMBER,))\n        self.stop_at, self.meanwhile = stop_at, meanwhile\n        self.asked, self.on = [], True\n\n    def execute(self, sql, args=()):\n        if self.on:\n            self.asked.append(sql.split()[0].upper())\n            if len(self.asked) == self.stop_at:\n                self.on = False\n                self.meanwhile(self)\n                self.on = True\n        return self.real.execute(sql, args)\n\n    def row(self):\n        return self.real.execute(\n            \"SELECT total, written_by, token FROM statements\").fetchone()\n\n\ndef _evenings(one_evening):\n    seen = one_evening(None)\n    places = [None] + list(range(1, len(seen.asked) + 1))\n    return [(stop, one_evening(stop), seen.asked) for stop in places]\n\n\ndef _label(stop, asked):\n    if stop is None:\n        return \"A never stops\"\n    word = asked[stop - 1]\n    if asked.count(word) == 1:\n        return f\"before A's {word}\"\n    nth = asked[:stop].count(word)\n    return f\"before A's {word} #{nth}\"\n\n\ndef check_by_name(write):\n    \"\"\"Every evening as (stop, database). The write is write(db, me, total).\"\"\"\n    def b_takes_over(db):\n        db.real.execute(\"UPDATE lease SET holder='B', token=?\", (B_NUMBER,))\n        db.real.execute(\"UPDATE statements SET total=?, written_by='B',\"\n                        \" token=? WHERE seller=31\", (B_TOTAL, B_NUMBER))\n\n    def one(stop):\n        db = Db(stop, b_takes_over)\n        write(db, \"A\", A_TOTAL)\n        return db\n    return _evenings(one)\n\n\ndef check_by_number(write):\n    \"\"\"Every evening as (stop, database). The write is write(db, number, total).\"\"\"\n    def b_takes_over(db):\n        db.real.execute(\"UPDATE lease SET holder='B', token=?\", (B_NUMBER,))\n        db.real.execute(\"UPDATE statements SET token=?\", (B_NUMBER,))\n        write(db, B_NUMBER, B_TOTAL)\n\n    def one(stop):\n        db = Db(stop, b_takes_over)\n        write(db, A_NUMBER, A_TOTAL)\n        return db\n    return _evenings(one)\n\n\ndef play(write):\n    print(\"A stops for 15 s...    seller 31 ends with\")\n    all_good = True\n    for stop, db, asked in check_by_name(write):\n        total, who, _ = db.row()\n        good = (total, who) == ((A_TOTAL, \"A\") if stop is None\n                                else (B_TOTAL, \"B\"))\n        shown = f\"{total}, by {who}\" if who else \"nothing written\"\n        print(f\"  {_label(stop, asked):20} {shown:16} {'ok' if good else 'BAD'}\")\n        all_good = all_good and good\n    if all_good:\n        print()\n        print(\"Every line is ok: your test sits inside the write.\")\n        print(\"That is the next screen, and you got there first.\")\n\n\ndef play_numbered(write):\n    print(\"A stops for 15 s...    seller 31 ends with\")\n    for stop, db, asked in check_by_number(write):\n        total, _, token = db.row()\n        good = total == (A_TOTAL if stop is None else B_TOTAL)\n        shown = f\"{total}, number {token}\" if total else \"nothing written\"\n        print(f\"  {_label(stop, asked):20} {shown:17} {'ok' if good else 'BAD'}\")\n",
+                    "note_md": "Stops machine A just before each thing it asks of the database."
+                  }
+                ],
+                "check": {
+                  "tests": [
+                    {
+                      "id": "normal",
+                      "name": "The holder can still write",
+                      "code": "import payrun\nnight = payrun.check_by_number(write_statement)\nassert night[0][1].row()[0] == 4200",
+                      "fail_md": "On an evening when A never stops, A's 4200 has to be written. The holder's own write, with the number it was given, must pass: the row already carries that number."
+                    },
+                    {
+                      "id": "stale",
+                      "name": "An old number changes nothing",
+                      "code": "import payrun\nnight = payrun.check_by_number(write_statement)\nassert all(db.row()[0] == 3900 for stop, db, _ in night[1:])",
+                      "fail_md": "On some evening A wakes and writes over B's 3900. A's number is older than the one on the row. Put that test inside the `UPDATE` itself, so that the database makes it at the moment of writing."
+                    },
+                    {
+                      "id": "other",
+                      "name": "Other numbers behave too",
+                      "code": "import payrun\ndb = payrun.Db(None, None)\ndb.real.execute('UPDATE lease SET token=12')\ndb.real.execute('UPDATE statements SET token=12')\nwrite_statement(db, 11, 1)\nassert db.row()[0] == 0\nwrite_statement(db, 12, 5)\nassert db.row()[0] == 5",
+                      "fail_md": "With other numbers it goes wrong: a write with 11 must change nothing when the row says 12, and a write with 12 must pass. Use the `number` that was passed in, not one written into the text."
+                    },
+                    {
+                      "id": "all",
+                      "name": "Every evening ends right",
+                      "code": "import payrun\nnight = payrun.check_by_number(write_statement)\nassert night[0][1].row()[0] == 4200 and all(db.row()[0] == 3900 for stop, db, _ in night[1:])",
+                      "fail_md": "One line is still wrong. Run, and compare the number on the row with the number the write carried."
+                    }
+                  ],
+                  "errors": [
+                    {
+                      "error": "ProgrammingError",
+                      "md": "The number of `?` marks and the number of values in the brackets must match. Count both."
+                    },
+                    {
+                      "error": "OperationalError",
+                      "md": "SQLite couldn't read the statement. The table is `statements(seller, total, written_by, token)`."
+                    },
+                    {
+                      "error": "SyntaxError",
+                      "md": "Keep the SQL inside quotes, with a space before `AND` where two strings join."
+                    }
+                  ]
+                },
+                "solution": "import payrun\n\n\ndef write_statement(db, number, total):\n    db.execute(\n        \"UPDATE statements SET total=?, token=?\"\n        \" WHERE seller=31 AND token <= ?\",\n        (total, number, number))\n\n\npayrun.play_numbered(write_statement)",
+                "hints": [
+                  "The row carries the newest holder's number. When should a write with `number` be let through?",
+                  "Let it through when the row's `token` is not bigger than `number`, and pass `number` once more for the new `?`.",
+                  "`... WHERE seller=31 AND token <= ?`, with `(total, number, number)`."
+                ],
+                "success_md": "Every evening ends right. Wherever A stops, its old number gets it nothing, because the database compares the numbers at the moment of the write."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-only-what-checks-01",
+              "block": {
+                "type": "prose",
+                "title": "The number guards only what checks it",
+                "md": "A woke and went on. It wants to do three things, and the number protects only one of them."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-only-what-checks-11",
+              "block": {
+                "type": "compare",
+                "title": "What A does after waking",
+                "columns": [
+                  "A does",
+                  "Can it check the number?",
+                  "What protects you"
+                ],
+                "rows": [
+                  [
+                    "writes the statement row",
+                    "yes, if the write says so",
+                    "the fencing token"
+                  ],
+                  [
+                    "asks the company to pay Quill Lane",
+                    "no, it doesn't know your numbers",
+                    "the key `payout:quill-lane:2026-03-14`"
+                  ],
+                  [
+                    "asks the mail company to send",
+                    "no",
+                    "neither: a second mail may go"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-only-what-checks-12",
+              "block": {
+                "type": "prose",
+                "md": "*Why a number and not the holder's name?* Here the lease and the rows share a database, so a write could compare names. But a machine can hold the lease twice, A, then B, then A again, and a write left over from its first turn would pass. A number is used once. It can also travel with a write to a store that cannot read your lease table, if that store compares it."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-only-what-checks-13",
+              "block": {
+                "type": "prose",
+                "md": "A lease alone fences nothing. It is only a note about who *should* act. **Fencing happens where the thing changes, and only if that place checks.** So go through a job one change at a time: where the other side can compare numbers, send the token; where it remembers keys, send a key; where it does neither, decide which you would rather have, the mail twice or not at all, as you did in *Idempotency keys and idempotent consumers*."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-where-the-lease-lives-01",
+              "block": {
+                "type": "prose",
+                "title": "Where does the lease live?",
+                "md": "The lease is one row in one database, and that database can fail too. If its follower copies asynchronously, as in *Synchronous vs asynchronous replication*, the new leader may not have the last take-over, and **the same number can be handed out twice**.\n\nSo the lease needs a home that does not forget what it has agreed when one of its machines dies: a small group of machines that agree by majority. That is *Consensus in one idea: Raft and coordination services*."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-where-the-lease-lives-11",
+              "block": {
+                "type": "compare",
+                "title": "The same shape, met before",
+                "columns": [
+                  "Where",
+                  "Who had a turn",
+                  "What stops two at once"
+                ],
+                "rows": [
+                  [
+                    "a database leader that goes quiet",
+                    "the old leader",
+                    "cut it off before the new one writes"
+                  ],
+                  [
+                    "a pair of load balancers",
+                    "the working one",
+                    "the other takes over only if a third watcher can't hear the working one either"
+                  ],
+                  [
+                    "a home site cut off",
+                    "home",
+                    "it stops itself when it can't reach the third site; a number catches it if it stops late"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-where-the-lease-lives-12",
+              "block": {
+                "type": "prose",
+                "md": "The last row keeps the promise made in *CAP theorem: what you give up during a partition, and who gives it up*: a site that reaches nobody has to stop in time."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-say-it-01",
+              "block": {
+                "type": "prose",
+                "title": "Say it to an interviewer",
+                "md": "Somebody across the table has a comfortable answer."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-say-it-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-say-lock",
+                "form": "open",
+                "prompt_md": "An interviewer says: *We take a lock with a ten-second timeout, so only one worker ever runs the job.* What do you answer? Three or four sentences.",
+                "spec": {
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "A holder can stop past the timeout and not know"
+                    },
+                    {
+                      "id": "r2",
+                      "md": "A check by the holder can't close that gap"
+                    },
+                    {
+                      "id": "r3",
+                      "md": "The thing written to refuses an older number, or a key"
+                    }
+                  ],
+                  "model_md": "The timeout ends the lock, but it doesn't stop the old worker. A worker can pause past ten seconds, wake and carry on while a second one has the lock. Checking before the write doesn't help, because it can pause between the check and the write. So the thing being written must refuse an older token, or the work must be harmless to repeat.",
+                  "pushback": {
+                    "md": "*But we check the lock right before we write.*",
+                    "model_md": "Right before is still before. The pause can come after the check. Only a check made by the store, inside the write, has no gap."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-say-it-04",
+              "block": {
+                "type": "prose",
+                "md": "A lease picks a leader most of the time. It doesn't make one certain. What makes it safe is what you write to. The next question is where the lease itself can safely live: *Consensus in one idea: Raft and coordination services*."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Three machines, one job. How do you keep two from doing it, and what if one only pauses?",
+                "points": [
+                  "First make a second run harmless. Only then take turns with a lease.",
+                  "A paused holder can't know it lost its turn, so two can act at once.",
+                  "The thing written to refuses an older number; where it can't, use a key."
+                ],
+                "pitfall": "Believing a lock with a timeout means only one worker ever acts."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Whose clock?",
+                "md": "Let the place that keeps the lease decide with its own clock, as `now` does in the update here. A holder should stop working a little before its lease ends, measured from when it asked, because clocks run at slightly different speeds. That makes a late write less likely, and the token is still what stops it."
+              }
+            },
+            {
+              "id": "blk-sd-leader-election-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Rows that B has not reached",
+                "md": "The table can refuse only numbers older than one it has seen on that row. That is why the new holder stamps tonight's rows before it reads them. If the lease and the rows share a database, the write can compare with the lease row itself; where many writers run at once, lock that row in the same transaction."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

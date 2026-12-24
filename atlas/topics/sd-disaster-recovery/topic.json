@@ -1,28 +1,34 @@
 {
   "schema": "adhy.topic/2",
   "id": "sd-disaster-recovery",
-  "version": 1,
+  "version": 2,
   "title": "Disaster recovery: RPO, RTO and DR strategies",
-  "size": "standard",
-  "est_min": 28,
+  "size": "big",
+  "est_min": 20,
   "kcs": [
     {
       "id": "kc-rpo-rto",
       "version": 1,
-      "statement": "RPO is the maximum acceptable data loss measured in time (how old the last good copy may be); RTO is the maximum acceptable time to restore service after a disaster."
+      "statement": "RPO is how much may be lost, measured back in time from the disaster; RTO is how long until the service is back. Both are asked of the business before the day."
+    },
+    {
+      "id": "kc-dr-point-in-time",
+      "version": 1,
+      "statement": "A copy follows your mistakes. After one, restore a backup plus the log beside the running system, up to just before the mistake, and copy back only what is missing."
     },
     {
       "id": "kc-dr-strategies",
       "version": 1,
-      "statement": "Disaster recovery strategies trade cost for recovery speed: backup and restore (cheapest, RTO of hours), cold site, warm standby, and hot site or multi-region active-active (most expensive, RTO of seconds to minutes)."
+      "statement": "Backup and restore, pilot light, warm standby and active in two places buy a shorter wait with more money. None of them undoes a mistake by being bigger."
     },
     {
-      "id": "kc-rpo-from-replication",
+      "id": "kc-dr-drill",
       "version": 1,
-      "statement": "Nightly backups give an RPO of up to 24 hours, continuous asynchronous replication to another region shrinks RPO to the replication lag, and synchronous replication brings it near zero."
+      "statement": "A backup that has never been restored is a hope. Restore it on a spare, time it, check it."
     }
   ],
   "mode_hint": "prediction",
+  "mode": "prediction",
   "requires": [
     "sd-failover",
     "sd-sync-async-replication"
@@ -34,27 +40,536 @@
     "sd-failover"
   ],
   "introduces": [
-    "disaster recovery",
     "rpo",
     "rto",
-    "hot site",
-    "cold site"
+    "point-in-time recovery",
+    "pilot light",
+    "warm standby"
   ],
   "uses": [
     "failover",
-    "hot standby",
-    "asynchronous replication",
-    "synchronous replication",
     "replication lag",
     "active-active"
   ],
+  "misconceptions": [],
+  "glossary": [
+    {
+      "term": "rpo",
+      "md": "Recovery point objective: how much may be lost, measured back in time from the disaster."
+    },
+    {
+      "term": "rto",
+      "md": "Recovery time objective: how long the service may be down, measured forwards until it works again."
+    },
+    {
+      "term": "point-in-time recovery",
+      "md": "Loading a backup and replaying the log up to a chosen moment, for example just before a mistake."
+    },
+    {
+      "term": "pilot light",
+      "md": "A second site where the data is kept up to date and the servers are off until needed."
+    },
+    {
+      "term": "warm standby",
+      "md": "A small, running copy of the whole service in a second place, to be made full size when needed."
+    }
+  ],
+  "format": "tinker-lab",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-follower",
+      "form": "pick",
+      "prompt_md": "In *Replication and leader-follower setups*, a `DELETE FROM reviews` ran on the leader. What did the follower do?",
+      "spec": {
+        "options": [
+          {
+            "md": "Deleted the reviews too, a moment later",
+            "why_md": "Yes. It copies mistakes as faithfully as everything else.",
+            "correct": true,
+            "id": "a"
+          },
+          {
+            "md": "Kept the reviews, as a spare should",
+            "why_md": "It applies every change the leader makes.",
+            "id": "b"
+          },
+          {
+            "md": "Stopped, and waited for a person",
+            "why_md": "A delete is an ordinary change to it.",
+            "id": "c"
+          }
+        ]
+      },
+      "explain_md": "A follower is not a backup."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-wrong-window",
+      "title": "10:14, the wrong window",
+      "md": "It is Friday, 10:14. A colleague is tidying a test copy of the shop, with two windows open that look alike. They type `DELETE FROM orders;` and press Enter. It was the live window.\n\nThe follower has the delete within a fraction of a second, because its job is to do what the leader did, as *Replication and leader-follower setups* showed. So failing over would give a second machine with no orders. And the command is committed, so no rollback is left.\n\nWhat is left is older: a copy of the whole database from 03:00, kept in the file store, and the log of every change since, which Bookbay sends there too, each minute. That lesson said that with such a log a backup can be brought forward to just before a command. Today we find out what that costs. (Bookbay and its figures are invented.)",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "What Bookbay has at 10:15",
+          "columns": [
+            "Copy",
+            "What it holds now"
+          ],
+          "rows": [
+            [
+              "The live database",
+              "no orders"
+            ],
+            [
+              "The follower",
+              "no orders"
+            ],
+            [
+              "The backup of 03:00",
+              "orders up to 03:00"
+            ],
+            [
+              "The log, sent off each minute",
+              "every change from 03:00, the `DELETE` included"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-two-numbers",
+      "title": "Two numbers to ask before the day",
+      "md": "Before a Friday like this, somebody should have asked the bookseller two questions, and written the answers down.\n\n- **How much may be lost?** Measured backwards from the disaster: if the newest safe copy is five minutes old, five minutes of work is gone. This is the **RPO**, recovery point objective.\n- **How long may the shop be without it?** Measured forwards, until it works again. This is the **RTO**, recovery time objective.\n\nBookbay's bookseller says: *lose no more than five minutes of orders, and have it back within an hour.* These are promises to build for, not measurements. Each design either meets them or doesn't, and the shorter they are, the more the design costs.\n\nThe log is what meets the first. Imagine the disk itself destroyed at 19:00. With only the backup of 03:00, sixteen hours of orders are gone, about 460,800 of them at 8 a second. With the log sent off each minute, at most about a minute, about 480.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-dr-two-numbers",
+          "kind": "flow",
+          "title": "Back and forward from the disaster",
+          "alt": "Three moments in a line: the last safe copy, then the disaster, then working again. The first gap is what is lost, which the RPO limits. The second is the time down, which the RTO limits.",
+          "caption_md": "Back from the disaster: what may be lost (RPO). Forward from it: how long the wait may be (RTO).",
+          "spec": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "c",
+                "label": "last safe copy"
+              },
+              {
+                "id": "d",
+                "label": "disaster"
+              },
+              {
+                "id": "w",
+                "label": "working again"
+              }
+            ],
+            "edges": [
+              {
+                "from": "c",
+                "to": "d",
+                "label": "lost: RPO"
+              },
+              {
+                "from": "d",
+                "to": "w",
+                "label": "down: RTO"
+              }
+            ]
+          }
+        }
+      ],
+      "introduces": [
+        "rpo",
+        "rto"
+      ]
+    },
+    {
+      "id": "s-how-long-until",
+      "title": "How long until the copy stands?",
+      "md": "In *Finding and removing single points of failure*, the team's notes said two things about backups: none had ever been restored, and only Jonas knew how. This is the Friday on which that note falls due. By luck Jonas is in the office, and at 10:20 starts a spare machine and restores onto it, for the first time in earnest. Nothing on the live machine is touched yet.\n\nThe work has two parts, one after the other.\n\n1. **Load the backup** of 03:00: the database is 200 GB, and the spare can load 100 MB a second.\n2. **Replay the log** from 03:00 up to just before 10:14: replaying goes 10 times as fast as the changes were first made.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-restore-time",
+        "form": "number",
+        "prompt_md": "About how many minutes does it take until the copy stands? (Take 1 GB as 1,000 MB.)",
+        "spec": {
+          "typed": true,
+          "answer": 77,
+          "tolerance": 1,
+          "unit": "minutes",
+          "common_wrong": [
+            {
+              "value": 33,
+              "why_md": "That is the loading of the backup alone. The copy then still ends at 03:00."
+            },
+            {
+              "value": 43,
+              "why_md": "That is the replay alone. It can only start on a database that has been loaded."
+            },
+            {
+              "value": 467,
+              "why_md": "That replays the morning at the speed it happened. Replaying is ten times as fast."
+            },
+            {
+              "value": 434,
+              "why_md": "That is the time from 03:00 to 10:14 itself. Replaying it takes a tenth of that."
+            }
+          ]
+        },
+        "explain_md": "**Load, then replay.** 200 GB at 100 MB a second is 2,000 seconds, about 33 minutes. The log covers 7 hours 14 minutes, 434 minutes, and a tenth of that is about 43. Together about **77 minutes**, so the copy stands at about 11:37, past the bookseller's hour. A second backup at 09:00 would have left much less log to replay and brought it to about 41 minutes."
+      },
+      "introduces": [
+        "point-in-time recovery"
+      ]
+    },
+    {
+      "id": "s-make-it-right",
+      "title": "Make the shop right again",
+      "layout": "wide",
+      "md": "It is 11:37. The spare has the orders as they were just before 10:14, in a table called `restored`. The live shop has been selling all along, and its `orders` table holds what was written since. At 10:40 a worker was given a job a second time, as can happen in *At-most-once, at-least-once, exactly-once*: the first worker had stopped before finishing it. The job is to send order 5003. It carries the whole order and saves it, so 5003 is back in the live table, marked `sent`.\n\nThe program in `repair.py` is a colleague's first try. **Run it as it is, and compare `before` with `after`. Then change `repair` so that no order is lost and nothing newer is overwritten.**",
+      "blocks": [
+        {
+          "type": "code_cell",
+          "id": "cc-repair",
+          "lang": "python",
+          "file": "repair.py",
+          "code": "def repair(db):\n    # orders is the live table, restored is the copy\n    db.execute(\"DELETE FROM orders\")\n    db.execute(\"INSERT INTO orders SELECT * FROM restored\")\n    db.commit()\n\n\nimport morning\nmorning.show(morning.open_shop(), repair)",
+          "given": [
+            {
+              "name": "morning.py",
+              "code": "\"\"\"Bookbay's orders at 11:37 on Friday: the live table and the restored copy.\"\"\"\nimport sqlite3\n\nLIVE = [  # written after the DELETE of 10:14\n    (5003, \"Salt Road\", \"sent\"),\n    (5005, \"Glass Orchard\", \"paid\"),\n    (5006, \"Winter Ferry\", \"paid\"),\n    (5007, \"Salt Road\", \"paid\"),\n]\nCOPY = [  # the spare machine: everything up to just before 10:14\n    (5001, \"Glass Orchard\", \"sent\"),\n    (5002, \"Winter Ferry\", \"paid\"),\n    (5003, \"Salt Road\", \"paid\"),\n    (5004, \"Glass Orchard\", \"paid\"),\n]\n\n\ndef open_shop(live=LIVE, copy=COPY):\n    db = sqlite3.connect(\":memory:\")\n    for name, rows in ((\"orders\", live), (\"restored\", copy)):\n        db.execute(f\"CREATE TABLE {name}(id INTEGER PRIMARY KEY,\"\n                   \" book TEXT, status TEXT)\")\n        db.executemany(f\"INSERT INTO {name} VALUES (?,?,?)\", rows)\n    db.commit()\n    return db\n\n\ndef show(db, repair):\n    def listed():\n        rows = db.execute(\"SELECT id, status FROM orders ORDER BY id\")\n        return \", \".join(f\"{i} {s}\" for i, s in rows) or \"none\"\n\n    print(\"before:\", listed())\n    repair(db)\n    print(\"after: \", listed())",
+              "note_md": "The live table, the restored copy, and a print before and after."
+            }
+          ],
+          "check": {
+            "tests": [
+              {
+                "id": "new-kept",
+                "name": "Orders placed since 10:14 are still there",
+                "code": "from morning import open_shop\ndef after(live=None, copy=None):\n    db = open_shop(*((live, copy) if live else ()))\n    repair(db)\n    return dict(db.execute(\"SELECT id, status FROM orders\"))\nassert {5005, 5006, 5007} <= set(after())\n",
+                "fail_md": "Orders **5005, 5006 and 5007** are gone. They were placed after 10:14, so the copy has never heard of them. Don't empty the live table: only add to it what it is missing."
+              },
+              {
+                "id": "old-back",
+                "name": "The deleted orders are back",
+                "code": "from morning import open_shop\ndef after(live=None, copy=None):\n    db = open_shop(*((live, copy) if live else ()))\n    repair(db)\n    return dict(db.execute(\"SELECT id, status FROM orders\"))\nassert {5001, 5002, 5004} <= set(after())\n",
+                "fail_md": "Some of the deleted orders are still missing. 5001, 5002 and 5004 are in `restored`, so copy the rows from there into `orders`."
+              },
+              {
+                "id": "live-wins",
+                "name": "A row written since then stays as it is",
+                "code": "from morning import open_shop\ndef after(live=None, copy=None):\n    db = open_shop(*((live, copy) if live else ()))\n    repair(db)\n    return dict(db.execute(\"SELECT id, status FROM orders\"))\nassert after()[5003] == \"sent\"\n",
+                "fail_md": "Order 5003 says **paid** again, but the live shop wrote it at 10:40 as **sent**. A row that is already live is newer than the copy's, so leave it alone."
+              },
+              {
+                "id": "any-rows",
+                "name": "It works for other rows too",
+                "code": "from morning import open_shop\ndef after(live=None, copy=None):\n    db = open_shop(*((live, copy) if live else ()))\n    repair(db)\n    return dict(db.execute(\"SELECT id, status FROM orders\"))\ngot = after([(9, \"A\", \"sent\"), (12, \"B\", \"paid\")], [(7, \"C\", \"paid\"), (9, \"A\", \"paid\")])\nassert got == {7: \"paid\", 9: \"sent\", 12: \"paid\"}\n",
+                "fail_md": "It gives the right rows for this morning's numbers, and not for others. Let the query decide which rows are missing, without typing any order number."
+              }
+            ],
+            "errors": [
+              {
+                "error": "IntegrityError",
+                "md": "The copy holds an order that is **already in the live table**: 5003, which a worker wrote again at 10:40. Add only the rows the live table doesn't have, either with `INSERT OR IGNORE` or with `WHERE id NOT IN (SELECT id FROM orders)`."
+              }
+            ]
+          },
+          "solution": "def repair(db):\n    # orders is the live table, restored is the copy\n    db.execute(\"INSERT OR IGNORE INTO orders \"\n               \"SELECT * FROM restored\")\n    db.commit()\n\n\nimport morning\nmorning.show(morning.open_shop(), repair)",
+          "hints": [
+            "Which orders does `after` lack that `before` had? Where could the program have found them again?",
+            "The live table should keep what it has, and only get the rows it is missing.",
+            "`INSERT OR IGNORE INTO orders SELECT * FROM restored` adds a row only if its number isn't there yet. So drop the `DELETE`."
+          ],
+          "success_md": "Every order is back, the new ones stayed, and 5003 kept its newer state."
+        }
+      ]
+    },
+    {
+      "id": "s-beside-not-over",
+      "title": "Beside the shop, never over it",
+      "md": "The first try threw away every order placed since 10:14, a second loss on top of the first. That is why the restore goes **beside** the running database and only the missing rows are copied back. A restore written over the live one takes the shop back in time, and everything since is gone. A real order also has lines and a payment in other tables, and the command may have taken those along. Each of them is mended the same way, the orders first, because a line can't go back before its order does.\n\nIt is different when the machine is lost. Then there is nothing newer to protect, and *Failover: active-passive and active-active* is the quick cure.\n\nMeanwhile the shop goes on selling, and that was somebody's decision: the other choice is to close it until the table is right. Selling on means readers need something to see. *My orders* shows almost none, and a packing job reading that table would find nothing to pack. So the plan says beforehand who decides, puts up a notice, and pauses every job that acts on orders.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Four disasters, four cures",
+          "columns": [
+            "What happened",
+            "What brings it back"
+          ],
+          "rows": [
+            [
+              "A mistake, such as this `DELETE`",
+              "restore beside to just before it, copy back what is missing"
+            ],
+            [
+              "The database machine dies",
+              "fail over to the follower"
+            ],
+            [
+              "The whole region is gone",
+              "a copy in another region; you lose what had not reached it"
+            ],
+            [
+              "Somebody takes over the account and deletes",
+              "backups that this account cannot delete"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-price-ladder",
+      "title": "Four prices for getting back",
+      "md": "How much should Bookbay pay to be back sooner? AWS sorts the answers into four approaches, “ranging from the low cost and low complexity of making backups to more complex strategies using multiple active Regions”. Each step keeps more of the second site already running, so there is less to do on the day and more to pay every month. The times in the table are rough, for comparing, and not AWS's figures.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The four steps, from cheapest",
+          "columns": [
+            "Approach",
+            "What waits in the other region",
+            "What is left to do on the day",
+            "Back in"
+          ],
+          "rows": [
+            [
+              "Backup and restore",
+              "copies of the data",
+              "start machines, load, replay, send readers there",
+              "hours"
+            ],
+            [
+              "Pilot light",
+              "the data kept up to date, servers off",
+              "start the servers, send readers there",
+              "tens of minutes"
+            ],
+            [
+              "Warm standby",
+              "a small, running copy of the shop",
+              "make it full size, send readers there",
+              "minutes"
+            ],
+            [
+              "Active in two places",
+              "a full shop serving readers now",
+              "send the lost site's readers over",
+              "seconds"
+            ]
+          ]
+        }
+      ],
+      "introduces": [
+        "pilot light",
+        "warm standby"
+      ]
+    },
+    {
+      "id": "s-top-rung",
+      "title": "Bookbay buys the top step",
+      "md": "After the Friday, a manager says: *“Money is found. We go active in two regions, both serving readers, both holding every order. This never happens again.”* A year later, at 10:14, somebody types the same `DELETE` in a live window.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-active-active",
+        "form": "pick",
+        "prompt_md": "How long until the orders are back?",
+        "spec": {
+          "options": [
+            {
+              "md": "Seconds: readers are sent to the other region, which still has them",
+              "why_md": "The other region was told to do the same `DELETE`, as a change like any other. It has nothing to offer.",
+              "id": "a"
+            },
+            {
+              "md": "Minutes: the other region only needs to be promoted",
+              "why_md": "Promoting helps when the first region is gone. Here the second one holds the same empty table.",
+              "id": "b"
+            },
+            {
+              "md": "About as long as before: a restore from a backup and the log is still needed",
+              "why_md": "Yes. Both regions hold the same data, mistake included.",
+              "correct": true,
+              "id": "c"
+            },
+            {
+              "md": "No time: two regions hold two copies, and one of them is untouched",
+              "why_md": "Two copies are kept the same on purpose. The change goes to both.",
+              "id": "d"
+            }
+          ]
+        },
+        "explain_md": "**Copying protects against a lost machine or region, and not against a command that is carried out.** AWS says it plainly: continuous replication “may not protect you against data corruption or destruction unless your strategy also includes versioning of stored data or options for point-in-time recovery.”"
+      },
+      "guess": true
+    },
+    {
+      "id": "s-choose-a-step",
+      "title": "Which step for which data?",
+      "md": "Not everything is worth the same. Bookbay's **orders** are money that readers paid: the bookseller's numbers are five minutes and one hour. The **cover pictures** are files the publishers sent, and if they vanished for a day, pages would look bare but books would still sell.\n\nChoose a step for each, and say why. Remember what none of the steps does.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-choose-step",
+        "form": "open",
+        "prompt_md": "Which approach for the orders, which for the covers, and what else do both need?",
+        "spec": {
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "orders: a quick step such as warm standby, because of one hour and money"
+            },
+            {
+              "id": "r2",
+              "md": "covers: backup and restore, because hours are bearable"
+            },
+            {
+              "id": "r3",
+              "md": "both: a copy that a mistake or a stolen account can't delete, for point-in-time recovery or versions"
+            }
+          ],
+          "model_md": "Orders: a warm standby in another region, because an hour is short and each order is money. Covers: backup and restore is enough, since a day without pictures is bearable and the publishers have the originals. Both need a copy from before a mistake: backups with a log for the orders, kept versions for the files.",
+          "pushback": {
+            "md": "“Give everything the top step. Then we never have to choose.”",
+            "model_md": "It costs a second full shop to protect pictures that nobody would miss for long, and it still copies a mistake to both sides."
+          }
+        }
+      }
+    },
+    {
+      "id": "s-a-drill",
+      "title": "A backup nobody has restored",
+      "md": "Every order comes back this Friday, though later than the hour the bookseller was promised. It could have gone far worse, and nobody would have known until that morning. A backup file can be broken, the log copies can have stopped three weeks ago, and Jonas could have been on holiday.\n\nSo Bookbay practises. A second person learns to restore, as its list of single points asked. Every few months somebody restores the newest backup onto a spare machine, replays the log, times it with a stopwatch and checks a few known orders. The 100 MB a second above is then a measured number, not a hope. Between drills, an alarm rings if the newest log copy is more than a few minutes old.\n\nNext: the whole design is on a drawing, and somebody asks where it breaks. That is *Failure-mode review of a design under time*."
+    }
+  ],
+  "recap": {
+    "ask": "Someone deletes the wrong table. What do you do, and what had you to decide beforehand?",
+    "points": [
+      "Agree how much may be lost (RPO) and how long it may take (RTO) before the day.",
+      "A follower or a second region copies a mistake; restore beside the live system to just before it, and copy back what is missing.",
+      "A backup is real once you have restored it and timed it."
+    ],
+    "pitfall": "Restoring over the running shop, and losing everything done since the mistake."
+  },
+  "deeper": [
+    {
+      "title": "A follower that lags on purpose",
+      "md": "Some teams keep one follower that applies changes an hour late. After a mistake noticed within the hour, it still has the old rows, and they can be copied back without a long restore. It is one more machine to run, and it helps only if someone notices in time."
+    },
+    {
+      "title": "When new rows could reuse old numbers",
+      "md": "The copy-back here relies on numbers that are never given out twice. A database sequence does not reuse them after a `DELETE`. A table that simply takes the largest number plus one would, and then two different orders would claim one number."
+    }
+  ],
+  "exit_ticket": [
+    "sd-disaster-recovery/exit-1",
+    "sd-disaster-recovery/exit-2",
+    "sd-disaster-recovery/exit-3"
+  ],
+  "depth_threads": [],
+  "anticipated_doubts": [
+    {
+      "id": "d-dr-follower",
+      "beat": "b-lesson",
+      "question": "Why not fail over to the follower?",
+      "match": [
+        "fail over",
+        "use the follower",
+        "follower has the data"
+      ],
+      "answer_md": "The follower did the same `DELETE` a moment after the leader. It is for a machine that dies, not for a command that ran.",
+      "deeper_md": "A follower that applies changes late is a separate choice, and helps only if somebody notices in time.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Dead machine or wrong command",
+        "md": "A follower has everything the leader has, including its mistakes.",
+        "verify": {
+          "id": "q-br-dr-follower",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-dr-point-in-time"
+          ],
+          "prompt_md": "The leader's disk dies and no command was wrong. What helps fastest?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Restoring last night's backup",
+              "correct": false,
+              "why_md": "Slower, and it lacks today."
+            },
+            {
+              "id": "b",
+              "md": "Failing over to the follower",
+              "correct": true,
+              "why_md": "Right: it has nearly everything."
+            },
+            {
+              "id": "c",
+              "md": "Replaying the log onto the dead disk",
+              "correct": false,
+              "why_md": "The disk is gone."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-dr-undo",
+      "beat": "b-lesson",
+      "question": "Can't the DELETE just be undone?",
+      "match": [
+        "undo",
+        "rollback",
+        "take it back"
+      ],
+      "answer_md": "A committed change has no rollback. The way back is a copy from before it, plus the log up to just before it.",
+      "deeper_md": "Inside a transaction that has not committed, `ROLLBACK` does work, which is why careful people open one first.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Committed is final",
+        "md": "Rollback works only before the commit.",
+        "verify": {
+          "id": "q-br-dr-undo",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-dr-point-in-time"
+          ],
+          "prompt_md": "A `DELETE` has been committed. What brings the rows back?",
+          "options": [
+            {
+              "id": "a",
+              "md": "A rollback sent afterwards",
+              "correct": false,
+              "why_md": "There is no open transaction to roll back."
+            },
+            {
+              "id": "b",
+              "md": "A copy from before it, plus the log",
+              "correct": true,
+              "why_md": "Right: you rebuild the earlier moment."
+            },
+            {
+              "id": "c",
+              "md": "The follower, a moment later",
+              "correct": false,
+              "why_md": "The follower deleted them too."
+            }
+          ]
+        }
+      }
+    }
+  ],
   "problem_ideas": [
-    "Backups every 6 hours, restore takes 2 hours: state the RPO and RTO",
-    "A bank needs RPO 0 and RTO under 5 minutes: which strategy and what does it cost?",
-    "Async cross-region replication with 3 s lag at 2,000 writes/s: writes at risk in a region loss",
-    "Choose a DR strategy for an internal analytics dashboard and justify the low tier",
-    "Why must DR plans be tested regularly? Give a failure story",
-    "Order backup, cold, warm and hot site by RTO and by monthly cost"
+    "Work out how long a restore of a backup plus a log takes",
+    "Copy deleted rows back beside a running shop without losing newer ones",
+    "Say what an active second region does and does not protect against",
+    "Choose a step on the ladder for orders and for pictures",
+    "Plan a restore drill and say what to write down",
+    "Read which of RPO and RTO a fact breaks"
   ],
   "sources": [
     {
@@ -74,5 +589,458 @@
       "entry": "distributed-system-and-microservices/disaster-recovery"
     }
   ],
-  "status": "stub"
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "sd-u23-build-sd-disaster-recovery",
+    "note": "Rebuilt as a screen lesson; the first-pass lesson is retired."
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Disaster recovery: RPO, RTO and DR strategies",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Disaster recovery: RPO, RTO and DR strategies",
+          "kcs": [
+            "kc-rpo-rto",
+            "kc-dr-point-in-time",
+            "kc-dr-strategies",
+            "kc-dr-drill"
+          ],
+          "est_minutes": 16,
+          "blocks": [
+            {
+              "id": "blk-sd-disaster-recovery-recall-01",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-follower",
+                "form": "pick",
+                "prompt_md": "In *Replication and leader-follower setups*, a `DELETE FROM reviews` ran on the leader. What did the follower do?",
+                "spec": {
+                  "options": [
+                    {
+                      "md": "Deleted the reviews too, a moment later",
+                      "why_md": "Yes. It copies mistakes as faithfully as everything else.",
+                      "correct": true,
+                      "id": "a"
+                    },
+                    {
+                      "md": "Kept the reviews, as a spare should",
+                      "why_md": "It applies every change the leader makes.",
+                      "id": "b"
+                    },
+                    {
+                      "md": "Stopped, and waited for a person",
+                      "why_md": "A delete is an ordinary change to it.",
+                      "id": "c"
+                    }
+                  ]
+                },
+                "explain_md": "A follower is not a backup."
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-wrong-window-01",
+              "block": {
+                "type": "prose",
+                "title": "10:14, the wrong window",
+                "md": "It is Friday, 10:14. A colleague is tidying a test copy of the shop, with two windows open that look alike. They type `DELETE FROM orders;` and press Enter. It was the live window.\n\nThe follower has the delete within a fraction of a second, because its job is to do what the leader did, as *Replication and leader-follower setups* showed. So failing over would give a second machine with no orders. And the command is committed, so no rollback is left.\n\nWhat is left is older: a copy of the whole database from 03:00, kept in the file store, and the log of every change since, which Bookbay sends there too, each minute. That lesson said that with such a log a backup can be brought forward to just before a command. Today we find out what that costs. (Bookbay and its figures are invented.)"
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-wrong-window-11",
+              "block": {
+                "type": "compare",
+                "title": "What Bookbay has at 10:15",
+                "columns": [
+                  "Copy",
+                  "What it holds now"
+                ],
+                "rows": [
+                  [
+                    "The live database",
+                    "no orders"
+                  ],
+                  [
+                    "The follower",
+                    "no orders"
+                  ],
+                  [
+                    "The backup of 03:00",
+                    "orders up to 03:00"
+                  ],
+                  [
+                    "The log, sent off each minute",
+                    "every change from 03:00, the `DELETE` included"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-two-numbers-01",
+              "block": {
+                "type": "prose",
+                "title": "Two numbers to ask before the day",
+                "md": "Before a Friday like this, somebody should have asked the bookseller two questions, and written the answers down.\n\n- **How much may be lost?** Measured backwards from the disaster: if the newest safe copy is five minutes old, five minutes of work is gone. This is the **RPO**, recovery point objective.\n- **How long may the shop be without it?** Measured forwards, until it works again. This is the **RTO**, recovery time objective.\n\nBookbay's bookseller says: *lose no more than five minutes of orders, and have it back within an hour.* These are promises to build for, not measurements. Each design either meets them or doesn't, and the shorter they are, the more the design costs.\n\nThe log is what meets the first. Imagine the disk itself destroyed at 19:00. With only the backup of 03:00, sixteen hours of orders are gone, about 460,800 of them at 8 a second. With the log sent off each minute, at most about a minute, about 480."
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-two-numbers-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-dr-two-numbers",
+                "kind": "flow",
+                "title": "Back and forward from the disaster",
+                "alt": "Three moments in a line: the last safe copy, then the disaster, then working again. The first gap is what is lost, which the RPO limits. The second is the time down, which the RTO limits.",
+                "caption_md": "Back from the disaster: what may be lost (RPO). Forward from it: how long the wait may be (RTO).",
+                "spec": {
+                  "direction": "LR",
+                  "nodes": [
+                    {
+                      "id": "c",
+                      "label": "last safe copy"
+                    },
+                    {
+                      "id": "d",
+                      "label": "disaster"
+                    },
+                    {
+                      "id": "w",
+                      "label": "working again"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "c",
+                      "to": "d",
+                      "label": "lost: RPO"
+                    },
+                    {
+                      "from": "d",
+                      "to": "w",
+                      "label": "down: RTO"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-how-long-until-01",
+              "block": {
+                "type": "prose",
+                "title": "How long until the copy stands?",
+                "md": "In *Finding and removing single points of failure*, the team's notes said two things about backups: none had ever been restored, and only Jonas knew how. This is the Friday on which that note falls due. By luck Jonas is in the office, and at 10:20 starts a spare machine and restores onto it, for the first time in earnest. Nothing on the live machine is touched yet.\n\nThe work has two parts, one after the other.\n\n1. **Load the backup** of 03:00: the database is 200 GB, and the spare can load 100 MB a second.\n2. **Replay the log** from 03:00 up to just before 10:14: replaying goes 10 times as fast as the changes were first made."
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-how-long-until-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-restore-time",
+                "form": "number",
+                "prompt_md": "About how many minutes does it take until the copy stands? (Take 1 GB as 1,000 MB.)",
+                "spec": {
+                  "typed": true,
+                  "answer": 77,
+                  "tolerance": 1,
+                  "unit": "minutes",
+                  "common_wrong": [
+                    {
+                      "value": 33,
+                      "why_md": "That is the loading of the backup alone. The copy then still ends at 03:00."
+                    },
+                    {
+                      "value": 43,
+                      "why_md": "That is the replay alone. It can only start on a database that has been loaded."
+                    },
+                    {
+                      "value": 467,
+                      "why_md": "That replays the morning at the speed it happened. Replaying is ten times as fast."
+                    },
+                    {
+                      "value": 434,
+                      "why_md": "That is the time from 03:00 to 10:14 itself. Replaying it takes a tenth of that."
+                    }
+                  ]
+                },
+                "explain_md": "**Load, then replay.** 200 GB at 100 MB a second is 2,000 seconds, about 33 minutes. The log covers 7 hours 14 minutes, 434 minutes, and a tenth of that is about 43. Together about **77 minutes**, so the copy stands at about 11:37, past the bookseller's hour. A second backup at 09:00 would have left much less log to replay and brought it to about 41 minutes."
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-make-it-right-01",
+              "block": {
+                "type": "prose",
+                "title": "Make the shop right again",
+                "md": "It is 11:37. The spare has the orders as they were just before 10:14, in a table called `restored`. The live shop has been selling all along, and its `orders` table holds what was written since. At 10:40 a worker was given a job a second time, as can happen in *At-most-once, at-least-once, exactly-once*: the first worker had stopped before finishing it. The job is to send order 5003. It carries the whole order and saves it, so 5003 is back in the live table, marked `sent`.\n\nThe program in `repair.py` is a colleague's first try. **Run it as it is, and compare `before` with `after`. Then change `repair` so that no order is lost and nothing newer is overwritten.**"
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-make-it-right-11",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-repair",
+                "lang": "python",
+                "file": "repair.py",
+                "code": "def repair(db):\n    # orders is the live table, restored is the copy\n    db.execute(\"DELETE FROM orders\")\n    db.execute(\"INSERT INTO orders SELECT * FROM restored\")\n    db.commit()\n\n\nimport morning\nmorning.show(morning.open_shop(), repair)",
+                "given": [
+                  {
+                    "name": "morning.py",
+                    "code": "\"\"\"Bookbay's orders at 11:37 on Friday: the live table and the restored copy.\"\"\"\nimport sqlite3\n\nLIVE = [  # written after the DELETE of 10:14\n    (5003, \"Salt Road\", \"sent\"),\n    (5005, \"Glass Orchard\", \"paid\"),\n    (5006, \"Winter Ferry\", \"paid\"),\n    (5007, \"Salt Road\", \"paid\"),\n]\nCOPY = [  # the spare machine: everything up to just before 10:14\n    (5001, \"Glass Orchard\", \"sent\"),\n    (5002, \"Winter Ferry\", \"paid\"),\n    (5003, \"Salt Road\", \"paid\"),\n    (5004, \"Glass Orchard\", \"paid\"),\n]\n\n\ndef open_shop(live=LIVE, copy=COPY):\n    db = sqlite3.connect(\":memory:\")\n    for name, rows in ((\"orders\", live), (\"restored\", copy)):\n        db.execute(f\"CREATE TABLE {name}(id INTEGER PRIMARY KEY,\"\n                   \" book TEXT, status TEXT)\")\n        db.executemany(f\"INSERT INTO {name} VALUES (?,?,?)\", rows)\n    db.commit()\n    return db\n\n\ndef show(db, repair):\n    def listed():\n        rows = db.execute(\"SELECT id, status FROM orders ORDER BY id\")\n        return \", \".join(f\"{i} {s}\" for i, s in rows) or \"none\"\n\n    print(\"before:\", listed())\n    repair(db)\n    print(\"after: \", listed())",
+                    "note_md": "The live table, the restored copy, and a print before and after."
+                  }
+                ],
+                "check": {
+                  "tests": [
+                    {
+                      "id": "new-kept",
+                      "name": "Orders placed since 10:14 are still there",
+                      "code": "from morning import open_shop\ndef after(live=None, copy=None):\n    db = open_shop(*((live, copy) if live else ()))\n    repair(db)\n    return dict(db.execute(\"SELECT id, status FROM orders\"))\nassert {5005, 5006, 5007} <= set(after())\n",
+                      "fail_md": "Orders **5005, 5006 and 5007** are gone. They were placed after 10:14, so the copy has never heard of them. Don't empty the live table: only add to it what it is missing."
+                    },
+                    {
+                      "id": "old-back",
+                      "name": "The deleted orders are back",
+                      "code": "from morning import open_shop\ndef after(live=None, copy=None):\n    db = open_shop(*((live, copy) if live else ()))\n    repair(db)\n    return dict(db.execute(\"SELECT id, status FROM orders\"))\nassert {5001, 5002, 5004} <= set(after())\n",
+                      "fail_md": "Some of the deleted orders are still missing. 5001, 5002 and 5004 are in `restored`, so copy the rows from there into `orders`."
+                    },
+                    {
+                      "id": "live-wins",
+                      "name": "A row written since then stays as it is",
+                      "code": "from morning import open_shop\ndef after(live=None, copy=None):\n    db = open_shop(*((live, copy) if live else ()))\n    repair(db)\n    return dict(db.execute(\"SELECT id, status FROM orders\"))\nassert after()[5003] == \"sent\"\n",
+                      "fail_md": "Order 5003 says **paid** again, but the live shop wrote it at 10:40 as **sent**. A row that is already live is newer than the copy's, so leave it alone."
+                    },
+                    {
+                      "id": "any-rows",
+                      "name": "It works for other rows too",
+                      "code": "from morning import open_shop\ndef after(live=None, copy=None):\n    db = open_shop(*((live, copy) if live else ()))\n    repair(db)\n    return dict(db.execute(\"SELECT id, status FROM orders\"))\ngot = after([(9, \"A\", \"sent\"), (12, \"B\", \"paid\")], [(7, \"C\", \"paid\"), (9, \"A\", \"paid\")])\nassert got == {7: \"paid\", 9: \"sent\", 12: \"paid\"}\n",
+                      "fail_md": "It gives the right rows for this morning's numbers, and not for others. Let the query decide which rows are missing, without typing any order number."
+                    }
+                  ],
+                  "errors": [
+                    {
+                      "error": "IntegrityError",
+                      "md": "The copy holds an order that is **already in the live table**: 5003, which a worker wrote again at 10:40. Add only the rows the live table doesn't have, either with `INSERT OR IGNORE` or with `WHERE id NOT IN (SELECT id FROM orders)`."
+                    }
+                  ]
+                },
+                "solution": "def repair(db):\n    # orders is the live table, restored is the copy\n    db.execute(\"INSERT OR IGNORE INTO orders \"\n               \"SELECT * FROM restored\")\n    db.commit()\n\n\nimport morning\nmorning.show(morning.open_shop(), repair)",
+                "hints": [
+                  "Which orders does `after` lack that `before` had? Where could the program have found them again?",
+                  "The live table should keep what it has, and only get the rows it is missing.",
+                  "`INSERT OR IGNORE INTO orders SELECT * FROM restored` adds a row only if its number isn't there yet. So drop the `DELETE`."
+                ],
+                "success_md": "Every order is back, the new ones stayed, and 5003 kept its newer state."
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-beside-not-over-01",
+              "block": {
+                "type": "prose",
+                "title": "Beside the shop, never over it",
+                "md": "The first try threw away every order placed since 10:14, a second loss on top of the first. That is why the restore goes **beside** the running database and only the missing rows are copied back. A restore written over the live one takes the shop back in time, and everything since is gone. A real order also has lines and a payment in other tables, and the command may have taken those along. Each of them is mended the same way, the orders first, because a line can't go back before its order does.\n\nIt is different when the machine is lost. Then there is nothing newer to protect, and *Failover: active-passive and active-active* is the quick cure.\n\nMeanwhile the shop goes on selling, and that was somebody's decision: the other choice is to close it until the table is right. Selling on means readers need something to see. *My orders* shows almost none, and a packing job reading that table would find nothing to pack. So the plan says beforehand who decides, puts up a notice, and pauses every job that acts on orders."
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-beside-not-over-11",
+              "block": {
+                "type": "compare",
+                "title": "Four disasters, four cures",
+                "columns": [
+                  "What happened",
+                  "What brings it back"
+                ],
+                "rows": [
+                  [
+                    "A mistake, such as this `DELETE`",
+                    "restore beside to just before it, copy back what is missing"
+                  ],
+                  [
+                    "The database machine dies",
+                    "fail over to the follower"
+                  ],
+                  [
+                    "The whole region is gone",
+                    "a copy in another region; you lose what had not reached it"
+                  ],
+                  [
+                    "Somebody takes over the account and deletes",
+                    "backups that this account cannot delete"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-price-ladder-01",
+              "block": {
+                "type": "prose",
+                "title": "Four prices for getting back",
+                "md": "How much should Bookbay pay to be back sooner? AWS sorts the answers into four approaches, “ranging from the low cost and low complexity of making backups to more complex strategies using multiple active Regions”. Each step keeps more of the second site already running, so there is less to do on the day and more to pay every month. The times in the table are rough, for comparing, and not AWS's figures."
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-price-ladder-11",
+              "block": {
+                "type": "compare",
+                "title": "The four steps, from cheapest",
+                "columns": [
+                  "Approach",
+                  "What waits in the other region",
+                  "What is left to do on the day",
+                  "Back in"
+                ],
+                "rows": [
+                  [
+                    "Backup and restore",
+                    "copies of the data",
+                    "start machines, load, replay, send readers there",
+                    "hours"
+                  ],
+                  [
+                    "Pilot light",
+                    "the data kept up to date, servers off",
+                    "start the servers, send readers there",
+                    "tens of minutes"
+                  ],
+                  [
+                    "Warm standby",
+                    "a small, running copy of the shop",
+                    "make it full size, send readers there",
+                    "minutes"
+                  ],
+                  [
+                    "Active in two places",
+                    "a full shop serving readers now",
+                    "send the lost site's readers over",
+                    "seconds"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-top-rung-01",
+              "block": {
+                "type": "prose",
+                "title": "Bookbay buys the top step",
+                "md": "After the Friday, a manager says: *“Money is found. We go active in two regions, both serving readers, both holding every order. This never happens again.”* A year later, at 10:14, somebody types the same `DELETE` in a live window."
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-top-rung-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-active-active",
+                "form": "pick",
+                "prompt_md": "How long until the orders are back?",
+                "spec": {
+                  "options": [
+                    {
+                      "md": "Seconds: readers are sent to the other region, which still has them",
+                      "why_md": "The other region was told to do the same `DELETE`, as a change like any other. It has nothing to offer.",
+                      "id": "a"
+                    },
+                    {
+                      "md": "Minutes: the other region only needs to be promoted",
+                      "why_md": "Promoting helps when the first region is gone. Here the second one holds the same empty table.",
+                      "id": "b"
+                    },
+                    {
+                      "md": "About as long as before: a restore from a backup and the log is still needed",
+                      "why_md": "Yes. Both regions hold the same data, mistake included.",
+                      "correct": true,
+                      "id": "c"
+                    },
+                    {
+                      "md": "No time: two regions hold two copies, and one of them is untouched",
+                      "why_md": "Two copies are kept the same on purpose. The change goes to both.",
+                      "id": "d"
+                    }
+                  ]
+                },
+                "explain_md": "**Copying protects against a lost machine or region, and not against a command that is carried out.** AWS says it plainly: continuous replication “may not protect you against data corruption or destruction unless your strategy also includes versioning of stored data or options for point-in-time recovery.”"
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-choose-a-step-01",
+              "block": {
+                "type": "prose",
+                "title": "Which step for which data?",
+                "md": "Not everything is worth the same. Bookbay's **orders** are money that readers paid: the bookseller's numbers are five minutes and one hour. The **cover pictures** are files the publishers sent, and if they vanished for a day, pages would look bare but books would still sell.\n\nChoose a step for each, and say why. Remember what none of the steps does."
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-choose-a-step-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-choose-step",
+                "form": "open",
+                "prompt_md": "Which approach for the orders, which for the covers, and what else do both need?",
+                "spec": {
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "orders: a quick step such as warm standby, because of one hour and money"
+                    },
+                    {
+                      "id": "r2",
+                      "md": "covers: backup and restore, because hours are bearable"
+                    },
+                    {
+                      "id": "r3",
+                      "md": "both: a copy that a mistake or a stolen account can't delete, for point-in-time recovery or versions"
+                    }
+                  ],
+                  "model_md": "Orders: a warm standby in another region, because an hour is short and each order is money. Covers: backup and restore is enough, since a day without pictures is bearable and the publishers have the originals. Both need a copy from before a mistake: backups with a log for the orders, kept versions for the files.",
+                  "pushback": {
+                    "md": "“Give everything the top step. Then we never have to choose.”",
+                    "model_md": "It costs a second full shop to protect pictures that nobody would miss for long, and it still copies a mistake to both sides."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-a-drill-01",
+              "block": {
+                "type": "prose",
+                "title": "A backup nobody has restored",
+                "md": "Every order comes back this Friday, though later than the hour the bookseller was promised. It could have gone far worse, and nobody would have known until that morning. A backup file can be broken, the log copies can have stopped three weeks ago, and Jonas could have been on holiday.\n\nSo Bookbay practises. A second person learns to restore, as its list of single points asked. Every few months somebody restores the newest backup onto a spare machine, replays the log, times it with a stopwatch and checks a few known orders. The 100 MB a second above is then a measured number, not a hope. Between drills, an alarm rings if the newest log copy is more than a few minutes old.\n\nNext: the whole design is on a drawing, and somebody asks where it breaks. That is *Failure-mode review of a design under time*."
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Someone deletes the wrong table. What do you do, and what had you to decide beforehand?",
+                "points": [
+                  "Agree how much may be lost (RPO) and how long it may take (RTO) before the day.",
+                  "A follower or a second region copies a mistake; restore beside the live system to just before it, and copy back what is missing.",
+                  "A backup is real once you have restored it and timed it."
+                ],
+                "pitfall": "Restoring over the running shop, and losing everything done since the mistake."
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "A follower that lags on purpose",
+                "md": "Some teams keep one follower that applies changes an hour late. After a mistake noticed within the hour, it still has the old rows, and they can be copied back without a long restore. It is one more machine to run, and it helps only if someone notices in time."
+              }
+            },
+            {
+              "id": "blk-sd-disaster-recovery-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "When new rows could reuse old numbers",
+                "md": "The copy-back here relies on numbers that are never given out twice. A database sequence does not reuse them after a `DELETE`. A table that simply takes the largest number plus one would, and then two different orders would claim one number."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
