@@ -1,360 +1,1103 @@
 {
-  "hook": {
-    "md": "Alice's phone holds an open WebSocket to **connection server** 7. Bob's holds one to server 42. The chat app runs hundreds of such servers, and each knows only its own users. Alice sends \"hi\" to Bob. How does server 7 find him?",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-find-bob",
-      "form": "pick",
-      "prompt_md": "How should server 7 find Bob?",
-      "spec": {
-        "options": [
-          {
-            "id": "a",
-            "md": "Send the message to every server",
-            "why_md": "That would mean every server does work for every message. The cost grows with the fleet, so it does not scale.",
-            "misconception": "mc-realtime-broadcast-all"
-          },
-          {
-            "id": "b",
-            "md": "Look Bob up in a shared table of user to server",
-            "why_md": "This is the usual answer: one lookup says Bob is on server 42, and the message goes only there.",
-            "correct": true
-          },
-          {
-            "id": "c",
-            "md": "Ask Bob's phone which server it uses",
-            "why_md": "That would mean server 7 can reach Bob's phone. It cannot: it holds only its own users' connections."
-          }
-        ]
-      },
-      "explain_md": "Broadcasting to hundreds of servers wastes work. A shared table answers one question, \"which server holds Bob?\", in one lookup. Server 7 then forwards the message to server 42 only."
-    }
-  },
-  "answer": "A **connection server** holds users' open WebSocket connections. To reach a user on another server, it looks the user up in a **session registry**, a key-value store of user to server, and forwards the message there.",
-  "flow": [
+  "schema": "adhy.topic/2",
+  "id": "sd-realtime-at-scale",
+  "version": 2,
+  "title": "Routing messages to millions of open connections",
+  "size": "big",
+  "est_min": 26,
+  "kcs": [
     {
-      "id": "s-alice-to-bob-four-hops",
-      "kind": "example",
-      "title": "Alice's message to Bob takes four hops",
-      "md": "When Bob connected, server 42 wrote `bob → server 42` into the registry.\n\n1. Alice sends her message to server 7.\n2. Server 7 asks the registry where Bob is. It answers server 42.\n3. Server 7 forwards the message to server 42.\n4. Server 42 writes it to Bob's WebSocket.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-alice-to-bob",
-        "kind": "sequence",
-        "title": "Alice's message to Bob",
-        "alt": "Alice sends a message to server 7. Server 7 asks the session registry where Bob is and gets server 42. Server 7 forwards the message to server 42, which sends it to Bob over his WebSocket.",
-        "spec": {
-          "participants": [
-            {
-              "id": "a",
-              "label": "Alice"
-            },
-            {
-              "id": "s7",
-              "label": "Server 7"
-            },
-            {
-              "id": "r",
-              "label": "Session registry",
-              "sub": "user to server"
-            },
-            {
-              "id": "s42",
-              "label": "Server 42"
-            },
-            {
-              "id": "b",
-              "label": "Bob"
-            }
-          ],
-          "messages": [
-            {
-              "from": "a",
-              "to": "s7",
-              "label": "send hi to Bob",
-              "step": 1
-            },
-            {
-              "from": "s7",
-              "to": "r",
-              "label": "where is Bob?",
-              "step": 2
-            },
-            {
-              "from": "r",
-              "to": "s7",
-              "kind": "reply",
-              "label": "server 42",
-              "step": 2
-            },
-            {
-              "from": "s7",
-              "to": "s42",
-              "label": "forward message",
-              "step": 3
-            },
-            {
-              "from": "s42",
-              "to": "b",
-              "label": "push over WebSocket",
-              "step": 4
-            }
-          ]
-        }
-      }
+      "id": "kc-session-registry",
+      "version": 1,
+      "statement": "Only the server that holds a connection can write to it. News for everyone goes through a pipe every connection server listens to; news for one user goes to the server that holds them, found through a registry or a channel per user."
     },
     {
-      "id": "s-pub-sub-skips-the-lookup",
-      "beside": "s-alice-to-bob-four-hops",
-      "kind": "explain",
-      "title": "Pub/sub can replace the lookup",
-      "md": "A second way: when Bob connects, server 42 subscribes to a pub/sub topic for him, such as `user:bob`. Server 7 just publishes to that topic. The broker, which relays messages, hands each one to its subscriber, server 42."
+      "id": "kc-record-and-pipe",
+      "version": 1,
+      "statement": "The pipe between servers is fast and may lose a message; write it to the record first, and have whoever might have missed it read the record."
     },
     {
-      "id": "s-no-connection-means-save-and-push",
-      "kind": "explain",
-      "title": "No connection: save it and send a push",
-      "md": "If the registry has no entry for Bob, he has no open connection. The server **saves** the message so his app can fetch it when it reconnects. It also sends a **push notification**: an alert the phone's operating system shows even when the app is closed.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-offline-path",
-        "kind": "flow",
-        "title": "Found or not found",
-        "alt": "A message for Bob goes to a registry lookup. If an entry is found, the message is forwarded to his server. If not, it is saved for later and a push notification is sent.",
-        "spec": {
-          "direction": "LR",
-          "nodes": [
-            {
-              "id": "m",
-              "label": "Message for Bob"
-            },
-            {
-              "id": "l",
-              "label": "Registry lookup"
-            },
-            {
-              "id": "f",
-              "label": "Forward to server"
-            },
-            {
-              "id": "s",
-              "label": "Save message"
-            },
-            {
-              "id": "p",
-              "label": "Send push"
-            }
-          ],
-          "edges": [
-            {
-              "from": "m",
-              "to": "l"
-            },
-            {
-              "from": "l",
-              "to": "f",
-              "label": "entry found"
-            },
-            {
-              "from": "l",
-              "to": "s",
-              "label": "no entry"
-            },
-            {
-              "from": "s",
-              "to": "p"
-            }
-          ]
-        }
-      }
+      "id": "kc-connect-gap",
+      "version": 1,
+      "statement": "When a reader connects, listen first and hold what arrives, read what they missed, send each message once in number order, and only then pass new ones straight through."
     },
     {
-      "id": "s-pings-keep-presence-honest",
-      "kind": "explain",
-      "title": "Pings keep presence honest",
-      "md": "**Presence** is whether a user is online, and when they were last seen. Servers note connect and disconnect events. A dropped connection is not always reported, so each app also pings every 30 seconds. After a timeout with no ping, the user counts as offline.",
-      "block": {
-        "type": "callout",
-        "kind": "tip",
-        "title": "Last seen",
-        "md": "Last seen is the time of the latest ping or disconnect."
-      }
+      "id": "kc-offline-delivery",
+      "version": 1,
+      "statement": "A reader with no connection gets nothing through the pipe: the record keeps the message for their return, and the phone maker's service tells the phone when it should not wait."
     },
     {
-      "id": "s-count-the-pings",
-      "kind": "try",
-      "title": "Count the presence writes",
-      "md": "Each ping refreshes the user's presence entry in a store. Suppose 50 million users are online, each pinging every 30 seconds.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-ping-rate",
-        "form": "number",
-        "prompt_md": "About how many pings per second reach the store, in thousands?",
-        "spec": {
-          "min": 0,
-          "max": 3000,
-          "step": 50,
-          "unit": "thousand per second",
-          "start": 500,
-          "answer": 1667,
-          "tolerance": 60
-        },
-        "explain_md": "50,000,000 ÷ 30 s ≈ 1,667,000 per second, about 1.7 million. That is a very large write load, so presence is often kept in a fast store."
-      }
+      "id": "kc-presence-tracking",
+      "version": 1,
+      "statement": "Online means heard from recently (a sign of life every 30 seconds, gone after 90). Telling everyone about every change costs far more than the messages themselves, so big rooms show counts."
     }
   ],
-  "recap": {
-    "ask": "Bob's message reaches server 7. How does it get to Bob if he is on server 42, and if he is offline?",
-    "points": [
-      "A session registry maps each user to their connection server, so the sender's server can forward to it.",
-      "With no open connection, save the message for sync on reconnect and send a push notification.",
-      "Presence comes from connect and disconnect events plus pings with a timeout."
-    ],
-    "pitfall": "Do not trust disconnect events alone. A phone that loses signal may never send one, so the user would look online.",
-    "formula": "pings per second = online users ÷ ping interval (seconds)"
-  },
-  "deeper": [
-    {
-      "title": "A stale registry entry",
-      "md": "If server 42 crashes, `bob → server 42` stays in the registry until it expires or Bob reconnects elsewhere and overwrites it. Giving entries a time to live that pings keep refreshing limits the damage. When a forward to a dead server fails, treat Bob as offline: save the message and send a push."
-    },
-    {
-      "title": "Save every message first",
-      "md": "Many chat apps save each message before trying to deliver it, not only when the recipient is offline. Then a server crash mid-flight loses nothing, and the app can sync from a per-conversation cursor (a marker of the last message seen) after reconnecting."
-    },
-    {
-      "title": "The interview angle",
-      "md": "Expect follow-ups with numbers. A group of 500 members means up to 500 registry lookups per message unless you batch them into one multi-key read. Compare lookup and forward against per-user pub/sub topics: lookup needs a registry write per connect, pub/sub puts load on the broker."
-    }
+  "mode_hint": "prediction",
+  "mode": "prediction",
+  "requires": [
+    "sd-server-sent-events",
+    "sd-websockets",
+    "sd-pub-sub",
+    "sd-key-value-store"
   ],
-  "visual_fit": {
-    "kind": "sequence",
-    "why": "Who talks to whom, in what order, is what makes the registry lookup clear."
-  },
-  "glossary": [
-    {
-      "term": "connection server",
-      "md": "A server that holds users' open WebSocket connections and sends messages to them."
-    },
-    {
-      "term": "session registry",
-      "md": "A key-value store that maps each user to the connection server holding their connection."
-    },
-    {
-      "term": "presence",
-      "md": "Whether a user is online, and when they were last seen."
-    },
-    {
-      "term": "push notification",
-      "md": "An alert the phone's operating system shows, even when the app is not connected."
-    }
+  "suggests": [
+    "sd-distributed-cache"
+  ],
+  "confusable_with": [],
+  "introduces": [
+    "pipe",
+    "session registry",
+    "push notification",
+    "presence"
+  ],
+  "uses": [
+    "server-sent events",
+    "publish/subscribe",
+    "key-value store"
   ],
   "misconceptions": [
     {
-      "id": "mc-realtime-broadcast-all",
-      "statement": "The sender's server should send every message to all connection servers.",
+      "id": "mc-rt-any-server-writes",
+      "statement": "Any connection server can write to any reader.",
       "tags": [
         "kc-session-registry"
       ]
     },
     {
-      "id": "mc-realtime-offline-lost",
-      "statement": "If the recipient is offline, the message is dropped.",
+      "id": "mc-rt-pipe-keeps",
+      "statement": "The pipe between servers keeps a message until a disconnected server can take it.",
       "tags": [
-        "kc-offline-delivery"
+        "kc-record-and-pipe"
       ]
     },
     {
-      "id": "mc-realtime-disconnect-always",
-      "statement": "A disconnect event always arrives, so presence needs no pings.",
+      "id": "mc-rt-one-order-enough",
+      "statement": "One order of reading and listening is enough for a reconnecting reader.",
+      "tags": [
+        "kc-connect-gap"
+      ]
+    },
+    {
+      "id": "mc-rt-signals-not-copies",
+      "statement": "The load of a signal is the signals arriving, not the copies sent out.",
       "tags": [
         "kc-presence-tracking"
       ]
-    }
-  ],
-  "anticipated_doubts": [
-    {
-      "id": "d-why-not-broadcast",
-      "beat": "b-lesson",
-      "question": "Why not send every message to all servers?",
-      "match": [
-        "all servers",
-        "broadcast",
-        "every server",
-        "why lookup"
-      ],
-      "answer_md": "Every server would handle every message, though only one holds the recipient. With hundreds of servers that is hundreds of times the work. One lookup avoids it.",
-      "deeper_md": "A registry lookup costs one read per message. Broadcasting costs one send per server.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "One lookup or many sends",
-        "md": "Lookup: 1 read, then 1 forward. Broadcast to 300 servers: 300 sends, and 299 of them are wasted.",
-        "verify": {
-          "id": "q-br-why-not-broadcast",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-session-registry"
-          ],
-          "prompt_md": "There are 300 connection servers. How many servers does a lookup-and-forward send the message to?",
-          "options": [
-            {
-              "id": "a",
-              "md": "1",
-              "correct": true,
-              "why_md": "Right. The lookup names the one server that holds the recipient."
-            },
-            {
-              "id": "b",
-              "md": "300",
-              "correct": false,
-              "why_md": "That is broadcasting. A lookup avoids it by naming one server."
-            }
-          ]
-        }
-      }
     },
     {
-      "id": "d-phone-dies",
-      "beat": "b-lesson",
-      "question": "What if Bob's phone dies without saying goodbye?",
-      "match": [
-        "phone dies",
-        "no disconnect",
-        "lost signal",
-        "timeout"
-      ],
-      "answer_md": "The server may never see a disconnect. It keeps checking for pings. When none arrive within the timeout, it marks Bob offline.",
-      "deeper_md": "TCP connections can sit half-open when a network drops silently, which is why pings matter.",
-      "bridge": {
-        "kind": "worked-example",
-        "title": "Reading a ping gap",
-        "md": "Pings every 30 s, timeout 60 s. The last ping came at 12:00:00. At 12:00:45 Bob still counts as online. At 12:01:05 he counts as offline.",
-        "verify": {
-          "id": "q-br-phone-dies",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-presence-tracking"
+      "id": "mc-rt-wrong-rate",
+      "statement": "A signal every few seconds counts as one a second.",
+      "tags": [
+        "kc-presence-tracking"
+      ]
+    },
+    {
+      "id": "mc-rt-talk-not-dots",
+      "statement": "The signals cost about as much as the messages.",
+      "tags": [
+        "kc-presence-tracking"
+      ]
+    },
+    {
+      "id": "mc-rt-all-receipts",
+      "statement": "Every copy received is wasted, including the one that reaches the reader.",
+      "tags": [
+        "kc-session-registry"
+      ]
+    },
+    {
+      "id": "mc-rt-messages-not-receipts",
+      "statement": "Publishing to all servers costs one receipt per message.",
+      "tags": [
+        "kc-session-registry"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "pipe",
+      "md": "What carries news between connection servers. It is fast and may lose a message."
+    },
+    {
+      "term": "session registry",
+      "md": "A shared note of which connection server holds each connected user."
+    },
+    {
+      "term": "presence",
+      "md": "Whether a user is online, and when they were last heard from."
+    },
+    {
+      "term": "push notification",
+      "md": "An alert the phone shows through its maker's service, even with the app closed."
+    }
+  ],
+  "format": "tinker-lab",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-pubsub",
+      "form": "pick",
+      "prompt_md": "In *Publish/subscribe: one event, many consumers*, one message is sent to a topic with three subscribed queues. Who gets it?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "One of the three, whichever asks first",
+            "why_md": "That is one queue shared by three readers."
+          },
+          {
+            "id": "b",
+            "md": "Nobody, until a reader asks the topic",
+            "why_md": "The topic copies the message into the queues at once."
+          },
+          {
+            "id": "c",
+            "md": "Each queue gets its own copy of it",
+            "why_md": "Yes. A topic copies.",
+            "correct": true
+          }
+        ]
+      },
+      "explain_md": "A queue shares; a topic copies."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-resume",
+      "form": "pick",
+      "prompt_md": "In *Server-sent events: a stream you can pick up again*, what did the browser send so the server could catch it up?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "The number of the last message it got",
+            "why_md": "Yes. The server sends what came after.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "Every message it has, so the server can compare",
+            "why_md": "Only a number is sent."
+          },
+          {
+            "id": "c",
+            "md": "The time at which the line broke",
+            "why_md": "The browser does not know exactly, and clocks differ."
+          }
+        ]
+      },
+      "explain_md": "The reader says where it got to; the server does the rest."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-only-some-saw-it",
+      "title": "Only some readers saw it",
+      "sitting": {
+        "title": "Across the servers",
+        "recap": {
+          "ask": "A message must reach one reader on any server. What do you do, in order?",
+          "points": [
+            "Only the server holding a line can write to it, so news crosses servers on a pipe.",
+            "Save first, publish second: the record is the truth and the pipe a hint.",
+            "On connect, listen first and hold, then send each message once in number order."
           ],
-          "prompt_md": "Pings come every 30 s and the timeout is 60 s. The last ping was 45 s ago. Is the user online?",
+          "pitfall": "Treating the pipe as if it kept messages for whoever was away."
+        }
+      },
+      "md": "A reader writes to Bookbay: *Ines Vale answered question 12, and my friend saw it. I didn't.* (Bookbay and every figure here are invented.) The Q&A has 60,000 watching, so their streams are spread over four **connection servers**, the machines that hold the open lines. Ines Vale posts each answer like any form, and the load balancer sends that request to one of the four.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Who saw answer 12",
+          "columns": [
+            "Reader",
+            "Joined",
+            "Stream held by",
+            "Saw it"
+          ],
+          "rows": [
+            [
+              "Sam",
+              "18:50",
+              "server 1",
+              "yes"
+            ],
+            [
+              "Omar",
+              "18:52",
+              "server 2",
+              "no"
+            ],
+            [
+              "Nia",
+              "18:55",
+              "server 3",
+              "no"
+            ],
+            [
+              "Ivy",
+              "19:01",
+              "server 1",
+              "yes"
+            ],
+            [
+              "Lee",
+              "19:02",
+              "server 4",
+              "no"
+            ]
+          ]
+        },
+        {
+          "type": "diagram",
+          "id": "dg-four",
+          "kind": "architecture",
+          "title": "Where each request goes",
+          "alt": "Readers hold a stream with one of four servers. The author's answer is posted through the load balancer to server 1.",
+          "spec": {
+            "nodes": [
+              {
+                "id": "au",
+                "label": "Author",
+                "type": "user"
+              },
+              {
+                "id": "lb",
+                "label": "Load balancer",
+                "type": "lb"
+              },
+              {
+                "id": "s1",
+                "label": "Server 1",
+                "type": "server"
+              },
+              {
+                "id": "s3",
+                "label": "Server 3",
+                "type": "server"
+              },
+              {
+                "id": "sam",
+                "label": "Sam",
+                "type": "user"
+              },
+              {
+                "id": "nia",
+                "label": "Nia",
+                "type": "user"
+              }
+            ],
+            "edges": [
+              {
+                "from": "au",
+                "to": "lb",
+                "label": "post answer 12"
+              },
+              {
+                "from": "lb",
+                "to": "s1",
+                "label": "post answer 12"
+              },
+              {
+                "from": "sam",
+                "to": "s1",
+                "label": "open stream"
+              },
+              {
+                "from": "nia",
+                "to": "s3",
+                "label": "open stream"
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "Read the last two columns together. Everyone who saw it has a stream on server 1, the server the author's post happened to reach. Server 1 wrote the answer into each stream that **it** holds, and that is all any of the four can do: only the machine that holds a line can write to it. Nothing crashed. The other three were never told."
+        }
+      ]
+    },
+    {
+      "id": "s-tell-all-four",
+      "title": "Tell all four",
+      "introduces": [
+        "pipe"
+      ],
+      "md": "So server 1 has to tell the others. You already have the tool. In *Publish/subscribe: one event, many consumers* the checkout said an event once, and a topic gave every team a copy. Here every connection server subscribes to a topic for this Q&A, and server 1 publishes the answer once. Each of the four writes it to its own readers.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-pipe",
+          "kind": "sequence",
+          "title": "One publish, four copies",
+          "alt": "Server 1 publishes answer 12 once; the pipe hands a copy to each of the four servers.",
+          "spec": {
+            "participants": [
+              {
+                "id": "s1",
+                "label": "Server 1"
+              },
+              {
+                "id": "p",
+                "label": "Pipe"
+              },
+              {
+                "id": "s2",
+                "label": "Server 2"
+              },
+              {
+                "id": "s3",
+                "label": "Server 3"
+              },
+              {
+                "id": "s4",
+                "label": "Server 4"
+              }
+            ],
+            "messages": [
+              {
+                "from": "s1",
+                "to": "p",
+                "label": "publish answer 12"
+              },
+              {
+                "from": "p",
+                "to": "s1",
+                "label": "answer 12"
+              },
+              {
+                "from": "p",
+                "to": "s2",
+                "label": "answer 12"
+              },
+              {
+                "from": "p",
+                "to": "s3",
+                "label": "answer 12"
+              },
+              {
+                "from": "p",
+                "to": "s4",
+                "label": "answer 12"
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "Call whatever carries news between the servers the **pipe**. It is often Redis Pub/Sub, a part of Redis made for this, where each server says: send me what is published for `qa-7`. One publish, four copies, 60,000 readers. For news that everyone gets, that is the whole job."
+        },
+        {
+          "type": "prose",
+          "md": "*Couldn't server 1 call the other three itself?* It could, if it knew who they were. A fifth server added tonight would be left out until somebody changed a list. With a topic, the new server subscribes and is included. (In *Publish/subscribe: one event, many consumers* each team also had a queue, which kept its copies while the team was away. This pipe is a different thing, and how different matters soon.)"
+        }
+      ]
+    },
+    {
+      "id": "s-a-message-for-nia",
+      "title": "A message for Nia alone",
+      "introduces": [
+        "session registry"
+      ],
+      "md": "Now the bookseller writes to Nia only: *Your signed copy is ready.* One reader, one line, on server 3. The simplest thing that works is to publish it to all four and let the three that don't hold her drop it. Is that fine? Count it, with 500 private messages a second across Bookbay.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Sending every private message to every server",
+          "columns": [
+            "Servers",
+            "Copies received a second",
+            "Of those, thrown away"
+          ],
+          "rows": [
+            [
+              "4",
+              "2,000",
+              "1,500"
+            ],
+            [
+              "100",
+              "50,000",
+              "49,500"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "With four servers, 1,500 wasted receipts a second cost next to nothing, and there is nothing to keep up to date. **Send to all, and stop there.** The waste grows with the servers: at 100 it is nearly all of the work. Then send only to the server that holds her, which you can do two ways."
+        },
+        {
+          "type": "compare",
+          "title": "Two ways to reach just her server",
+          "columns": [
+            "Way",
+            "How it works"
+          ],
+          "rows": [
+            [
+              "**A registry**",
+              "A shared note, `nia` → server 3, kept while her stream is open. The sender looks it up."
+            ],
+            [
+              "**A channel per person**",
+              "Her server subscribes to `user-nia`. Publish there, and only that server gets it."
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "*Why not start with one of these?* Because it is a second thing to keep true. A registry note can be a key and value, as in *Key-value stores*; but a server that crashes leaves its notes behind, pointing at a server that is gone, and a phone that moves can be in two places for a moment. Until the number of servers makes sending to all expensive, keep nothing."
+        }
+      ]
+    },
+    {
+      "id": "s-the-pipe-can-lose",
+      "title": "The pipe can lose a message",
+      "md": "Is the pipe safe? Here is answer 13 on its way to Nia, whose stream is on server 3. Choose where a link drops, say what she gets, and then look.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-lose",
+          "kind": "sequence",
+          "title": "Answer 13 on its way",
+          "alt": "The author posts answer 13 to server 1, which publishes it to the pipe; the pipe sends it to server 3, which writes it to Nia.",
+          "spec": {
+            "participants": [
+              {
+                "id": "a",
+                "label": "Author"
+              },
+              {
+                "id": "s1",
+                "label": "Server 1"
+              },
+              {
+                "id": "p",
+                "label": "Pipe"
+              },
+              {
+                "id": "s3",
+                "label": "Server 3"
+              },
+              {
+                "id": "n",
+                "label": "Nia"
+              }
+            ],
+            "messages": [
+              {
+                "from": "a",
+                "to": "s1",
+                "label": "post answer 13"
+              },
+              {
+                "from": "s1",
+                "to": "p",
+                "label": "publish 13"
+              },
+              {
+                "from": "p",
+                "to": "s3",
+                "label": "answer 13"
+              },
+              {
+                "from": "s3",
+                "to": "n",
+                "label": "answer 13"
+              }
+            ],
+            "faults": {
+              "outcomes": [
+                "shown",
+                "lost"
+              ],
+              "ok": "shown",
+              "predict": true,
+              "points": [
+                {
+                  "id": "sub",
+                  "kind": "cut",
+                  "after": 2,
+                  "between": [
+                    "p",
+                    "s3"
+                  ],
+                  "label": "Server 3 loses the pipe",
+                  "outcome": "lost",
+                  "skip": [
+                    3,
+                    4
+                  ],
+                  "md": "Server 3 is cut off at the moment of publishing. Redis Pub/Sub keeps nothing for it, so the message is gone."
+                },
+                {
+                  "id": "pub",
+                  "kind": "cut",
+                  "after": 1,
+                  "between": [
+                    "s1",
+                    "p"
+                  ],
+                  "label": "Server 1 loses the pipe",
+                  "outcome": "lost",
+                  "skip": [
+                    2,
+                    3,
+                    4
+                  ],
+                  "md": "The publish never arrives, so no server hears it. Nothing was written down."
+                },
+                {
+                  "id": "late",
+                  "kind": "cut",
+                  "after": 4,
+                  "between": [
+                    "s3",
+                    "n"
+                  ],
+                  "label": "Her line drops afterwards",
+                  "outcome": "shown",
+                  "md": "She had it before the link dropped."
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-write-it-down-first",
+      "title": "Write it down first",
+      "md": "In *Publish/subscribe: one event, many consumers* a copy waited in a queue for the team that was away. Redis's pipe has no queue. Its own documentation says delivery is *at-most-once*: if a subscriber is disconnected, the message is gone for good.\n\nSo the pipe cannot be where an answer lives. Before publishing, Bookbay writes answer 13 into the database: the **record** you met with server-sent events. The pipe only makes the answer arrive fast. Cut the links again and see what is different.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-record",
+          "kind": "sequence",
+          "title": "Record first, then the pipe",
+          "alt": "Server 1 saves the answer in the database, then publishes it; server 3 writes it to Nia.",
+          "spec": {
+            "participants": [
+              {
+                "id": "a",
+                "label": "Author"
+              },
+              {
+                "id": "s1",
+                "label": "Server 1"
+              },
+              {
+                "id": "r",
+                "label": "Record"
+              },
+              {
+                "id": "p",
+                "label": "Pipe"
+              },
+              {
+                "id": "s3",
+                "label": "Server 3"
+              },
+              {
+                "id": "n",
+                "label": "Nia"
+              }
+            ],
+            "messages": [
+              {
+                "from": "a",
+                "to": "s1",
+                "label": "post answer 13"
+              },
+              {
+                "from": "s1",
+                "to": "r",
+                "label": "save 13"
+              },
+              {
+                "from": "s1",
+                "to": "p",
+                "label": "publish 13"
+              },
+              {
+                "from": "p",
+                "to": "s3",
+                "label": "answer 13"
+              },
+              {
+                "from": "s3",
+                "to": "n",
+                "label": "answer 13"
+              }
+            ],
+            "faults": {
+              "outcomes": [
+                "shown",
+                "shown late",
+                "not saved"
+              ],
+              "ok": "shown",
+              "points": [
+                {
+                  "id": "save",
+                  "kind": "cut",
+                  "after": 1,
+                  "between": [
+                    "s1",
+                    "r"
+                  ],
+                  "label": "Server 1 loses the database",
+                  "outcome": "not saved",
+                  "skip": [
+                    2,
+                    3,
+                    4,
+                    5
+                  ],
+                  "md": "Nothing is saved, so the author is told that it failed and posts it again."
+                },
+                {
+                  "id": "pub",
+                  "kind": "cut",
+                  "after": 2,
+                  "between": [
+                    "s1",
+                    "p"
+                  ],
+                  "label": "Server 1 loses the pipe",
+                  "outcome": "shown late",
+                  "skip": [
+                    3,
+                    4,
+                    5
+                  ],
+                  "md": "The answer is saved but not announced. A relay reads saved, unannounced answers and publishes them, as the outbox did."
+                },
+                {
+                  "id": "sub",
+                  "kind": "cut",
+                  "after": 3,
+                  "between": [
+                    "p",
+                    "s3"
+                  ],
+                  "label": "Server 3 loses the pipe",
+                  "outcome": "shown late",
+                  "skip": [
+                    4,
+                    5
+                  ],
+                  "md": "When its link returns, server 3 reads the record for everything after the last number it passed on."
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-who-notices",
+      "title": "Who notices she is one short?",
+      "md": "Nia's own line never broke, so her browser sends no last number. Server 3 is the one that knows. It remembers the number of the last answer it passed on, and when its link to the pipe comes back (the library that connects it can say so) it reads the record from there.\n\nAnd if server 1 stops between saving and publishing, a small program publishes what was saved and never announced: the relay from *Message queues and load leveling*.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Two places, two jobs",
+          "columns": [
+            "",
+            "What it keeps",
+            "What it is for"
+          ],
+          "rows": [
+            [
+              "The record",
+              "every answer, numbered",
+              "the truth: read it to catch up"
+            ],
+            [
+              "The pipe",
+              "nothing",
+              "a hint that something new is there"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "**The record is the truth. The pipe is only a hint.**"
+        }
+      ]
+    },
+    {
+      "id": "s-catch-up-then-listen",
+      "title": "Catch up, then listen",
+      "md": "A reader connecting does what you wrote in *Server-sent events: a stream you can pick up again*: send what was missed, then listen. But the record and the pipe are now two places, and news arrives while your code runs.\n\nNia has up to number 3. The last two lines of the file hand `connect` to `moments.py`, which calls it four times and lets an answer slip in at a different moment each time.",
+      "blocks": [
+        {
+          "type": "steps",
+          "items": [
+            {
+              "md": "Press Run and read the four lines. Which moments lose an answer?",
+              "when": "ran"
+            }
+          ]
+        },
+        {
+          "type": "code_cell",
+          "id": "cc-connect-run",
+          "lang": "python",
+          "file": "connect.py",
+          "given": [
+            {
+              "name": "feed.py",
+              "code": "\"\"\"A toy of the record and the pipe, for this lesson.\n\nThe record keeps each answer with its number. The pipe hands a\nnew answer to whoever is listening at that moment, and to nobody\nelse. No network. `slip` lets an answer arrive just before the\nn-th call your function makes.\n\"\"\"\n\n\nclass Feed:\n    def __init__(self):\n        self.rows = []          # the record: (number, text)\n        self.listeners = []     # who the pipe tells\n        self.calls, self.slip = 0, None\n\n    def publish(self, text):\n        row = (len(self.rows) + 1, text)\n        self.rows.append(row)            # write it down first\n        for send in list(self.listeners):\n            send(row)                    # then the pipe\n\n    def _a_call(self):\n        self.calls += 1\n        if self.calls == self.slip:\n            self.publish(\"slipped in\")\n\n    def after(self, last):\n        \"\"\"Read the record: the answers numbered above last.\"\"\"\n        self._a_call()\n        return [row for row in self.rows if row[0] > last]\n\n    def listen(self, send):\n        \"\"\"Join the pipe: send(row) is called for each new one.\"\"\"\n        self._a_call()\n        self.listeners.append(send)\n",
+              "note_md": "A toy of the server's record of answers for this lesson. It is no product."
+            },
+            {
+              "name": "moments.py",
+              "code": "\"\"\"Calls your connect() while an answer arrives at bad moments.\"\"\"\nfrom feed import Feed\n\nMOMENTS = [(\"before your first call\", 1), (\"between your calls\", 2),\n           (\"while you send old ones\", \"sending\"), (\"after you\", None)]\n\n\ndef run(connect, moment):\n    feed = Feed()\n    for n in range(1, 6):\n        feed.publish(f\"answer {n}\")\n    feed.calls = 0\n    feed.slip = moment if isinstance(moment, int) else None\n    got = []\n\n    def send(row):\n        got.append(row[0])\n        if moment == \"sending\" and len(got) == 1:\n            feed.publish(\"slipped in\")\n\n    connect(feed, 3, send)          # Nia has up to number 3\n    if moment is None:\n        feed.publish(\"slipped in\")\n    feed.publish(\"later\")\n    return got, [n for n, _ in feed.rows if n > 3]\n\n\ndef show(connect):\n    for name, moment in MOMENTS:\n        got, want = run(connect, moment)\n        if got == want:\n            verdict = \"ok\"\n        elif set(want) - set(got):\n            verdict = \"LOST one\"\n        else:\n            verdict = \"twice or out of order\"\n        print(f\"{name:<25} {' '.join(map(str, got)):<12} {verdict}\")\n",
+              "note_md": "Calls your `connect` while an answer slips in at different moments, and prints each result."
+            }
+          ],
+          "code": "def connect(feed, last, send):\n    # catch up, then listen\n    for row in feed.after(last):\n        send(row)\n    feed.listen(send)\n\n\nimport moments\nmoments.show(connect)",
+          "readonly": true
+        },
+        {
+          "type": "prose",
+          "md": "Between reading the record and listening, this code is deaf. What arrives then is in the record, and nobody looks there again."
+        }
+      ]
+    },
+    {
+      "id": "s-turn-it-round",
+      "title": "Turn the two calls round",
+      "guess": true,
+      "md": "The cure looks easy: listen first, then read the record. Before you try it, say what will happen.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-swap",
+        "form": "pick",
+        "prompt_md": "If you listen first and read the record second, does every moment come out right?",
+        "spec": {
           "options": [
             {
               "id": "a",
-              "md": "Yes, the timeout has not passed",
-              "correct": true,
-              "why_md": "Right. 45 s is under the 60 s timeout, so one ping may simply be late."
+              "md": "Yes, whatever arrives is caught by the pipe or the record",
+              "why_md": "It is caught, all right. Count how many times each one reaches her, and in what order."
             },
             {
               "id": "b",
-              "md": "No, a ping is overdue",
-              "correct": false,
-              "why_md": "One late ping is not enough. The timeout allows for delays before marking the user offline."
+              "md": "No, one can reach her twice, or ahead of older ones",
+              "why_md": "Yes. The pipe delivers while you are still reading and sending the old.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "No, one that arrives between the calls is still lost",
+              "why_md": "Once you listen first, nothing between the calls can be missed."
+            },
+            {
+              "id": "d",
+              "md": "No, the old answers never reach her at all",
+              "why_md": "Reading the record still sends them."
             }
           ]
+        },
+        "explain_md": "Listening first loses nothing, and lets the new overtake the old."
+      },
+      "blocks": [
+        {
+          "type": "steps",
+          "items": [
+            {
+              "md": "Swap the two: `feed.listen(send)` first, then the loop. Change nothing else.",
+              "when": "swapped"
+            },
+            {
+              "md": "Press Run and read the four lines.",
+              "when": "ran"
+            }
+          ]
+        },
+        {
+          "type": "code_cell",
+          "id": "cc-connect-swap",
+          "lang": "python",
+          "file": "connect.py",
+          "given": [
+            {
+              "name": "feed.py",
+              "code": "\"\"\"A toy of the record and the pipe, for this lesson.\n\nThe record keeps each answer with its number. The pipe hands a\nnew answer to whoever is listening at that moment, and to nobody\nelse. No network. `slip` lets an answer arrive just before the\nn-th call your function makes.\n\"\"\"\n\n\nclass Feed:\n    def __init__(self):\n        self.rows = []          # the record: (number, text)\n        self.listeners = []     # who the pipe tells\n        self.calls, self.slip = 0, None\n\n    def publish(self, text):\n        row = (len(self.rows) + 1, text)\n        self.rows.append(row)            # write it down first\n        for send in list(self.listeners):\n            send(row)                    # then the pipe\n\n    def _a_call(self):\n        self.calls += 1\n        if self.calls == self.slip:\n            self.publish(\"slipped in\")\n\n    def after(self, last):\n        \"\"\"Read the record: the answers numbered above last.\"\"\"\n        self._a_call()\n        return [row for row in self.rows if row[0] > last]\n\n    def listen(self, send):\n        \"\"\"Join the pipe: send(row) is called for each new one.\"\"\"\n        self._a_call()\n        self.listeners.append(send)\n",
+              "note_md": "A toy of the server's record of answers for this lesson. It is no product."
+            },
+            {
+              "name": "moments.py",
+              "code": "\"\"\"Calls your connect() while an answer arrives at bad moments.\"\"\"\nfrom feed import Feed\n\nMOMENTS = [(\"before your first call\", 1), (\"between your calls\", 2),\n           (\"while you send old ones\", \"sending\"), (\"after you\", None)]\n\n\ndef run(connect, moment):\n    feed = Feed()\n    for n in range(1, 6):\n        feed.publish(f\"answer {n}\")\n    feed.calls = 0\n    feed.slip = moment if isinstance(moment, int) else None\n    got = []\n\n    def send(row):\n        got.append(row[0])\n        if moment == \"sending\" and len(got) == 1:\n            feed.publish(\"slipped in\")\n\n    connect(feed, 3, send)          # Nia has up to number 3\n    if moment is None:\n        feed.publish(\"slipped in\")\n    feed.publish(\"later\")\n    return got, [n for n, _ in feed.rows if n > 3]\n\n\ndef show(connect):\n    for name, moment in MOMENTS:\n        got, want = run(connect, moment)\n        if got == want:\n            verdict = \"ok\"\n        elif set(want) - set(got):\n            verdict = \"LOST one\"\n        else:\n            verdict = \"twice or out of order\"\n        print(f\"{name:<25} {' '.join(map(str, got)):<12} {verdict}\")\n",
+              "note_md": "Calls your `connect` while an answer slips in at different moments, and prints each result."
+            }
+          ],
+          "code": "def connect(feed, last, send):\n    # catch up, then listen\n    for row in feed.after(last):\n        send(row)\n    feed.listen(send)\n\n\nimport moments\nmoments.show(connect)",
+          "check": {
+            "tests": [
+              {
+                "id": "swapped",
+                "name": "you listen before you read",
+                "code": "from moments import run\ngot, want = run(connect, 2)\nassert got != want and not set(want) - set(got), 'got ' + str(got)",
+                "fail_md": "Swap just the two: `feed.listen(send)` first, then the loop that reads the record. Change nothing else yet."
+              }
+            ]
+          },
+          "hints": [
+            "Move only the line that joins the pipe.",
+            "`feed.listen(send)` goes above the `for`."
+          ],
+          "solution": "def connect(feed, last, send):\n    feed.listen(send)\n    for row in feed.after(last):\n        send(row)\n\n\nimport moments\nmoments.show(connect)",
+          "success_md": "Nothing is lost now, and two moments deliver twice or out of order. You have broken it both ways."
         }
-      }
+      ]
+    },
+    {
+      "id": "s-neither-order",
+      "title": "Mend it: every answer once, in order",
+      "md": "Read the record first and you are not listening when news comes. Listen first and news comes while you are still sending the old. Neither order is right on its own.\n\nNia has up to number 3. Make her get **4, 5, 6, 7**, each once and in that order, at all four moments. An answer can also arrive while you are sending the old ones. `send(row)` writes one row, a `(number, text)` pair, to her.",
+      "blocks": [
+        {
+          "type": "prose",
+          "md": "You may want something `feed.listen` can call that knows whether you are still catching up. Python lets you write a function inside a function, and the inner one can read the outer one's names:"
+        },
+        {
+          "type": "code",
+          "lang": "python",
+          "code": "def outer():\n    box = []\n    def inner(row):        # made inside outer\n        box.append(row)    # it can use outer's box\n    return inner"
+        },
+        {
+          "type": "steps",
+          "items": [
+            {
+              "md": "Change `connect` until all four lines say `ok`.",
+              "when": "whole"
+            }
+          ]
+        },
+        {
+          "type": "code_cell",
+          "id": "cc-connect-mend",
+          "lang": "python",
+          "file": "connect.py",
+          "given": [
+            {
+              "name": "feed.py",
+              "code": "\"\"\"A toy of the record and the pipe, for this lesson.\n\nThe record keeps each answer with its number. The pipe hands a\nnew answer to whoever is listening at that moment, and to nobody\nelse. No network. `slip` lets an answer arrive just before the\nn-th call your function makes.\n\"\"\"\n\n\nclass Feed:\n    def __init__(self):\n        self.rows = []          # the record: (number, text)\n        self.listeners = []     # who the pipe tells\n        self.calls, self.slip = 0, None\n\n    def publish(self, text):\n        row = (len(self.rows) + 1, text)\n        self.rows.append(row)            # write it down first\n        for send in list(self.listeners):\n            send(row)                    # then the pipe\n\n    def _a_call(self):\n        self.calls += 1\n        if self.calls == self.slip:\n            self.publish(\"slipped in\")\n\n    def after(self, last):\n        \"\"\"Read the record: the answers numbered above last.\"\"\"\n        self._a_call()\n        return [row for row in self.rows if row[0] > last]\n\n    def listen(self, send):\n        \"\"\"Join the pipe: send(row) is called for each new one.\"\"\"\n        self._a_call()\n        self.listeners.append(send)\n",
+              "note_md": "A toy of the server's record of answers for this lesson. It is no product."
+            },
+            {
+              "name": "moments.py",
+              "code": "\"\"\"Calls your connect() while an answer arrives at bad moments.\"\"\"\nfrom feed import Feed\n\nMOMENTS = [(\"before your first call\", 1), (\"between your calls\", 2),\n           (\"while you send old ones\", \"sending\"), (\"after you\", None)]\n\n\ndef run(connect, moment):\n    feed = Feed()\n    for n in range(1, 6):\n        feed.publish(f\"answer {n}\")\n    feed.calls = 0\n    feed.slip = moment if isinstance(moment, int) else None\n    got = []\n\n    def send(row):\n        got.append(row[0])\n        if moment == \"sending\" and len(got) == 1:\n            feed.publish(\"slipped in\")\n\n    connect(feed, 3, send)          # Nia has up to number 3\n    if moment is None:\n        feed.publish(\"slipped in\")\n    feed.publish(\"later\")\n    return got, [n for n, _ in feed.rows if n > 3]\n\n\ndef show(connect):\n    for name, moment in MOMENTS:\n        got, want = run(connect, moment)\n        if got == want:\n            verdict = \"ok\"\n        elif set(want) - set(got):\n            verdict = \"LOST one\"\n        else:\n            verdict = \"twice or out of order\"\n        print(f\"{name:<25} {' '.join(map(str, got)):<12} {verdict}\")\n",
+              "note_md": "Calls your `connect` while an answer slips in at different moments, and prints each result."
+            }
+          ],
+          "code": "def connect(feed, last, send):\n    feed.listen(send)\n    for row in feed.after(last):\n        send(row)\n\n\nimport moments\nmoments.show(connect)",
+          "check": {
+            "tests": [
+              {
+                "id": "between",
+                "name": "an answer between your two calls",
+                "code": "from moments import run\ngot, want = run(connect, 2)\nassert got == want, 'got ' + str(got)",
+                "fail_md": "An answer that arrives between your two calls reaches her twice or too early. What should happen to what the pipe brings while you are still reading the record?"
+              },
+              {
+                "id": "sending",
+                "name": "an answer while you send the old ones",
+                "code": "from moments import run\ngot, want = run(connect, 'sending')\nassert got == want, 'got ' + str(got)",
+                "fail_md": "An answer arrived while you were still sending the old ones, and it was lost, sent twice or sent too early. Is what you hold read again after the last old one?"
+              },
+              {
+                "id": "first",
+                "name": "an answer before your first call",
+                "code": "from moments import run\ngot, want = run(connect, 1)\nassert got == want, 'got ' + str(got)",
+                "fail_md": "An answer that arrives before you start is read from the record and may also come from the pipe. Send each number once."
+              },
+              {
+                "id": "after",
+                "name": "an answer after you are done",
+                "code": "from moments import run\ngot, want = run(connect, None)\nassert got == want, 'got ' + str(got)",
+                "fail_md": "An answer published after you finished never arrived, or arrived twice. After catching up, the pipe's answers go straight to her."
+              },
+              {
+                "id": "whole",
+                "name": "all four moments",
+                "code": "from moments import run\ngot, want = run(connect, 2)\nassert got == want, 'got ' + str(got)\nfrom moments import run\ngot, want = run(connect, 'sending')\nassert got == want, 'got ' + str(got)\nfrom moments import run\ngot, want = run(connect, 1)\nassert got == want, 'got ' + str(got)\nfrom moments import run\ngot, want = run(connect, None)\nassert got == want, 'got ' + str(got)",
+                "fail_md": "One of the checks before this one still fails."
+              }
+            ]
+          },
+          "hints": [
+            "While you are still reading the record and sending, what should happen to a row the pipe brings? It should not reach her yet.",
+            "Write a function of your own inside `connect` and give that to `feed.listen`. While you are catching up, it only puts the row in a list.",
+            "Send the old rows one by one, then the waiting ones, skipping any number you already sent, until the list is empty. After that let your function send new rows straight to her."
+          ],
+          "solution": "def connect(feed, last, send):\n    waiting = []          # what the pipe brought meanwhile\n    catching_up = True\n\n    def arrive(row):\n        if catching_up:\n            waiting.append(row)\n        else:\n            send(row)\n\n    feed.listen(arrive)           # listen first\n    old = feed.after(last)        # then read the record\n    while old or waiting:\n        row = old.pop(0) if old else waiting.pop(0)\n        if row[0] > last:         # not sent already\n            send(row)\n            last = row[0]\n    catching_up = False\n\n\nimport moments\nmoments.show(connect)",
+          "success_md": "Listen first, hold what comes, send everything once in number order, then pass the new ones straight through. This holds because one thing runs at a time here. With threads, the moment of handing over needs a lock."
+        }
+      ]
+    },
+    {
+      "id": "s-her-phone-is-away",
+      "title": "Her phone is in her pocket",
+      "introduces": [
+        "push notification"
+      ],
+      "md": "Now Nia has no stream open at all. There is nowhere to publish to, and publishing to a channel nobody hears loses nothing, because the record has the message. When she opens the app, your `connect` sends it.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Where a message for Nia goes",
+          "columns": [
+            "Nia",
+            "What Bookbay does"
+          ],
+          "rows": [
+            [
+              "Stream open",
+              "Save it, then publish it to her server, which writes it to her line."
+            ],
+            [
+              "No stream",
+              "Save it. It reaches her through `connect` when she comes back."
+            ],
+            [
+              "No stream, and it should not wait",
+              "Save it, and ask the phone maker's service to tell the phone, with a **push notification**."
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "The notification only says that something is waiting. The message itself still comes from the record, the same way as every other."
+        }
+      ]
+    },
+    {
+      "id": "s-is-nia-online",
+      "title": "Is Nia online?",
+      "introduces": [
+        "presence"
+      ],
+      "sitting": {
+        "title": "Who is here"
+      },
+      "md": "A reading room wants a green dot beside each member who is online. That is **presence**. The server cannot see that Nia's phone died; from its side the line is merely quiet, as in *WebSockets and stateful connection servers*. So the app says *still here* every 30 seconds, and after 90 seconds without one the server marks her gone.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "text",
+          "code": "08:00:00   Nia's phone says: still here\n08:00:05   the battery dies\n08:00:30   nothing\n08:01:00   nothing\n08:01:30   90 s with nothing: marked offline",
+          "caption_md": "Nia shows as online for 85 seconds after her phone is dead."
+        },
+        {
+          "type": "prose",
+          "md": "So *online* means *heard from in the last 90 seconds*. It is a guess, never a fact, and *last seen 08:00* is only the time of the last sign of life. Why wait 90 seconds and not 30? A single lost signal would flick her dot off and on. A store that removes a key by itself after a time does this well: each *still here* renews the key, and when it runs out she is offline."
+        }
+      ]
+    },
+    {
+      "id": "s-the-typing-dots",
+      "title": "Dots cost more than words",
+      "md": "Knowing that Nia is online costs a small message now and then. Telling everyone about it costs far more. The room of a famous book has 5,000 members: if each arrival is announced to those already there, filling the room sends 12,497,500 messages.\n\nNow the typing dots. Twenty members are typing. Each typing phone sends a *typing* signal every 3 seconds, and the server passes it to all 5,000.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-dots",
+        "form": "number",
+        "prompt_md": "About how many messages a second does the server send for the dots?",
+        "spec": {
+          "answer": 33333,
+          "tolerance": 400,
+          "unit": "messages a second",
+          "typed": true,
+          "common_wrong": [
+            {
+              "value": 7,
+              "why_md": "That is the signals arriving at the server. Each one is then sent to how many people?"
+            },
+            {
+              "value": 100000,
+              "why_md": "Each phone signals once every 3 seconds, not once a second."
+            },
+            {
+              "value": 10000,
+              "why_md": "That is the talk itself, two messages a second to 5,000. Count the signals arriving a second, then whom each goes to."
+            }
+          ]
+        },
+        "explain_md": "Twenty signals every 3 seconds, each sent to 5,000: about 33,333 a second."
+      },
+      "after_md": "**About 33,333 a second.** The room's talk, two messages a second to 5,000 people, is 10,000 a second. The dots cost 3.3 times the words, and say nothing."
+    },
+    {
+      "id": "s-what-a-big-room-shows",
+      "title": "What a big room shows",
+      "md": "The rule is not *no dots*. The cost is how many are typing times how many are listening, so it depends on the room.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "What each room shows",
+          "columns": [
+            "",
+            "A room of 8 friends",
+            "The famous book's room"
+          ],
+          "rows": [
+            [
+              "Typing dots",
+              "yes: two typing is about 5 messages a second",
+              "no"
+            ],
+            [
+              "Who is online",
+              "each name, with a dot",
+              "how many, updated every 10 s: 500 messages a second"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "For the small room, show everything. For the big room, show a count that changes now and then, or nothing. A product manager may ask for dots everywhere; the sum is your answer."
+        },
+        {
+          "type": "prose",
+          "md": "One thing is left out of all this. Ines Vale has 900,000 followers, and one post of hers must reach all of them, though most have no page open. Who should do the work, the one who writes or each one who reads? That is *Fan-out on write vs fan-out on read*."
+        }
+      ]
     }
+  ],
+  "recap": {
+    "ask": "Somebody says, 'The pipe delivers messages, so we needn't save them.' What do you say, and what else must a connection server do?",
+    "points": [
+      "News crosses servers on a pipe that can lose it, so save first; on connect, listen, hold, then send once in order.",
+      "One reader: send to all servers while they are few; later, a registry or a channel per person.",
+      "Online means heard from lately, and telling a whole room about each change costs the most."
+    ],
+    "pitfall": "Believing that a published message will reach whoever was disconnected."
+  },
+  "deeper": [
+    {
+      "title": "A pipe that keeps messages",
+      "md": "Redis also has Streams, which keep entries so a reader that was away can ask for them. That moves the catch-up into the pipe, at the price of storing what passes through."
+    },
+    {
+      "title": "One person, several devices",
+      "md": "A registry note can hold more than one server for a user, one for each device with a stream open. Send to each."
+    },
+    {
+      "title": "Notes left behind by a crash",
+      "md": "Give each registry note a time to live, renewed by the server that wrote it. A crashed server stops renewing, and its notes disappear."
+    }
+  ],
+  "exit_ticket": [
+    "sd-realtime-at-scale/exit-1",
+    "sd-realtime-at-scale/exit-2",
+    "sd-realtime-at-scale/exit-3",
+    "sd-realtime-at-scale/exit-4",
+    "sd-realtime-at-scale/exit-5"
   ],
   "depth_threads": [
     {
@@ -372,57 +1115,107 @@
       "status": "stub"
     }
   ],
-  "schema": "adhy.topic/2",
-  "id": "sd-realtime-at-scale",
-  "version": 1,
-  "title": "Routing messages to millions of open connections",
-  "size": "standard",
-  "est_min": 28,
-  "kcs": [
+  "anticipated_doubts": [
     {
-      "id": "kc-session-registry",
-      "version": 1,
-      "statement": "To deliver a message to user B, the sender's connection server looks up which connection server holds B in a session registry (a key-value store of user → server) and forwards the message there, or publishes it to B's pub/sub channel that B's server subscribes to."
+      "id": "d-rt-why-record",
+      "beat": "b-lesson",
+      "question": "If the pipe delivers the message, why save it at all?",
+      "match": [
+        "why save",
+        "pipe delivers",
+        "need the database"
+      ],
+      "answer_md": "The pipe delivers only to whoever is listening at that moment. A server that is cut off, or a reader who is away, gets nothing from it. The record is what they read later.",
+      "deeper_md": "Save first and publish second, so that a message the pipe loses can still be read back.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Record and pipe",
+        "md": "The record is the truth and keeps everything. The pipe is a hint and keeps nothing.",
+        "verify": {
+          "id": "q-br-rt-pipe",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-record-and-pipe"
+          ],
+          "prompt_md": "A server's link to the pipe drops for two seconds. What brings back what it missed?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The pipe sends it when the link returns",
+              "correct": false,
+              "why_md": "It keeps nothing for a subscriber that is away."
+            },
+            {
+              "id": "b",
+              "md": "The server reads the record",
+              "correct": true,
+              "why_md": "Right: it asks from the last number it passed on."
+            },
+            {
+              "id": "c",
+              "md": "Each reader's browser asks the pipe",
+              "correct": false,
+              "why_md": "Readers have no link to the pipe."
+            }
+          ]
+        }
+      }
     },
     {
-      "id": "kc-offline-delivery",
-      "version": 1,
-      "statement": "If the recipient has no open connection, the message is persisted for later sync on reconnect and a mobile push notification is sent instead."
-    },
-    {
-      "id": "kc-presence-tracking",
-      "version": 1,
-      "statement": "Presence (online/last seen) is tracked from connect and disconnect events plus periodic client pings with a timeout, because a dropped connection is not always reported."
+      "id": "d-rt-registry",
+      "beat": "b-lesson",
+      "question": "Why not start with a registry?",
+      "match": [
+        "registry first",
+        "why not registry",
+        "lookup table"
+      ],
+      "answer_md": "Because it is a second thing to keep true. With a few servers, sending to all wastes little and has nothing to go stale.",
+      "deeper_md": "When the waste grows with the number of servers, add a registry or a channel per reader.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Send to all or look up",
+        "md": "Send to all: simple, wasteful when there are many servers. Look up: cheap to send, and a note that can go stale.",
+        "verify": {
+          "id": "q-br-rt-waste",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-session-registry"
+          ],
+          "prompt_md": "Four servers, 500 private messages a second. What is the sensible first design?",
+          "options": [
+            {
+              "id": "a",
+              "md": "A registry with a lock",
+              "correct": false,
+              "why_md": "It costs more upkeep than it saves here."
+            },
+            {
+              "id": "b",
+              "md": "Publish each to all four",
+              "correct": true,
+              "why_md": "Right: 1,500 wasted receipts a second is small."
+            },
+            {
+              "id": "c",
+              "md": "One server holds everybody",
+              "correct": false,
+              "why_md": "One server cannot hold them all."
+            }
+          ]
+        }
+      }
     }
   ],
-  "mode_hint": "quiz",
-  "requires": [
-    "sd-websockets",
-    "sd-pub-sub",
-    "sd-key-value-store"
-  ],
-  "suggests": [
-    "sd-distributed-cache"
-  ],
-  "confusable_with": [],
-  "introduces": [
-    "connection server",
-    "session registry",
-    "presence"
-  ],
-  "uses": [
-    "websockets",
-    "publish/subscribe",
-    "key-value store",
-    "persistent connection"
-  ],
   "problem_ideas": [
-    "Trace a message from Alice (server 7) to Bob (server 42) step by step, naming every store touched",
-    "50M online users each ping every 30 s: what write QPS does presence put on the registry?",
-    "Bob's server crashes: what happens to his registry entry and to messages in flight?",
-    "A group chat with 500 members: how many registry lookups per message, and how would you batch them?",
-    "Compare registry lookup vs per-user pub/sub channels on latency and broker load",
-    "Design the sync-on-reconnect API using a per-conversation cursor"
+    "Trace a message from one reader's server to another's, naming every store touched",
+    "Say what a connection server must do when its link to the pipe comes back",
+    "Make a reconnecting reader's catch-up deliver each message once, in order",
+    "Work out the cost of typing dots in a room of 5,000 and say what to show instead",
+    "Decide when a registry is worth its upkeep",
+    "Say what happens to a message for a reader whose phone is closed"
   ],
   "sources": [
     {
@@ -442,16 +1235,11 @@
       "entry": "system-design-interview-problems/design-whatsapp"
     }
   ],
-  "mode": "quiz",
-  "exit_ticket": [
-    "sd-realtime-at-scale/exit-1",
-    "sd-realtime-at-scale/exit-2",
-    "sd-realtime-at-scale/exit-3"
-  ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-realtime-at-scale"
+    "origin": "static",
+    "job": "sd-u18-build-sd-realtime-at-scale",
+    "note": "Rebuilt as a screen lesson from design.md and the unit's seams. The first-pass flow lesson is retired."
   },
   "parts": [
     {
@@ -463,259 +1251,1065 @@
           "title": "Routing messages to millions of open connections",
           "kcs": [
             "kc-session-registry",
+            "kc-record-and-pipe",
+            "kc-connect-gap",
             "kc-offline-delivery",
             "kc-presence-tracking"
           ],
-          "est_minutes": 25,
+          "est_minutes": 22,
           "blocks": [
             {
-              "id": "blk-sd-realtime-at-scale-hook-01",
-              "block": {
-                "type": "prose",
-                "md": "Alice's phone holds an open WebSocket to **connection server** 7. Bob's holds one to server 42. The chat app runs hundreds of such servers, and each knows only its own users. Alice sends \"hi\" to Bob. How does server 7 find him?"
-              }
-            },
-            {
-              "id": "blk-sd-realtime-at-scale-hook-02",
+              "id": "blk-sd-realtime-at-scale-recall-01",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-find-bob",
+                "id": "tn-recall-pubsub",
                 "form": "pick",
-                "prompt_md": "How should server 7 find Bob?",
+                "prompt_md": "In *Publish/subscribe: one event, many consumers*, one message is sent to a topic with three subscribed queues. Who gets it?",
                 "spec": {
                   "options": [
                     {
                       "id": "a",
-                      "md": "Send the message to every server",
-                      "why_md": "That would mean every server does work for every message. The cost grows with the fleet, so it does not scale.",
-                      "misconception": "mc-realtime-broadcast-all"
+                      "md": "One of the three, whichever asks first",
+                      "why_md": "That is one queue shared by three readers."
                     },
                     {
                       "id": "b",
-                      "md": "Look Bob up in a shared table of user to server",
-                      "why_md": "This is the usual answer: one lookup says Bob is on server 42, and the message goes only there.",
-                      "correct": true
+                      "md": "Nobody, until a reader asks the topic",
+                      "why_md": "The topic copies the message into the queues at once."
                     },
                     {
                       "id": "c",
-                      "md": "Ask Bob's phone which server it uses",
-                      "why_md": "That would mean server 7 can reach Bob's phone. It cannot: it holds only its own users' connections."
+                      "md": "Each queue gets its own copy of it",
+                      "why_md": "Yes. A topic copies.",
+                      "correct": true
                     }
                   ]
                 },
-                "explain_md": "Broadcasting to hundreds of servers wastes work. A shared table answers one question, \"which server holds Bob?\", in one lookup. Server 7 then forwards the message to server 42 only."
+                "explain_md": "A queue shares; a topic copies."
               }
             },
             {
-              "id": "blk-sd-realtime-at-scale-hook-03",
+              "id": "blk-sd-realtime-at-scale-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-resume",
+                "form": "pick",
+                "prompt_md": "In *Server-sent events: a stream you can pick up again*, what did the browser send so the server could catch it up?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The number of the last message it got",
+                      "why_md": "Yes. The server sends what came after.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Every message it has, so the server can compare",
+                      "why_md": "Only a number is sent."
+                    },
+                    {
+                      "id": "c",
+                      "md": "The time at which the line broke",
+                      "why_md": "The browser does not know exactly, and clocks differ."
+                    }
+                  ]
+                },
+                "explain_md": "The reader says where it got to; the server does the rest."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-only-some-saw-it-01",
               "block": {
                 "type": "prose",
-                "md": "A **connection server** holds users' open WebSocket connections. To reach a user on another server, it looks the user up in a **session registry**, a key-value store of user to server, and forwards the message there."
+                "title": "Only some readers saw it",
+                "md": "A reader writes to Bookbay: *Ines Vale answered question 12, and my friend saw it. I didn't.* (Bookbay and every figure here are invented.) The Q&A has 60,000 watching, so their streams are spread over four **connection servers**, the machines that hold the open lines. Ines Vale posts each answer like any form, and the load balancer sends that request to one of the four."
               }
             },
             {
-              "id": "blk-sd-realtime-at-scale-alice-to-bob-four-hops-01",
+              "id": "blk-sd-realtime-at-scale-only-some-saw-it-11",
               "block": {
-                "type": "prose",
-                "title": "Alice's message to Bob takes four hops",
-                "md": "When Bob connected, server 42 wrote `bob → server 42` into the registry.\n\n1. Alice sends her message to server 7.\n2. Server 7 asks the registry where Bob is. It answers server 42.\n3. Server 7 forwards the message to server 42.\n4. Server 42 writes it to Bob's WebSocket."
+                "type": "compare",
+                "title": "Who saw answer 12",
+                "columns": [
+                  "Reader",
+                  "Joined",
+                  "Stream held by",
+                  "Saw it"
+                ],
+                "rows": [
+                  [
+                    "Sam",
+                    "18:50",
+                    "server 1",
+                    "yes"
+                  ],
+                  [
+                    "Omar",
+                    "18:52",
+                    "server 2",
+                    "no"
+                  ],
+                  [
+                    "Nia",
+                    "18:55",
+                    "server 3",
+                    "no"
+                  ],
+                  [
+                    "Ivy",
+                    "19:01",
+                    "server 1",
+                    "yes"
+                  ],
+                  [
+                    "Lee",
+                    "19:02",
+                    "server 4",
+                    "no"
+                  ]
+                ]
               }
             },
             {
-              "id": "blk-sd-realtime-at-scale-alice-to-bob-four-hops-02",
+              "id": "blk-sd-realtime-at-scale-only-some-saw-it-12",
               "block": {
                 "type": "diagram",
-                "id": "dg-alice-to-bob",
+                "id": "dg-four",
+                "kind": "architecture",
+                "title": "Where each request goes",
+                "alt": "Readers hold a stream with one of four servers. The author's answer is posted through the load balancer to server 1.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "au",
+                      "label": "Author",
+                      "type": "user"
+                    },
+                    {
+                      "id": "lb",
+                      "label": "Load balancer",
+                      "type": "lb"
+                    },
+                    {
+                      "id": "s1",
+                      "label": "Server 1",
+                      "type": "server"
+                    },
+                    {
+                      "id": "s3",
+                      "label": "Server 3",
+                      "type": "server"
+                    },
+                    {
+                      "id": "sam",
+                      "label": "Sam",
+                      "type": "user"
+                    },
+                    {
+                      "id": "nia",
+                      "label": "Nia",
+                      "type": "user"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "au",
+                      "to": "lb",
+                      "label": "post answer 12"
+                    },
+                    {
+                      "from": "lb",
+                      "to": "s1",
+                      "label": "post answer 12"
+                    },
+                    {
+                      "from": "sam",
+                      "to": "s1",
+                      "label": "open stream"
+                    },
+                    {
+                      "from": "nia",
+                      "to": "s3",
+                      "label": "open stream"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-only-some-saw-it-13",
+              "block": {
+                "type": "prose",
+                "md": "Read the last two columns together. Everyone who saw it has a stream on server 1, the server the author's post happened to reach. Server 1 wrote the answer into each stream that **it** holds, and that is all any of the four can do: only the machine that holds a line can write to it. Nothing crashed. The other three were never told."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-tell-all-four-01",
+              "block": {
+                "type": "prose",
+                "title": "Tell all four",
+                "md": "So server 1 has to tell the others. You already have the tool. In *Publish/subscribe: one event, many consumers* the checkout said an event once, and a topic gave every team a copy. Here every connection server subscribes to a topic for this Q&A, and server 1 publishes the answer once. Each of the four writes it to its own readers."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-tell-all-four-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-pipe",
                 "kind": "sequence",
-                "title": "Alice's message to Bob",
-                "alt": "Alice sends a message to server 7. Server 7 asks the session registry where Bob is and gets server 42. Server 7 forwards the message to server 42, which sends it to Bob over his WebSocket.",
+                "title": "One publish, four copies",
+                "alt": "Server 1 publishes answer 12 once; the pipe hands a copy to each of the four servers.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "s1",
+                      "label": "Server 1"
+                    },
+                    {
+                      "id": "p",
+                      "label": "Pipe"
+                    },
+                    {
+                      "id": "s2",
+                      "label": "Server 2"
+                    },
+                    {
+                      "id": "s3",
+                      "label": "Server 3"
+                    },
+                    {
+                      "id": "s4",
+                      "label": "Server 4"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "s1",
+                      "to": "p",
+                      "label": "publish answer 12"
+                    },
+                    {
+                      "from": "p",
+                      "to": "s1",
+                      "label": "answer 12"
+                    },
+                    {
+                      "from": "p",
+                      "to": "s2",
+                      "label": "answer 12"
+                    },
+                    {
+                      "from": "p",
+                      "to": "s3",
+                      "label": "answer 12"
+                    },
+                    {
+                      "from": "p",
+                      "to": "s4",
+                      "label": "answer 12"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-tell-all-four-12",
+              "block": {
+                "type": "prose",
+                "md": "Call whatever carries news between the servers the **pipe**. It is often Redis Pub/Sub, a part of Redis made for this, where each server says: send me what is published for `qa-7`. One publish, four copies, 60,000 readers. For news that everyone gets, that is the whole job."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-tell-all-four-13",
+              "block": {
+                "type": "prose",
+                "md": "*Couldn't server 1 call the other three itself?* It could, if it knew who they were. A fifth server added tonight would be left out until somebody changed a list. With a topic, the new server subscribes and is included. (In *Publish/subscribe: one event, many consumers* each team also had a queue, which kept its copies while the team was away. This pipe is a different thing, and how different matters soon.)"
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-a-message-for-nia-01",
+              "block": {
+                "type": "prose",
+                "title": "A message for Nia alone",
+                "md": "Now the bookseller writes to Nia only: *Your signed copy is ready.* One reader, one line, on server 3. The simplest thing that works is to publish it to all four and let the three that don't hold her drop it. Is that fine? Count it, with 500 private messages a second across Bookbay."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-a-message-for-nia-11",
+              "block": {
+                "type": "compare",
+                "title": "Sending every private message to every server",
+                "columns": [
+                  "Servers",
+                  "Copies received a second",
+                  "Of those, thrown away"
+                ],
+                "rows": [
+                  [
+                    "4",
+                    "2,000",
+                    "1,500"
+                  ],
+                  [
+                    "100",
+                    "50,000",
+                    "49,500"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-a-message-for-nia-12",
+              "block": {
+                "type": "prose",
+                "md": "With four servers, 1,500 wasted receipts a second cost next to nothing, and there is nothing to keep up to date. **Send to all, and stop there.** The waste grows with the servers: at 100 it is nearly all of the work. Then send only to the server that holds her, which you can do two ways."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-a-message-for-nia-13",
+              "block": {
+                "type": "compare",
+                "title": "Two ways to reach just her server",
+                "columns": [
+                  "Way",
+                  "How it works"
+                ],
+                "rows": [
+                  [
+                    "**A registry**",
+                    "A shared note, `nia` → server 3, kept while her stream is open. The sender looks it up."
+                  ],
+                  [
+                    "**A channel per person**",
+                    "Her server subscribes to `user-nia`. Publish there, and only that server gets it."
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-a-message-for-nia-14",
+              "block": {
+                "type": "prose",
+                "md": "*Why not start with one of these?* Because it is a second thing to keep true. A registry note can be a key and value, as in *Key-value stores*; but a server that crashes leaves its notes behind, pointing at a server that is gone, and a phone that moves can be in two places for a moment. Until the number of servers makes sending to all expensive, keep nothing."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-the-pipe-can-lose-01",
+              "block": {
+                "type": "prose",
+                "title": "The pipe can lose a message",
+                "md": "Is the pipe safe? Here is answer 13 on its way to Nia, whose stream is on server 3. Choose where a link drops, say what she gets, and then look."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-the-pipe-can-lose-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-lose",
+                "kind": "sequence",
+                "title": "Answer 13 on its way",
+                "alt": "The author posts answer 13 to server 1, which publishes it to the pipe; the pipe sends it to server 3, which writes it to Nia.",
                 "spec": {
                   "participants": [
                     {
                       "id": "a",
-                      "label": "Alice"
+                      "label": "Author"
                     },
                     {
-                      "id": "s7",
-                      "label": "Server 7"
+                      "id": "s1",
+                      "label": "Server 1"
                     },
                     {
-                      "id": "r",
-                      "label": "Session registry",
-                      "sub": "user to server"
+                      "id": "p",
+                      "label": "Pipe"
                     },
                     {
-                      "id": "s42",
-                      "label": "Server 42"
+                      "id": "s3",
+                      "label": "Server 3"
                     },
                     {
-                      "id": "b",
-                      "label": "Bob"
+                      "id": "n",
+                      "label": "Nia"
                     }
                   ],
                   "messages": [
                     {
                       "from": "a",
-                      "to": "s7",
-                      "label": "send hi to Bob",
-                      "step": 1
+                      "to": "s1",
+                      "label": "post answer 13"
                     },
                     {
-                      "from": "s7",
-                      "to": "r",
-                      "label": "where is Bob?",
-                      "step": 2
+                      "from": "s1",
+                      "to": "p",
+                      "label": "publish 13"
                     },
                     {
-                      "from": "r",
-                      "to": "s7",
-                      "kind": "reply",
-                      "label": "server 42",
-                      "step": 2
+                      "from": "p",
+                      "to": "s3",
+                      "label": "answer 13"
                     },
                     {
-                      "from": "s7",
-                      "to": "s42",
-                      "label": "forward message",
-                      "step": 3
-                    },
-                    {
-                      "from": "s42",
-                      "to": "b",
-                      "label": "push over WebSocket",
-                      "step": 4
+                      "from": "s3",
+                      "to": "n",
+                      "label": "answer 13"
                     }
-                  ]
+                  ],
+                  "faults": {
+                    "outcomes": [
+                      "shown",
+                      "lost"
+                    ],
+                    "ok": "shown",
+                    "predict": true,
+                    "points": [
+                      {
+                        "id": "sub",
+                        "kind": "cut",
+                        "after": 2,
+                        "between": [
+                          "p",
+                          "s3"
+                        ],
+                        "label": "Server 3 loses the pipe",
+                        "outcome": "lost",
+                        "skip": [
+                          3,
+                          4
+                        ],
+                        "md": "Server 3 is cut off at the moment of publishing. Redis Pub/Sub keeps nothing for it, so the message is gone."
+                      },
+                      {
+                        "id": "pub",
+                        "kind": "cut",
+                        "after": 1,
+                        "between": [
+                          "s1",
+                          "p"
+                        ],
+                        "label": "Server 1 loses the pipe",
+                        "outcome": "lost",
+                        "skip": [
+                          2,
+                          3,
+                          4
+                        ],
+                        "md": "The publish never arrives, so no server hears it. Nothing was written down."
+                      },
+                      {
+                        "id": "late",
+                        "kind": "cut",
+                        "after": 4,
+                        "between": [
+                          "s3",
+                          "n"
+                        ],
+                        "label": "Her line drops afterwards",
+                        "outcome": "shown",
+                        "md": "She had it before the link dropped."
+                      }
+                    ]
+                  }
                 }
               }
             },
             {
-              "id": "blk-sd-realtime-at-scale-pub-sub-skips-the-lookup-01",
+              "id": "blk-sd-realtime-at-scale-write-it-down-first-01",
               "block": {
                 "type": "prose",
-                "title": "Pub/sub can replace the lookup",
-                "md": "A second way: when Bob connects, server 42 subscribes to a pub/sub topic for him, such as `user:bob`. Server 7 just publishes to that topic. The broker, which relays messages, hands each one to its subscriber, server 42."
+                "title": "Write it down first",
+                "md": "In *Publish/subscribe: one event, many consumers* a copy waited in a queue for the team that was away. Redis's pipe has no queue. Its own documentation says delivery is *at-most-once*: if a subscriber is disconnected, the message is gone for good.\n\nSo the pipe cannot be where an answer lives. Before publishing, Bookbay writes answer 13 into the database: the **record** you met with server-sent events. The pipe only makes the answer arrive fast. Cut the links again and see what is different."
               }
             },
             {
-              "id": "blk-sd-realtime-at-scale-no-connection-means-save-and-push-01",
-              "block": {
-                "type": "prose",
-                "title": "No connection: save it and send a push",
-                "md": "If the registry has no entry for Bob, he has no open connection. The server **saves** the message so his app can fetch it when it reconnects. It also sends a **push notification**: an alert the phone's operating system shows even when the app is closed."
-              }
-            },
-            {
-              "id": "blk-sd-realtime-at-scale-no-connection-means-save-and-push-02",
+              "id": "blk-sd-realtime-at-scale-write-it-down-first-11",
               "block": {
                 "type": "diagram",
-                "id": "dg-offline-path",
-                "kind": "flow",
-                "title": "Found or not found",
-                "alt": "A message for Bob goes to a registry lookup. If an entry is found, the message is forwarded to his server. If not, it is saved for later and a push notification is sent.",
+                "id": "dg-record",
+                "kind": "sequence",
+                "title": "Record first, then the pipe",
+                "alt": "Server 1 saves the answer in the database, then publishes it; server 3 writes it to Nia.",
                 "spec": {
-                  "direction": "LR",
-                  "nodes": [
+                  "participants": [
                     {
-                      "id": "m",
-                      "label": "Message for Bob"
+                      "id": "a",
+                      "label": "Author"
                     },
                     {
-                      "id": "l",
-                      "label": "Registry lookup"
+                      "id": "s1",
+                      "label": "Server 1"
                     },
                     {
-                      "id": "f",
-                      "label": "Forward to server"
-                    },
-                    {
-                      "id": "s",
-                      "label": "Save message"
+                      "id": "r",
+                      "label": "Record"
                     },
                     {
                       "id": "p",
-                      "label": "Send push"
+                      "label": "Pipe"
+                    },
+                    {
+                      "id": "s3",
+                      "label": "Server 3"
+                    },
+                    {
+                      "id": "n",
+                      "label": "Nia"
                     }
                   ],
-                  "edges": [
+                  "messages": [
                     {
-                      "from": "m",
-                      "to": "l"
+                      "from": "a",
+                      "to": "s1",
+                      "label": "post answer 13"
                     },
                     {
-                      "from": "l",
-                      "to": "f",
-                      "label": "entry found"
+                      "from": "s1",
+                      "to": "r",
+                      "label": "save 13"
                     },
                     {
-                      "from": "l",
-                      "to": "s",
-                      "label": "no entry"
+                      "from": "s1",
+                      "to": "p",
+                      "label": "publish 13"
                     },
                     {
-                      "from": "s",
-                      "to": "p"
+                      "from": "p",
+                      "to": "s3",
+                      "label": "answer 13"
+                    },
+                    {
+                      "from": "s3",
+                      "to": "n",
+                      "label": "answer 13"
                     }
-                  ]
+                  ],
+                  "faults": {
+                    "outcomes": [
+                      "shown",
+                      "shown late",
+                      "not saved"
+                    ],
+                    "ok": "shown",
+                    "points": [
+                      {
+                        "id": "save",
+                        "kind": "cut",
+                        "after": 1,
+                        "between": [
+                          "s1",
+                          "r"
+                        ],
+                        "label": "Server 1 loses the database",
+                        "outcome": "not saved",
+                        "skip": [
+                          2,
+                          3,
+                          4,
+                          5
+                        ],
+                        "md": "Nothing is saved, so the author is told that it failed and posts it again."
+                      },
+                      {
+                        "id": "pub",
+                        "kind": "cut",
+                        "after": 2,
+                        "between": [
+                          "s1",
+                          "p"
+                        ],
+                        "label": "Server 1 loses the pipe",
+                        "outcome": "shown late",
+                        "skip": [
+                          3,
+                          4,
+                          5
+                        ],
+                        "md": "The answer is saved but not announced. A relay reads saved, unannounced answers and publishes them, as the outbox did."
+                      },
+                      {
+                        "id": "sub",
+                        "kind": "cut",
+                        "after": 3,
+                        "between": [
+                          "p",
+                          "s3"
+                        ],
+                        "label": "Server 3 loses the pipe",
+                        "outcome": "shown late",
+                        "skip": [
+                          4,
+                          5
+                        ],
+                        "md": "When its link returns, server 3 reads the record for everything after the last number it passed on."
+                      }
+                    ]
+                  }
                 }
               }
             },
             {
-              "id": "blk-sd-realtime-at-scale-pings-keep-presence-honest-01",
+              "id": "blk-sd-realtime-at-scale-who-notices-01",
               "block": {
                 "type": "prose",
-                "title": "Pings keep presence honest",
-                "md": "**Presence** is whether a user is online, and when they were last seen. Servers note connect and disconnect events. A dropped connection is not always reported, so each app also pings every 30 seconds. After a timeout with no ping, the user counts as offline."
+                "title": "Who notices she is one short?",
+                "md": "Nia's own line never broke, so her browser sends no last number. Server 3 is the one that knows. It remembers the number of the last answer it passed on, and when its link to the pipe comes back (the library that connects it can say so) it reads the record from there.\n\nAnd if server 1 stops between saving and publishing, a small program publishes what was saved and never announced: the relay from *Message queues and load leveling*."
               }
             },
             {
-              "id": "blk-sd-realtime-at-scale-pings-keep-presence-honest-02",
+              "id": "blk-sd-realtime-at-scale-who-notices-11",
               "block": {
-                "type": "callout",
-                "kind": "tip",
-                "title": "Last seen",
-                "md": "Last seen is the time of the latest ping or disconnect."
+                "type": "compare",
+                "title": "Two places, two jobs",
+                "columns": [
+                  "",
+                  "What it keeps",
+                  "What it is for"
+                ],
+                "rows": [
+                  [
+                    "The record",
+                    "every answer, numbered",
+                    "the truth: read it to catch up"
+                  ],
+                  [
+                    "The pipe",
+                    "nothing",
+                    "a hint that something new is there"
+                  ]
+                ]
               }
             },
             {
-              "id": "blk-sd-realtime-at-scale-count-the-pings-01",
+              "id": "blk-sd-realtime-at-scale-who-notices-12",
               "block": {
                 "type": "prose",
-                "title": "Count the presence writes",
-                "md": "Each ping refreshes the user's presence entry in a store. Suppose 50 million users are online, each pinging every 30 seconds."
+                "md": "**The record is the truth. The pipe is only a hint.**"
               }
             },
             {
-              "id": "blk-sd-realtime-at-scale-count-the-pings-03",
+              "id": "blk-sd-realtime-at-scale-catch-up-then-listen-01",
+              "block": {
+                "type": "prose",
+                "title": "Catch up, then listen",
+                "md": "A reader connecting does what you wrote in *Server-sent events: a stream you can pick up again*: send what was missed, then listen. But the record and the pipe are now two places, and news arrives while your code runs.\n\nNia has up to number 3. The last two lines of the file hand `connect` to `moments.py`, which calls it four times and lets an answer slip in at a different moment each time."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-catch-up-then-listen-11",
+              "block": {
+                "type": "steps",
+                "items": [
+                  {
+                    "md": "Press Run and read the four lines. Which moments lose an answer?",
+                    "when": "ran"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-catch-up-then-listen-12",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-connect-run",
+                "lang": "python",
+                "file": "connect.py",
+                "given": [
+                  {
+                    "name": "feed.py",
+                    "code": "\"\"\"A toy of the record and the pipe, for this lesson.\n\nThe record keeps each answer with its number. The pipe hands a\nnew answer to whoever is listening at that moment, and to nobody\nelse. No network. `slip` lets an answer arrive just before the\nn-th call your function makes.\n\"\"\"\n\n\nclass Feed:\n    def __init__(self):\n        self.rows = []          # the record: (number, text)\n        self.listeners = []     # who the pipe tells\n        self.calls, self.slip = 0, None\n\n    def publish(self, text):\n        row = (len(self.rows) + 1, text)\n        self.rows.append(row)            # write it down first\n        for send in list(self.listeners):\n            send(row)                    # then the pipe\n\n    def _a_call(self):\n        self.calls += 1\n        if self.calls == self.slip:\n            self.publish(\"slipped in\")\n\n    def after(self, last):\n        \"\"\"Read the record: the answers numbered above last.\"\"\"\n        self._a_call()\n        return [row for row in self.rows if row[0] > last]\n\n    def listen(self, send):\n        \"\"\"Join the pipe: send(row) is called for each new one.\"\"\"\n        self._a_call()\n        self.listeners.append(send)\n",
+                    "note_md": "A toy of the server's record of answers for this lesson. It is no product."
+                  },
+                  {
+                    "name": "moments.py",
+                    "code": "\"\"\"Calls your connect() while an answer arrives at bad moments.\"\"\"\nfrom feed import Feed\n\nMOMENTS = [(\"before your first call\", 1), (\"between your calls\", 2),\n           (\"while you send old ones\", \"sending\"), (\"after you\", None)]\n\n\ndef run(connect, moment):\n    feed = Feed()\n    for n in range(1, 6):\n        feed.publish(f\"answer {n}\")\n    feed.calls = 0\n    feed.slip = moment if isinstance(moment, int) else None\n    got = []\n\n    def send(row):\n        got.append(row[0])\n        if moment == \"sending\" and len(got) == 1:\n            feed.publish(\"slipped in\")\n\n    connect(feed, 3, send)          # Nia has up to number 3\n    if moment is None:\n        feed.publish(\"slipped in\")\n    feed.publish(\"later\")\n    return got, [n for n, _ in feed.rows if n > 3]\n\n\ndef show(connect):\n    for name, moment in MOMENTS:\n        got, want = run(connect, moment)\n        if got == want:\n            verdict = \"ok\"\n        elif set(want) - set(got):\n            verdict = \"LOST one\"\n        else:\n            verdict = \"twice or out of order\"\n        print(f\"{name:<25} {' '.join(map(str, got)):<12} {verdict}\")\n",
+                    "note_md": "Calls your `connect` while an answer slips in at different moments, and prints each result."
+                  }
+                ],
+                "code": "def connect(feed, last, send):\n    # catch up, then listen\n    for row in feed.after(last):\n        send(row)\n    feed.listen(send)\n\n\nimport moments\nmoments.show(connect)",
+                "readonly": true
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-catch-up-then-listen-13",
+              "block": {
+                "type": "prose",
+                "md": "Between reading the record and listening, this code is deaf. What arrives then is in the record, and nobody looks there again."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-turn-it-round-01",
+              "block": {
+                "type": "prose",
+                "title": "Turn the two calls round",
+                "md": "The cure looks easy: listen first, then read the record. Before you try it, say what will happen."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-turn-it-round-11",
+              "block": {
+                "type": "steps",
+                "items": [
+                  {
+                    "md": "Swap the two: `feed.listen(send)` first, then the loop. Change nothing else.",
+                    "when": "swapped"
+                  },
+                  {
+                    "md": "Press Run and read the four lines.",
+                    "when": "ran"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-turn-it-round-12",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-connect-swap",
+                "lang": "python",
+                "file": "connect.py",
+                "given": [
+                  {
+                    "name": "feed.py",
+                    "code": "\"\"\"A toy of the record and the pipe, for this lesson.\n\nThe record keeps each answer with its number. The pipe hands a\nnew answer to whoever is listening at that moment, and to nobody\nelse. No network. `slip` lets an answer arrive just before the\nn-th call your function makes.\n\"\"\"\n\n\nclass Feed:\n    def __init__(self):\n        self.rows = []          # the record: (number, text)\n        self.listeners = []     # who the pipe tells\n        self.calls, self.slip = 0, None\n\n    def publish(self, text):\n        row = (len(self.rows) + 1, text)\n        self.rows.append(row)            # write it down first\n        for send in list(self.listeners):\n            send(row)                    # then the pipe\n\n    def _a_call(self):\n        self.calls += 1\n        if self.calls == self.slip:\n            self.publish(\"slipped in\")\n\n    def after(self, last):\n        \"\"\"Read the record: the answers numbered above last.\"\"\"\n        self._a_call()\n        return [row for row in self.rows if row[0] > last]\n\n    def listen(self, send):\n        \"\"\"Join the pipe: send(row) is called for each new one.\"\"\"\n        self._a_call()\n        self.listeners.append(send)\n",
+                    "note_md": "A toy of the server's record of answers for this lesson. It is no product."
+                  },
+                  {
+                    "name": "moments.py",
+                    "code": "\"\"\"Calls your connect() while an answer arrives at bad moments.\"\"\"\nfrom feed import Feed\n\nMOMENTS = [(\"before your first call\", 1), (\"between your calls\", 2),\n           (\"while you send old ones\", \"sending\"), (\"after you\", None)]\n\n\ndef run(connect, moment):\n    feed = Feed()\n    for n in range(1, 6):\n        feed.publish(f\"answer {n}\")\n    feed.calls = 0\n    feed.slip = moment if isinstance(moment, int) else None\n    got = []\n\n    def send(row):\n        got.append(row[0])\n        if moment == \"sending\" and len(got) == 1:\n            feed.publish(\"slipped in\")\n\n    connect(feed, 3, send)          # Nia has up to number 3\n    if moment is None:\n        feed.publish(\"slipped in\")\n    feed.publish(\"later\")\n    return got, [n for n, _ in feed.rows if n > 3]\n\n\ndef show(connect):\n    for name, moment in MOMENTS:\n        got, want = run(connect, moment)\n        if got == want:\n            verdict = \"ok\"\n        elif set(want) - set(got):\n            verdict = \"LOST one\"\n        else:\n            verdict = \"twice or out of order\"\n        print(f\"{name:<25} {' '.join(map(str, got)):<12} {verdict}\")\n",
+                    "note_md": "Calls your `connect` while an answer slips in at different moments, and prints each result."
+                  }
+                ],
+                "code": "def connect(feed, last, send):\n    # catch up, then listen\n    for row in feed.after(last):\n        send(row)\n    feed.listen(send)\n\n\nimport moments\nmoments.show(connect)",
+                "check": {
+                  "tests": [
+                    {
+                      "id": "swapped",
+                      "name": "you listen before you read",
+                      "code": "from moments import run\ngot, want = run(connect, 2)\nassert got != want and not set(want) - set(got), 'got ' + str(got)",
+                      "fail_md": "Swap just the two: `feed.listen(send)` first, then the loop that reads the record. Change nothing else yet."
+                    }
+                  ]
+                },
+                "hints": [
+                  "Move only the line that joins the pipe.",
+                  "`feed.listen(send)` goes above the `for`."
+                ],
+                "solution": "def connect(feed, last, send):\n    feed.listen(send)\n    for row in feed.after(last):\n        send(row)\n\n\nimport moments\nmoments.show(connect)",
+                "success_md": "Nothing is lost now, and two moments deliver twice or out of order. You have broken it both ways."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-turn-it-round-03",
               "block": {
                 "type": "turn",
-                "id": "tn-ping-rate",
-                "form": "number",
-                "prompt_md": "About how many pings per second reach the store, in thousands?",
+                "id": "tn-swap",
+                "form": "pick",
+                "prompt_md": "If you listen first and read the record second, does every moment come out right?",
                 "spec": {
-                  "min": 0,
-                  "max": 3000,
-                  "step": 50,
-                  "unit": "thousand per second",
-                  "start": 500,
-                  "answer": 1667,
-                  "tolerance": 60
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Yes, whatever arrives is caught by the pipe or the record",
+                      "why_md": "It is caught, all right. Count how many times each one reaches her, and in what order."
+                    },
+                    {
+                      "id": "b",
+                      "md": "No, one can reach her twice, or ahead of older ones",
+                      "why_md": "Yes. The pipe delivers while you are still reading and sending the old.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "No, one that arrives between the calls is still lost",
+                      "why_md": "Once you listen first, nothing between the calls can be missed."
+                    },
+                    {
+                      "id": "d",
+                      "md": "No, the old answers never reach her at all",
+                      "why_md": "Reading the record still sends them."
+                    }
+                  ]
                 },
-                "explain_md": "50,000,000 ÷ 30 s ≈ 1,667,000 per second, about 1.7 million. That is a very large write load, so presence is often kept in a fast store."
+                "explain_md": "Listening first loses nothing, and lets the new overtake the old."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-neither-order-01",
+              "block": {
+                "type": "prose",
+                "title": "Mend it: every answer once, in order",
+                "md": "Read the record first and you are not listening when news comes. Listen first and news comes while you are still sending the old. Neither order is right on its own.\n\nNia has up to number 3. Make her get **4, 5, 6, 7**, each once and in that order, at all four moments. An answer can also arrive while you are sending the old ones. `send(row)` writes one row, a `(number, text)` pair, to her."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-neither-order-11",
+              "block": {
+                "type": "prose",
+                "md": "You may want something `feed.listen` can call that knows whether you are still catching up. Python lets you write a function inside a function, and the inner one can read the outer one's names:"
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-neither-order-12",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "def outer():\n    box = []\n    def inner(row):        # made inside outer\n        box.append(row)    # it can use outer's box\n    return inner"
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-neither-order-13",
+              "block": {
+                "type": "steps",
+                "items": [
+                  {
+                    "md": "Change `connect` until all four lines say `ok`.",
+                    "when": "whole"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-neither-order-14",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-connect-mend",
+                "lang": "python",
+                "file": "connect.py",
+                "given": [
+                  {
+                    "name": "feed.py",
+                    "code": "\"\"\"A toy of the record and the pipe, for this lesson.\n\nThe record keeps each answer with its number. The pipe hands a\nnew answer to whoever is listening at that moment, and to nobody\nelse. No network. `slip` lets an answer arrive just before the\nn-th call your function makes.\n\"\"\"\n\n\nclass Feed:\n    def __init__(self):\n        self.rows = []          # the record: (number, text)\n        self.listeners = []     # who the pipe tells\n        self.calls, self.slip = 0, None\n\n    def publish(self, text):\n        row = (len(self.rows) + 1, text)\n        self.rows.append(row)            # write it down first\n        for send in list(self.listeners):\n            send(row)                    # then the pipe\n\n    def _a_call(self):\n        self.calls += 1\n        if self.calls == self.slip:\n            self.publish(\"slipped in\")\n\n    def after(self, last):\n        \"\"\"Read the record: the answers numbered above last.\"\"\"\n        self._a_call()\n        return [row for row in self.rows if row[0] > last]\n\n    def listen(self, send):\n        \"\"\"Join the pipe: send(row) is called for each new one.\"\"\"\n        self._a_call()\n        self.listeners.append(send)\n",
+                    "note_md": "A toy of the server's record of answers for this lesson. It is no product."
+                  },
+                  {
+                    "name": "moments.py",
+                    "code": "\"\"\"Calls your connect() while an answer arrives at bad moments.\"\"\"\nfrom feed import Feed\n\nMOMENTS = [(\"before your first call\", 1), (\"between your calls\", 2),\n           (\"while you send old ones\", \"sending\"), (\"after you\", None)]\n\n\ndef run(connect, moment):\n    feed = Feed()\n    for n in range(1, 6):\n        feed.publish(f\"answer {n}\")\n    feed.calls = 0\n    feed.slip = moment if isinstance(moment, int) else None\n    got = []\n\n    def send(row):\n        got.append(row[0])\n        if moment == \"sending\" and len(got) == 1:\n            feed.publish(\"slipped in\")\n\n    connect(feed, 3, send)          # Nia has up to number 3\n    if moment is None:\n        feed.publish(\"slipped in\")\n    feed.publish(\"later\")\n    return got, [n for n, _ in feed.rows if n > 3]\n\n\ndef show(connect):\n    for name, moment in MOMENTS:\n        got, want = run(connect, moment)\n        if got == want:\n            verdict = \"ok\"\n        elif set(want) - set(got):\n            verdict = \"LOST one\"\n        else:\n            verdict = \"twice or out of order\"\n        print(f\"{name:<25} {' '.join(map(str, got)):<12} {verdict}\")\n",
+                    "note_md": "Calls your `connect` while an answer slips in at different moments, and prints each result."
+                  }
+                ],
+                "code": "def connect(feed, last, send):\n    feed.listen(send)\n    for row in feed.after(last):\n        send(row)\n\n\nimport moments\nmoments.show(connect)",
+                "check": {
+                  "tests": [
+                    {
+                      "id": "between",
+                      "name": "an answer between your two calls",
+                      "code": "from moments import run\ngot, want = run(connect, 2)\nassert got == want, 'got ' + str(got)",
+                      "fail_md": "An answer that arrives between your two calls reaches her twice or too early. What should happen to what the pipe brings while you are still reading the record?"
+                    },
+                    {
+                      "id": "sending",
+                      "name": "an answer while you send the old ones",
+                      "code": "from moments import run\ngot, want = run(connect, 'sending')\nassert got == want, 'got ' + str(got)",
+                      "fail_md": "An answer arrived while you were still sending the old ones, and it was lost, sent twice or sent too early. Is what you hold read again after the last old one?"
+                    },
+                    {
+                      "id": "first",
+                      "name": "an answer before your first call",
+                      "code": "from moments import run\ngot, want = run(connect, 1)\nassert got == want, 'got ' + str(got)",
+                      "fail_md": "An answer that arrives before you start is read from the record and may also come from the pipe. Send each number once."
+                    },
+                    {
+                      "id": "after",
+                      "name": "an answer after you are done",
+                      "code": "from moments import run\ngot, want = run(connect, None)\nassert got == want, 'got ' + str(got)",
+                      "fail_md": "An answer published after you finished never arrived, or arrived twice. After catching up, the pipe's answers go straight to her."
+                    },
+                    {
+                      "id": "whole",
+                      "name": "all four moments",
+                      "code": "from moments import run\ngot, want = run(connect, 2)\nassert got == want, 'got ' + str(got)\nfrom moments import run\ngot, want = run(connect, 'sending')\nassert got == want, 'got ' + str(got)\nfrom moments import run\ngot, want = run(connect, 1)\nassert got == want, 'got ' + str(got)\nfrom moments import run\ngot, want = run(connect, None)\nassert got == want, 'got ' + str(got)",
+                      "fail_md": "One of the checks before this one still fails."
+                    }
+                  ]
+                },
+                "hints": [
+                  "While you are still reading the record and sending, what should happen to a row the pipe brings? It should not reach her yet.",
+                  "Write a function of your own inside `connect` and give that to `feed.listen`. While you are catching up, it only puts the row in a list.",
+                  "Send the old rows one by one, then the waiting ones, skipping any number you already sent, until the list is empty. After that let your function send new rows straight to her."
+                ],
+                "solution": "def connect(feed, last, send):\n    waiting = []          # what the pipe brought meanwhile\n    catching_up = True\n\n    def arrive(row):\n        if catching_up:\n            waiting.append(row)\n        else:\n            send(row)\n\n    feed.listen(arrive)           # listen first\n    old = feed.after(last)        # then read the record\n    while old or waiting:\n        row = old.pop(0) if old else waiting.pop(0)\n        if row[0] > last:         # not sent already\n            send(row)\n            last = row[0]\n    catching_up = False\n\n\nimport moments\nmoments.show(connect)",
+                "success_md": "Listen first, hold what comes, send everything once in number order, then pass the new ones straight through. This holds because one thing runs at a time here. With threads, the moment of handing over needs a lock."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-her-phone-is-away-01",
+              "block": {
+                "type": "prose",
+                "title": "Her phone is in her pocket",
+                "md": "Now Nia has no stream open at all. There is nowhere to publish to, and publishing to a channel nobody hears loses nothing, because the record has the message. When she opens the app, your `connect` sends it."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-her-phone-is-away-11",
+              "block": {
+                "type": "compare",
+                "title": "Where a message for Nia goes",
+                "columns": [
+                  "Nia",
+                  "What Bookbay does"
+                ],
+                "rows": [
+                  [
+                    "Stream open",
+                    "Save it, then publish it to her server, which writes it to her line."
+                  ],
+                  [
+                    "No stream",
+                    "Save it. It reaches her through `connect` when she comes back."
+                  ],
+                  [
+                    "No stream, and it should not wait",
+                    "Save it, and ask the phone maker's service to tell the phone, with a **push notification**."
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-her-phone-is-away-12",
+              "block": {
+                "type": "prose",
+                "md": "The notification only says that something is waiting. The message itself still comes from the record, the same way as every other."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-only-some-saw-it-08",
+              "block": {
+                "type": "remember",
+                "ask": "A message must reach one reader on any server. What do you do, in order?",
+                "points": [
+                  "Only the server holding a line can write to it, so news crosses servers on a pipe.",
+                  "Save first, publish second: the record is the truth and the pipe a hint.",
+                  "On connect, listen first and hold, then send each message once in number order."
+                ],
+                "pitfall": "Treating the pipe as if it kept messages for whoever was away."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-is-nia-online-01",
+              "block": {
+                "type": "prose",
+                "title": "Is Nia online?",
+                "md": "A reading room wants a green dot beside each member who is online. That is **presence**. The server cannot see that Nia's phone died; from its side the line is merely quiet, as in *WebSockets and stateful connection servers*. So the app says *still here* every 30 seconds, and after 90 seconds without one the server marks her gone."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-is-nia-online-11",
+              "block": {
+                "type": "code",
+                "lang": "text",
+                "code": "08:00:00   Nia's phone says: still here\n08:00:05   the battery dies\n08:00:30   nothing\n08:01:00   nothing\n08:01:30   90 s with nothing: marked offline",
+                "caption_md": "Nia shows as online for 85 seconds after her phone is dead."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-is-nia-online-12",
+              "block": {
+                "type": "prose",
+                "md": "So *online* means *heard from in the last 90 seconds*. It is a guess, never a fact, and *last seen 08:00* is only the time of the last sign of life. Why wait 90 seconds and not 30? A single lost signal would flick her dot off and on. A store that removes a key by itself after a time does this well: each *still here* renews the key, and when it runs out she is offline."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-the-typing-dots-01",
+              "block": {
+                "type": "prose",
+                "title": "Dots cost more than words",
+                "md": "Knowing that Nia is online costs a small message now and then. Telling everyone about it costs far more. The room of a famous book has 5,000 members: if each arrival is announced to those already there, filling the room sends 12,497,500 messages.\n\nNow the typing dots. Twenty members are typing. Each typing phone sends a *typing* signal every 3 seconds, and the server passes it to all 5,000."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-the-typing-dots-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-dots",
+                "form": "number",
+                "prompt_md": "About how many messages a second does the server send for the dots?",
+                "spec": {
+                  "answer": 33333,
+                  "tolerance": 400,
+                  "unit": "messages a second",
+                  "typed": true,
+                  "common_wrong": [
+                    {
+                      "value": 7,
+                      "why_md": "That is the signals arriving at the server. Each one is then sent to how many people?"
+                    },
+                    {
+                      "value": 100000,
+                      "why_md": "Each phone signals once every 3 seconds, not once a second."
+                    },
+                    {
+                      "value": 10000,
+                      "why_md": "That is the talk itself, two messages a second to 5,000. Count the signals arriving a second, then whom each goes to."
+                    }
+                  ]
+                },
+                "explain_md": "Twenty signals every 3 seconds, each sent to 5,000: about 33,333 a second."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-the-typing-dots-04",
+              "block": {
+                "type": "prose",
+                "md": "**About 33,333 a second.** The room's talk, two messages a second to 5,000 people, is 10,000 a second. The dots cost 3.3 times the words, and say nothing."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-what-a-big-room-shows-01",
+              "block": {
+                "type": "prose",
+                "title": "What a big room shows",
+                "md": "The rule is not *no dots*. The cost is how many are typing times how many are listening, so it depends on the room."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-what-a-big-room-shows-11",
+              "block": {
+                "type": "compare",
+                "title": "What each room shows",
+                "columns": [
+                  "",
+                  "A room of 8 friends",
+                  "The famous book's room"
+                ],
+                "rows": [
+                  [
+                    "Typing dots",
+                    "yes: two typing is about 5 messages a second",
+                    "no"
+                  ],
+                  [
+                    "Who is online",
+                    "each name, with a dot",
+                    "how many, updated every 10 s: 500 messages a second"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-what-a-big-room-shows-12",
+              "block": {
+                "type": "prose",
+                "md": "For the small room, show everything. For the big room, show a count that changes now and then, or nothing. A product manager may ask for dots everywhere; the sum is your answer."
+              }
+            },
+            {
+              "id": "blk-sd-realtime-at-scale-what-a-big-room-shows-13",
+              "block": {
+                "type": "prose",
+                "md": "One thing is left out of all this. Ines Vale has 900,000 followers, and one post of hers must reach all of them, though most have no page open. Who should do the work, the one who writes or each one who reads? That is *Fan-out on write vs fan-out on read*."
               }
             },
             {
               "id": "blk-sd-realtime-at-scale-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "Bob's message reaches server 7. How does it get to Bob if he is on server 42, and if he is offline?",
+                "ask": "Somebody says, 'The pipe delivers messages, so we needn't save them.' What do you say, and what else must a connection server do?",
                 "points": [
-                  "A session registry maps each user to their connection server, so the sender's server can forward to it.",
-                  "With no open connection, save the message for sync on reconnect and send a push notification.",
-                  "Presence comes from connect and disconnect events plus pings with a timeout."
+                  "News crosses servers on a pipe that can lose it, so save first; on connect, listen, hold, then send once in order.",
+                  "One reader: send to all servers while they are few; later, a registry or a channel per person.",
+                  "Online means heard from lately, and telling a whole room about each change costs the most."
                 ],
-                "pitfall": "Do not trust disconnect events alone. A phone that loses signal may never send one, so the user would look online.",
-                "formula": "pings per second = online users ÷ ping interval (seconds)"
+                "pitfall": "Believing that a published message will reach whoever was disconnected."
               }
             },
             {
@@ -723,8 +2317,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "A stale registry entry",
-                "md": "If server 42 crashes, `bob → server 42` stays in the registry until it expires or Bob reconnects elsewhere and overwrites it. Giving entries a time to live that pings keep refreshing limits the damage. When a forward to a dead server fails, treat Bob as offline: save the message and send a push."
+                "title": "A pipe that keeps messages",
+                "md": "Redis also has Streams, which keep entries so a reader that was away can ask for them. That moves the catch-up into the pipe, at the price of storing what passes through."
               }
             },
             {
@@ -732,8 +2326,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Save every message first",
-                "md": "Many chat apps save each message before trying to deliver it, not only when the recipient is offline. Then a server crash mid-flight loses nothing, and the app can sync from a per-conversation cursor (a marker of the last message seen) after reconnecting."
+                "title": "One person, several devices",
+                "md": "A registry note can hold more than one server for a user, one for each device with a stream open. Send to each."
               }
             },
             {
@@ -741,8 +2335,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "The interview angle",
-                "md": "Expect follow-ups with numbers. A group of 500 members means up to 500 registry lookups per message unless you batch them into one multi-key read. Compare lookup and forward against per-user pub/sub topics: lookup needs a registry write per connect, pub/sub puts load on the broker."
+                "title": "Notes left behind by a crash",
+                "md": "Give each registry note a time to live, renewed by the server that wrote it. A crashed server stops renewing, and its notes disappear."
               }
             }
           ]
