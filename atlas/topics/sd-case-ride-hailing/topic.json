@@ -1,461 +1,39 @@
 {
-  "hook": {
-    "md": "A ride-hailing app has 1,000,000 drivers online. Each driver's phone sends its location every 4 seconds, and the system keeps only the latest one. A rider then asks for a car nearby. How many location writes per second does the system receive?",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-location-writes",
-      "form": "number",
-      "prompt_md": "About how many location writes per second?",
-      "spec": {
-        "min": 0,
-        "max": 500000,
-        "step": 10000,
-        "unit": "writes per second",
-        "start": 100000,
-        "answer": 250000,
-        "tolerance": 20000
-      },
-      "explain_md": "Each of 1,000,000 drivers sends one update every 4 seconds: 1,000,000 ÷ 4 = 250,000 writes per second. This is the main load."
-    }
-  },
-  "answer": "**Ride hailing design** keeps each driver's latest **location update** in memory by geohash cell, then **driver matching** finds a nearby available driver, claims that driver atomically and offers the trip.",
-  "flow": [
-    {
-      "id": "s-updates-are-main-load",
-      "kind": "example",
-      "title": "Location updates are the main write load",
-      "md": "1,000,000 drivers, one update every 4 seconds: 1,000,000 ÷ 4 = 250,000 writes per second. Only the latest position matters, so each update overwrites the last. The latest location is kept in memory, keyed by geohash cell, not in a relational database.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-ride-architecture",
-        "kind": "architecture",
-        "title": "Where locations and trips live",
-        "alt": "Driver apps send location updates to a location service, which overwrites the latest position in an in-memory location store. A matching service reads nearby cells from that store when a rider asks for a ride, and saves the trip in a trip database.",
-        "spec": {
-          "nodes": [
-            {
-              "id": "drv",
-              "type": "client",
-              "label": "Driver app"
-            },
-            {
-              "id": "loc",
-              "type": "service",
-              "label": "Location service"
-            },
-            {
-              "id": "mem",
-              "type": "cache",
-              "label": "Location store",
-              "sub": "latest, by cell"
-            },
-            {
-              "id": "rid",
-              "type": "client",
-              "label": "Rider app"
-            },
-            {
-              "id": "mat",
-              "type": "service",
-              "label": "Matching service"
-            },
-            {
-              "id": "trip",
-              "type": "db",
-              "label": "Trip database"
-            }
-          ],
-          "edges": [
-            {
-              "from": "drv",
-              "to": "loc",
-              "label": "update every 4 s"
-            },
-            {
-              "from": "loc",
-              "to": "mem",
-              "label": "overwrite latest"
-            },
-            {
-              "from": "rid",
-              "to": "mat",
-              "label": "request ride"
-            },
-            {
-              "from": "mat",
-              "to": "mem",
-              "label": "read nearby cells"
-            },
-            {
-              "from": "mat",
-              "to": "trip",
-              "label": "save trip"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "s-nine-cells-not-enough",
-      "kind": "worked",
-      "title": "Query every cell the radius touches",
-      "md": "Matching starts with a search radius around the rider.",
-      "block": {
-        "type": "worked_example",
-        "title": "A 3 km search",
-        "problem_md": "A rider wants drivers within 3 km. Geohash cells are 1.2 km wide. Is the rider's cell plus its 8 neighbours enough?",
-        "steps": [
-          {
-            "md": "The worst case is a rider at the edge of their own cell. The 3 × 3 block then reaches only one cell width, 1.2 km, beyond that edge.",
-            "why_md": "Neighbours add one cell width on each side, no more."
-          },
-          {
-            "md": "A driver 2 km away on that side is inside the 3 km radius but outside the block, so 9 cells can miss them."
-          },
-          {
-            "md": "So query every cell that intersects the circle, then filter by exact distance and availability."
-          }
-        ],
-        "answer_md": "Nine cells are enough only when cells are at least as large as the radius."
-      },
-      "turn": {
-        "type": "turn",
-        "id": "tn-block-reach",
-        "form": "fill",
-        "prompt_md": "Finish the check.",
-        "spec": {
-          "text": "At the edge of its cell, a 3 × 3 block of 1.2 km cells reaches only {{1}} km that way.",
-          "blanks": [
-            {
-              "id": "1",
-              "answer": "1.2",
-              "options": [
-                "1.2",
-                "3",
-                "3.6"
-              ]
-            }
-          ]
-        },
-        "explain_md": "The block adds one neighbour cell, 1.2 km, beyond the rider's cell on that side. The radius is 3 km, so cells can be missed."
-      }
-    },
-    {
-      "id": "s-order-matching-steps",
-      "kind": "try",
-      "title": "Order the matcher's steps",
-      "md": "After the cells are chosen, the matcher still has work to do.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-order-matching",
-        "form": "order",
-        "prompt_md": "Put the matcher's steps in order.",
-        "spec": {
-          "items": [
-            {
-              "id": "a",
-              "md": "Offer the trip to the best driver, with a timeout"
-            },
-            {
-              "id": "b",
-              "md": "Read the drivers in the intersecting cells"
-            },
-            {
-              "id": "c",
-              "md": "Rank the remaining drivers by ETA"
-            },
-            {
-              "id": "d",
-              "md": "Drop drivers who are too far or not available"
-            }
-          ]
-        },
-        "explain_md": "Read the cells first. Filter by exact distance and availability, rank what is left by ETA, then offer to one driver at a time. If the timeout passes, offer to the next."
-      }
-    },
-    {
-      "id": "s-atomic-claim-stops-double",
-      "kind": "example",
-      "title": "An atomic claim stops double dispatch",
-      "md": "Two riders may pick the same nearest driver. The matcher claims a driver with one atomic conditional update: set status to 'offered' only if it is still 'available'.\n\n1. Matcher A's claim succeeds.\n2. Matcher B's claim fails, because the status is no longer 'available'. B moves to the next driver.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-atomic-claim",
-        "kind": "sequence",
-        "title": "Two matchers, one driver",
-        "alt": "Matcher A asks the driver record to set the status to offered only if it is available, and gets a success reply. Matcher B then makes the same request and is refused because the status is already offered.",
-        "spec": {
-          "participants": [
-            {
-              "id": "a",
-              "label": "Matcher A"
-            },
-            {
-              "id": "b",
-              "label": "Matcher B"
-            },
-            {
-              "id": "d",
-              "label": "Driver record",
-              "sub": "available"
-            }
-          ],
-          "messages": [
-            {
-              "from": "a",
-              "to": "d",
-              "label": "offer if available",
-              "step": 1
-            },
-            {
-              "from": "d",
-              "to": "a",
-              "kind": "reply",
-              "label": "claimed",
-              "step": 1
-            },
-            {
-              "from": "b",
-              "to": "d",
-              "label": "offer if available",
-              "step": 2
-            },
-            {
-              "from": "d",
-              "to": "b",
-              "kind": "reply",
-              "label": "refused: already offered",
-              "step": 2
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "s-trip-states-pay-later",
-      "kind": "try",
-      "title": "Predict a failed payment",
-      "md": "A trip moves through requested, accepted, in progress, completed and paid. Each change is saved durably. Payment runs asynchronously after the trip ends.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-failed-payment",
-        "form": "pick",
-        "prompt_md": "A rider's card is declined after the trip ends. What happens to the trip record?",
-        "spec": {
-          "options": [
-            {
-              "id": "a",
-              "md": "It stays completed, and payment is retried in the background.",
-              "why_md": "Payment is a separate step after the trip, so a failure does not undo a trip that happened.",
-              "correct": true
-            },
-            {
-              "id": "b",
-              "md": "It goes back to in progress until payment works.",
-              "why_md": "That would mean payment blocks the trip, but it runs after the trip ends.",
-              "misconception": "mc-ride-payment-blocks-trip"
-            },
-            {
-              "id": "c",
-              "md": "It is deleted so the driver can take another trip.",
-              "why_md": "That would erase a trip that took place and the money owed for it."
-            }
-          ]
-        },
-        "explain_md": "The completed state is saved on its own. Payment is a later step that can fail and be retried without changing the trip."
-      }
-    }
-  ],
-  "recap": {
-    "ask": "Which load dominates, how does the matcher avoid missing nearby drivers, and how does it avoid giving one driver two trips?",
-    "points": [
-      "Driver updates dominate: 250,000 writes per second, kept in memory by geohash cell.",
-      "Query every cell the radius intersects, filter by exact distance and availability, rank by ETA.",
-      "Claim a driver with an atomic conditional update; the second claim fails."
-    ],
-    "pitfall": "Do not read a driver's status and then write it as two steps. Two matchers can both read 'available'.",
-    "formula": "updates per second = active drivers ÷ seconds between updates"
-  },
-  "deeper": [
-    {
-      "title": "What may be lost, and what may not",
-      "md": "If a location node fails, its latest positions are lost. That is tolerable: every driver sends a new update within about 4 seconds, so the store refills itself. Trip state is different. A trip that was accepted or completed must survive a crash, so its transitions go to a durable database."
-    },
-    {
-      "title": "The bandwidth of updates",
-      "md": "If an update is about 100 bytes, 250,000 updates per second is 25,000,000 bytes per second, about 25 MB per second. That is a small amount of traffic for a fleet of servers. The count of writes is the harder part, which is why memory is used."
-    }
-  ],
-  "visual_fit": {
-    "kind": "architecture",
-    "why": "The case is about which parts hold which data, and an architecture picture shows locations in memory and trips in a database."
-  },
-  "glossary": [
-    {
-      "term": "ride hailing design",
-      "md": "A design that tracks drivers' locations, matches riders to nearby drivers, and records each trip through its states."
-    },
-    {
-      "term": "location update",
-      "md": "A small message a driver's phone sends every few seconds with its current position."
-    },
-    {
-      "term": "driver matching",
-      "md": "Finding, ranking and offering a trip to an available driver near a rider, one driver at a time."
-    }
-  ],
-  "misconceptions": [
-    {
-      "id": "mc-ride-sql-locations",
-      "statement": "Driver locations belong in a relational database, like other records.",
-      "tags": [
-        "kc-ride-location-updates"
-      ]
-    },
-    {
-      "id": "mc-ride-nine-cells",
-      "statement": "The rider's cell plus its 8 neighbours always covers the search radius.",
-      "tags": [
-        "kc-ride-matching"
-      ]
-    },
-    {
-      "id": "mc-ride-check-then-set",
-      "statement": "Reading a driver's status and then writing it is enough to prevent double dispatch.",
-      "tags": [
-        "kc-ride-double-dispatch"
-      ]
-    },
-    {
-      "id": "mc-ride-payment-blocks-trip",
-      "statement": "A trip is not complete until payment has succeeded.",
-      "tags": [
-        "kc-ride-trip-state"
-      ]
-    }
-  ],
-  "anticipated_doubts": [
-    {
-      "id": "d-ride-why-memory",
-      "beat": "b-lesson",
-      "question": "Why not keep driver locations in a normal database?",
-      "match": [
-        "relational database",
-        "why memory",
-        "sql",
-        "normal database"
-      ],
-      "answer_md": "250,000 writes per second is a heavy load for a relational database, and each location is stale after 4 seconds. An in-memory store keyed by geohash cell handles the writes, and a lost position is replaced by the next update.",
-      "deeper_md": "The matcher also needs fast reads of all drivers in a cell, which a key per cell gives directly.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "Location versus trip",
-        "md": "A location is replaced every 4 seconds, so losing it costs little. A trip's state records what happened and who owes what, so it goes to a durable database.",
-        "verify": {
-          "id": "q-br-ride-memory",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-ride-location-updates"
-          ],
-          "prompt_md": "Which data can the system afford to lose if a location node fails?",
-          "options": [
-            {
-              "id": "a",
-              "md": "The latest driver positions",
-              "correct": true,
-              "why_md": "Right. Drivers resend within seconds."
-            },
-            {
-              "id": "b",
-              "md": "Completed trip records",
-              "correct": false,
-              "why_md": "They record what happened and must be durable."
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "d-ride-offer-timeout",
-      "beat": "b-lesson",
-      "question": "What if the driver ignores the offer?",
-      "match": [
-        "driver ignores",
-        "no response",
-        "timeout",
-        "does not respond"
-      ],
-      "answer_md": "The offer has a timeout. When it passes, the driver's status goes back to available and the matcher offers the trip to the next driver on the ranked list.",
-      "deeper_md": "Offering to one driver at a time keeps one trip from being accepted by several drivers.",
-      "bridge": {
-        "kind": "rewind",
-        "title": "One offer at a time",
-        "md": "Offer to the best driver. Wait for the timeout. If there is no answer, release that driver and offer to the second best.",
-        "verify": {
-          "id": "q-br-ride-timeout",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-ride-matching"
-          ],
-          "prompt_md": "A driver does not answer an offer before the timeout. What does the matcher do?",
-          "options": [
-            {
-              "id": "a",
-              "md": "Release that driver and offer the trip to the next ranked driver",
-              "correct": true,
-              "why_md": "Right. The ranked list gives the next candidate."
-            },
-            {
-              "id": "b",
-              "md": "Cancel the rider's request",
-              "correct": false,
-              "why_md": "Other drivers may be nearby, so the request continues."
-            }
-          ]
-        }
-      }
-    }
-  ],
-  "depth_threads": [
-    {
-      "id": "dt-ride-rider-map-push",
-      "kind": "implementation",
-      "title": "Pushing driver positions to the rider's map",
-      "level": 2,
-      "status": "stub"
-    }
-  ],
   "schema": "adhy.topic/2",
   "id": "sd-case-ride-hailing",
-  "version": 1,
-  "title": "Case study: ride hailing (Uber)",
+  "version": 2,
+  "title": "Case study: ride hailing",
   "size": "big",
-  "est_min": 40,
+  "est_min": 48,
   "kcs": [
     {
-      "id": "kc-ride-location-updates",
+      "id": "kc-asked-not-promised",
       "version": 1,
-      "statement": "Drivers send a location update every few seconds. These writes are the dominant load: 1M active drivers every 4 s is about 250K writes/s, so the latest location is kept in memory keyed by geohash cell, not in a relational database."
+      "statement": "Asking somebody is not having their promise. Between the two the thing asked for needs a state of its own, and the person who waits needs words that are true in it."
     },
     {
-      "id": "kc-ride-matching",
+      "id": "kc-row-decides",
       "version": 1,
-      "statement": "Matching a rider queries every geohash cell that intersects the search radius (the rider's cell and its 8 neighbours only when cells are at least as large as the radius), filters drivers by exact distance and availability, ranks them by ETA, and offers the trip to one driver at a time with a timeout."
+      "statement": "A yes, a cancel or an ask counts only if the row is still in the state it needs, checked and changed in one step. A repeat of what is already so gets the same answer again; whatever comes too late changes nothing, and its sender is told."
     },
     {
-      "id": "kc-ride-double-dispatch",
+      "id": "kc-silence-limit",
       "version": 1,
-      "statement": "To stop a driver being assigned to two trips, the matcher claims the driver with an atomic conditional update (set status to 'offered' only if it is still 'available'). A second matcher's claim fails because the condition no longer holds."
+      "statement": "Every wait for a person ends at a written time. How long it lasts depends on what it costs to give up wrongly: little before a promise, much after one."
     },
     {
-      "id": "kc-ride-trip-state",
+      "id": "kc-known-only-here",
       "version": 1,
-      "statement": "A trip moves through explicit states (requested, accepted, in progress, completed, paid). Transitions are persisted durably, and payment runs asynchronously after the trip ends."
+      "statement": "Of each machine ask what only it knew. What is sent again by itself in a few seconds needs no copy; a promise, or the end of a wait, must stand where another machine can read it."
+    },
+    {
+      "id": "kc-gain-against-wait",
+      "version": 1,
+      "statement": "A cleverer way has to win more than it makes people wait, and whether it does depends on the evening: measure it on plenty and on scarcity."
     }
   ],
   "mode_hint": "quiz",
+  "mode": "quiz",
   "requires": [
     "sd-geohash"
   ],
@@ -472,19 +50,1200 @@
   ],
   "uses": [
     "geohash",
-    "websockets",
-    "key-value store",
-    "peak qps",
-    "message queue",
     "timeout"
   ],
+  "misconceptions": [
+    {
+      "id": "mc-ride-ask-is-yes",
+      "statement": "Sending a request to somebody is as good as their agreeing to it.",
+      "tags": [
+        "kc-asked-not-promised"
+      ]
+    },
+    {
+      "id": "mc-ride-yes-any-time",
+      "statement": "A yes counts whenever it arrives.",
+      "tags": [
+        "kc-row-decides"
+      ]
+    },
+    {
+      "id": "mc-ride-timer-in-program",
+      "statement": "The end of a wait can live in the program that started it.",
+      "tags": [
+        "kc-silence-limit",
+        "kc-known-only-here"
+      ]
+    },
+    {
+      "id": "mc-ride-copy-everything",
+      "statement": "Everything held in memory needs a copy on a second machine.",
+      "tags": [
+        "kc-known-only-here"
+      ]
+    },
+    {
+      "id": "mc-ride-cleverer-is-better",
+      "statement": "Matching many people together is always better than one at a time.",
+      "tags": [
+        "kc-gain-against-wait"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "ride hailing design",
+      "md": "A design that brings a rider who asks for a cab and a driver together, and keeps the promise made to each."
+    },
+    {
+      "term": "location update",
+      "md": "The message a driver's phone sends every few seconds with where the cab is."
+    },
+    {
+      "term": "driver matching",
+      "md": "Choosing which free driver to ask for a ride, and taking that driver so that no other ride can."
+    }
+  ],
+  "format": "design-walkthrough",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-cells",
+      "form": "pick",
+      "prompt_md": "In *Who is near? Geohash and quadtree*, why does a search ask the neighbouring cells too?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "One cell alone can never hold more than a single place",
+            "why_md": "A cell holds whatever stands in it, often many places."
+          },
+          {
+            "id": "b",
+            "md": "The nearest place may stand just over the cell's edge",
+            "why_md": "Yes. A line on the map can run between two neighbours.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "The other cells are kept as copies in case one is lost",
+            "why_md": "They hold other places. They are no copies."
+          }
+        ]
+      },
+      "explain_md": "A line on the map separates neighbours, so you look on both sides of it."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-record",
+      "form": "pick",
+      "prompt_md": "In *Routing messages to millions of open connections*, a message is written down before it is published. What is that good for?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Somebody whose line was down can read it later",
+            "why_md": "Yes. The pipe forgets; the record doesn't.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "The pipe then carries the message much faster",
+            "why_md": "Writing first makes it a little slower. It is done for safety."
+          },
+          {
+            "id": "c",
+            "md": "The message then can't ever be shown twice",
+            "why_md": "It still can. A number on each message takes care of that."
+          }
+        ]
+      },
+      "explain_md": "The pipe makes it quick, the record makes it sure."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-conversation",
+      "title": "This lesson is a conversation",
+      "md": "An interviewer speaks, briefly, and waits. Take a sheet of paper. Answer aloud, or write; then go on, and you will hear what another candidate said. Theirs is one good answer, not the only one, and it isn't always right. The interviewer will change the question several times, not to catch you out, but because that is what happens to every design that people begin to use.\n\nWe can't see your sheet. So each time I tell you what to look for on it, and what goes wrong if it isn't there. If you would rather only listen, that works too: every drawing is shown.",
+      "blocks": [
+        {
+          "type": "prose",
+          "md": "**INTERVIEWER.** *Skerry is an island with forty cabs. Today you ring a desk, and somebody calls the drivers over the radio. They would like an app. What do you want to know before you draw?*"
+        },
+        {
+          "type": "prose",
+          "md": "Write down two or three questions. Ask only what could change your drawing.\n\n(Skerry, its people and every figure here are invented.)"
+        }
+      ],
+      "sitting": {
+        "title": "Forty cabs and one promise",
+        "recap": {
+          "ask": "Ben is asked for Ada's ride. What has to be written down before Ada may read \"Ben is coming\"?",
+          "points": [
+            "*Asked* and *coming* are two states. Only the driver's own yes leads from one to the other.",
+            "A yes counts only if the ride is still asking that driver, checked and changed in one step.",
+            "The same message twice gets the same answer; one that comes too late changes nothing, and its sender is told."
+          ],
+          "pitfall": "Reading an arrow *to* somebody as if it were their answer."
+        }
+      }
+    },
+    {
+      "id": "s-exact-words",
+      "title": "Three hundred rides a day",
+      "md": "**THE OTHER CANDIDATE.** \"How many rides are there? And what does the person who asks for a cab see on the screen? I mean the exact words.\"\n\n**INTERVIEWER.** *About three hundred rides a day. And the words… let us say: \"Ben is coming, in four minutes.\"*",
+      "blocks": [
+        {
+          "type": "prose",
+          "md": "The first question was about size, and the answer is: tiny. The second looks like a question about design in the other sense, colours and buttons. Remember that sentence, though. *Ben is coming* is a promise, and we shall spend the rest of the hour finding out what it costs to keep it."
+        },
+        {
+          "type": "prose",
+          "md": "**INTERVIEWER.** *Go ahead, draw it.*\n\nTwo minutes are enough: who sends what to whom, and where it is kept."
+        }
+      ]
+    },
+    {
+      "id": "s-forty",
+      "title": "Forty cabs on one sheet",
+      "md": "**THE OTHER CANDIDATE.** \"The phones, one server, one database. Each driver's phone tells the server where it is every few seconds, and the server keeps the forty places in a list in memory. When Ada asks for a cab at the harbour, I work out the distance to the ones that are free and take the nearest.\"",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-forty",
+          "kind": "architecture",
+          "title": "The other candidate's sheet",
+          "alt": "Ada's phone asks the server for a cab. Ben's phone sends the server its place. The server saves the ride in the database and tells Ben's phone to go to the harbour.",
+          "spec": {
+            "nodes": [
+              {
+                "id": "ada",
+                "label": "Ada's phone",
+                "type": "client"
+              },
+              {
+                "id": "sv",
+                "label": "Server",
+                "type": "server",
+                "sub": "list of forty places"
+              },
+              {
+                "id": "ben",
+                "label": "Ben's phone",
+                "type": "client"
+              },
+              {
+                "id": "db",
+                "label": "Database",
+                "type": "db",
+                "sub": "rides"
+              }
+            ],
+            "edges": [
+              {
+                "from": "ada",
+                "to": "sv",
+                "label": "a cab, please"
+              },
+              {
+                "from": "ben",
+                "to": "sv",
+                "label": "I am here"
+              },
+              {
+                "from": "sv",
+                "to": "db",
+                "label": "save the ride"
+              },
+              {
+                "from": "sv",
+                "to": "ben",
+                "label": "to the harbour"
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "**INTERVIEWER.** *All forty, every time? No index for the map?*\n\n**THE OTHER CANDIDATE.** \"Forty distances, three hundred times a day. An index would be the largest thing in the drawing.\"\n\n**INTERVIEWER.** *Good. I would have stopped you if you had drawn one.*"
+        },
+        {
+          "type": "prose",
+          "md": "**On your sheet.** Did you draw more than that? Many people do, because they have heard the words *ride hailing* and see a city. Cross out what forty cabs don't need, but keep the sheet. Some of it may come back. If your sheet is empty, copy this one: we go on with it."
+        },
+        {
+          "type": "prose",
+          "md": "**INTERVIEWER.** *Now follow one ride for me. Ada is at the harbour. Ben is free, four minutes away. Your server writes Ben's name in the ride, and Ada's phone says \"Ben is coming\". What has Ben said?*\n\nLook at your drawing before you go on. Is there an arrow for it?"
+        }
+      ]
+    },
+    {
+      "id": "s-bakery",
+      "title": "In the bakery",
+      "md": "Nothing. Ben has said nothing. He is in the bakery with his phone in the car.\n\nThe drawing had an arrow *to* Ben, and we read it as if it were an answer. All your designs so far gave out things that can't refuse: a seat, a row, a scooter. A driver can say yes, say no, or, and this is the hard one, say nothing at all.",
+      "blocks": [
+        {
+          "type": "prose",
+          "md": "**On your sheet.** Look for an arrow back from Ben, and for a word that the ride has *before* it is there. Without them Ada stands in the rain at the harbour and reads \"Ben is coming\". The ride has a driver, so nobody else is asked. It can stay like that all evening, because nothing in the system thinks that anything is wrong.\n\nSo between *looking* and *coming* a ride needs a state in which **somebody has been asked and nobody has promised**, and Ada's phone needs honest words for it."
+        },
+        {
+          "type": "prose",
+          "md": "**INTERVIEWER.** *So Ben's phone rings, and nobody picks it up. What does Ada read, how long do you wait, and what happens to Ben?*"
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-silence",
+        "form": "open",
+        "prompt_md": "Your turn. Three short answers, each with a reason: what Ada reads, how long you wait, and what happens to Ben.",
+        "spec": {
+          "lines": 5,
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "What Ada reads is true at that moment: somebody is being asked, and there is no name and no time yet."
+            },
+            {
+              "id": "r2",
+              "md": "My wait is a number of seconds, and I can say what is bad about half of it and about three times as long."
+            },
+            {
+              "id": "r3",
+              "md": "When it is over, somebody else is asked, and Ada has to do nothing."
+            },
+            {
+              "id": "r4",
+              "md": "Ben is not asked again for the very next ride as if nothing had happened."
+            }
+          ],
+          "model_md": "**THE OTHER CANDIDATE.** \"Ada reads *Asking a driver near you*. No name, because nobody has said yes. I give Ben ten seconds. With three, a driver at a crossing never gets to the phone. With thirty, Ada puts hers away and walks. Then the ride is looking again, and I ask the next nearest, Cara.\n\nBen I mark as *away* until he touches his app. Otherwise he is still the nearest free cab at the harbour, and the next person who asks there loses the same ten seconds to the same empty car.\""
+        },
+        "carry": "When nobody answers"
+      },
+      "after_md": "If your seconds are different, fine, as long as you can say what each side pays.\n\n*Can't I ask three drivers at once?* You can, and it is a fair design. Suppose three asks in ten get no yes. One at a time, a ride then takes 1.4 asks and loses about four seconds on average, but one ride in 37 needs four asks or more, and that is half a minute of nothing. Three at once leave only 3 rides in 100 without a yes in the first ten seconds. The price is paid by the drivers: most of the time two of them or all three say yes, and all but one have reached for the phone for nothing. After a week of that they reach more slowly. We go on with one at a time."
+    },
+    {
+      "id": "s-late-yes",
+      "title": "Ben comes back to the car",
+      "md": "**INTERVIEWER.** *And when a driver does say yes?*\n\n**THE OTHER CANDIDATE.** \"Then it's simple. **When a driver taps Yes, the server writes that driver's name in the ride, sets the ride to *coming*, and tells the rider and the driver.**\"\n\n**INTERVIEWER.** *Let us try it on an evening.*",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Friday evening, ride 71",
+          "columns": [
+            "Time",
+            "What happens"
+          ],
+          "rows": [
+            [
+              "18:40:00",
+              "the server asks Ben to fetch Ada"
+            ],
+            [
+              "18:40:10",
+              "no answer: Ben is *away*, and the server asks Cara"
+            ],
+            [
+              "18:40:11",
+              "Ben is back at his car, bread in hand, and taps **Yes**"
+            ],
+            [
+              "18:40:13",
+              "Cara taps **Yes**"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-late",
+        "form": "open",
+        "prompt_md": "Take the candidate's rule through these four lines, as the server would. What does Ada read at the end, and who is on the way to the harbour? Then change the rule so that it can't happen.",
+        "spec": {
+          "lines": 5,
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "I saw that both drivers are sent off, and that Ada reads first one name and then the other."
+            },
+            {
+              "id": "r2",
+              "md": "In my rule a yes doesn't count by itself: it counts only if the ride is still in the right state when the yes arrives."
+            },
+            {
+              "id": "r3",
+              "md": "The driver whose yes doesn't count is told so at once, before setting off."
+            }
+          ],
+          "model_md": "**THE OTHER CANDIDATE.** \"Ada reads *Ben is coming*, and two seconds later *Cara is coming*. And Ben… Ben is driving too. Nobody has told him otherwise. Two cabs at the harbour, and one of them for nothing.\n\nThat is my mistake: I let a yes count whenever it comes. A yes may count only **if the ride is still asking this driver**. At 18:40:11 it is asking Cara. So Ben's yes changes nothing, and his phone says *This ride has gone to somebody else*.\""
+        },
+        "carry": "When a yes counts"
+      },
+      "after_md": "Perhaps you kept Ben instead, because he was first and he is nearer. That is a good rule too, and we come to it in a moment.\n\n*Can't Ben's phone simply hide the button after ten seconds?* It should, and it doesn't help enough. His tap may leave at the last moment and spend a second on the way. Only the server can know what the ride looks like when the tap arrives.\n\nIt is worth seeing how the mistake got in. The rule was true for the evening the candidate had in mind, in which a driver is asked, says yes, and that's all. Then a time limit was added in one place, and it changed what may happen in another: from the moment you stop waiting for people, **their answers can arrive after you have moved on.**"
+    },
+    {
+      "id": "s-one-step",
+      "title": "A yes that is checked as it is written",
+      "md": "Here is the mended rule as the database gets it when Cara taps Yes.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "sql",
+          "code": "UPDATE rides SET state = 'coming'\nWHERE id = 71 AND state = 'asked' AND driver = 'Cara';"
+        },
+        {
+          "type": "prose",
+          "md": "If it changes one row, Ada and Cara are told. If it changes none, the ride has moved on, and the server looks at the row to see what it can truthfully tell this driver. The looking and the changing are **one step**, as with the last copy of book 812 in *Relational databases, ACID and transactions*. A program that first reads the ride, sees *asked, Cara*, and then writes in a second step leaves a gap, and sooner or later somebody's tap falls into it."
+        },
+        {
+          "type": "diagram",
+          "id": "dg-states",
+          "kind": "flow",
+          "title": "One ride, and who may move it",
+          "alt": "A ride goes from looking to asked when a server finds a free cab, from asked to coming when the driver who is asked says yes, from asked back to looking when ten seconds are over, from coming to riding when that driver has the rider in the cab, from riding to done on arrival, and from coming to cancelled when the rider cancels.",
+          "spec": {
+            "nodes": [
+              {
+                "id": "l",
+                "label": "looking"
+              },
+              {
+                "id": "a",
+                "label": "asked"
+              },
+              {
+                "id": "c",
+                "label": "coming"
+              },
+              {
+                "id": "r",
+                "label": "riding"
+              },
+              {
+                "id": "d",
+                "label": "done"
+              },
+              {
+                "id": "x",
+                "label": "cancelled"
+              }
+            ],
+            "edges": [
+              {
+                "from": "l",
+                "to": "a",
+                "label": "a free cab found"
+              },
+              {
+                "from": "a",
+                "to": "c",
+                "label": "that driver's yes"
+              },
+              {
+                "from": "a",
+                "to": "l",
+                "label": "ten seconds over"
+              },
+              {
+                "from": "c",
+                "to": "r",
+                "label": "that driver, at pick-up"
+              },
+              {
+                "from": "r",
+                "to": "d",
+                "label": "that driver, at arrival"
+              },
+              {
+                "from": "c",
+                "to": "x",
+                "label": "the rider"
+              }
+            ]
+          },
+          "caption_md": "A ride can also be cancelled while it is *looking* or *asked*."
+        }
+      ]
+    },
+    {
+      "id": "s-two-rules",
+      "title": "Two good rules for a yes",
+      "md": "There are two good rules for a yes.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Two good rules for a yes",
+          "columns": [
+            "",
+            "Only the one being asked",
+            "The first yes from anybody asked"
+          ],
+          "rows": [
+            [
+              "The check",
+              "`state = 'asked'` and it is this driver",
+              "`state = 'asked'`, and the yes writes the name"
+            ],
+            [
+              "Ben, one second late",
+              "is told that it has gone",
+              "gets the ride, though Cara's phone is ringing"
+            ],
+            [
+              "Ada",
+              "waits for Cara",
+              "has a cab two seconds sooner"
+            ],
+            [
+              "Who pays",
+              "Ben, willing and four minutes away",
+              "Cara, who taps Yes and is refused"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Both keep the promise, because in both of them one row lets one driver through. The second also needs a note of everybody who was asked, or any phone could take the ride. If you ask several drivers at once, it is the one you need. We go on with the first.\n\n**On your sheet.** Write the condition beside the arrow that carries the yes. An arrow with only *yes* on it lets two cabs drive to the harbour."
+        }
+      ]
+    },
+    {
+      "id": "s-six-messages",
+      "title": "Six messages for one row",
+      "md": "The evening goes on, and phones send what phones send: late, twice, and at the wrong moment. These six messages reach the server **in this order**. When the first one comes, ride 71 is *asked*, and it is Cara who is being asked. Keep the state of the ride on your sheet, and for each message decide what it does to the row.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-six",
+        "form": "sort",
+        "prompt_md": "Work from the first message to the last. What does each one do to the row of ride 71?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "ch",
+              "label": "Changes the row"
+            },
+            {
+              "id": "same",
+              "label": "Already so: same answer again"
+            },
+            {
+              "id": "no",
+              "label": "Refused, and told why"
+            }
+          ],
+          "items": [
+            {
+              "id": "m1",
+              "md": "18:40:11, from Ben: *yes*",
+              "bucket": "no",
+              "why_md": "The ride is asking Cara. Ben reads that it has gone to somebody else."
+            },
+            {
+              "id": "m2",
+              "md": "18:40:13, from Cara: *yes*",
+              "bucket": "ch",
+              "why_md": "She is the one being asked. The ride is now *coming*, and Ada reads her name."
+            },
+            {
+              "id": "m3",
+              "md": "18:40:15, from Cara: *yes*",
+              "bucket": "same",
+              "why_md": "The reply to her first yes got lost, so her phone sent it again. The ride is hers already, and that is what she must read."
+            },
+            {
+              "id": "m4",
+              "md": "18:43:02, from Ada: *cancel*",
+              "bucket": "ch",
+              "why_md": "A rider may still change their mind while the cab is on its way. The ride is *cancelled*, and Cara is told."
+            },
+            {
+              "id": "m5",
+              "md": "18:43:04, from Ada: *cancel*",
+              "bucket": "same",
+              "why_md": "She pressed twice. It is cancelled already, so she reads the same words."
+            },
+            {
+              "id": "m6",
+              "md": "18:46:30, from Cara: *Ada is in my cab*",
+              "bucket": "no",
+              "why_md": "The ride was cancelled three minutes ago. Whoever got into the cab, it isn't this ride."
+            }
+          ]
+        },
+        "explain_md": "What a message does depends on the state it finds, not on its words. The same *yes* was refused, accepted and repeated within four seconds."
+      },
+      "after_md": "Look at Cara's second yes once more, because it is the one most often got wrong. A careless rule answers \"this ride is no longer asking you\", which is true, and she turns round and drives home. **No answer is not a no**: her phone had no reply, so it asked again, and whoever asks again must hear the same answer.\n\nAnd if Ada's cancel had come just *before* Cara's first yes? Then the row says *cancelled* when the yes arrives, and Cara is refused. Whichever comes first decides, and the other one is told. Nobody has to be asked who was really first.\n\nIs it fair that Ada may cancel when Cara has driven for three minutes? That is for Skerry to decide, perhaps with a small fee. The design only has to make sure that Cara hears of it at once.\n\nHere is a good place to stop. One ride can now be promised, and the promise is kept."
+    },
+    {
+      "id": "s-the-city",
+      "title": "The city across the water",
+      "md": "**INTERVIEWER.** *Skerry did well. Now the city across the water wants the same app: 12,000 cabs, and 24,000 rides in the busiest hour of a Friday. The drivers' phones report their place every four seconds. What happens to your drawing?*",
+      "blocks": [
+        {
+          "type": "prose",
+          "md": "Don't draw anything new yet. Take the sheet from the island and write numbers beside its arrows:\n\n1. How many places arrive in a second, and how much has to be kept of them?\n2. How many rides are asked for in a second? Count about ten changes of a row for each, from *looking* to the last mile.\n3. Which of these would you put in the database? Plan for 3,500 queries a second on one machine, as in *Putting it together: a storage design in 5 minutes*.\n\nIf you have no sheet: on the island there were phones, one server with the list of places in its memory, and one database with the rides."
+        }
+      ],
+      "sitting": {
+        "title": "A city, and what can stop",
+        "recap_md": "Skerry's app asks one driver at a time and waits ten seconds. A ride is *looking*, *asked*, *coming*, *riding*, *done* or *cancelled*. A yes counts only if the ride is still asking that driver, and one UPDATE both checks and changes it. A driver who didn't answer is *away* until they touch the app. Ada waits for a cab at the harbour; Ben and Cara drive."
+      }
+    },
+    {
+      "id": "s-two-numbers",
+      "title": "The big number and the important one",
+      "md": "**THE OTHER CANDIDATE.** \"Twelve thousand cabs, every four seconds: three thousand places a second. Rides… twenty-four thousand an hour is not quite seven a second. Ten changes each, so about seventy. That's strange. The big number is the one nobody would miss.\"",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "What the city sends",
+          "columns": [
+            "",
+            "Places of the cabs",
+            "Rides"
+          ],
+          "rows": [
+            [
+              "In the busiest second",
+              "3,000",
+              "about 70 changes"
+            ],
+            [
+              "Against a plan of 3,500",
+              "86%: nearly the whole machine",
+              "2%"
+            ],
+            [
+              "To be kept",
+              "the newest of each cab: 1.2 MB",
+              "every ride, for good"
+            ],
+            [
+              "Worth something for",
+              "four seconds, then a better one comes",
+              "as long as somebody can complain"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "So they go to different homes. The rides stay in the database, which hardly notices them. The places go to one machine that keeps the newest of each cab in its memory. Call it **the map**; at work it is often Redis, which can also search places by cells. Each report says whether the cab is free, too."
+        }
+      ]
+    },
+    {
+      "id": "s-city-sheet",
+      "title": "The city on one sheet",
+      "md": "Here is the city with its two homes. The database has a follower, which the drawing leaves out.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-city",
+          "kind": "architecture",
+          "title": "The city on one sheet",
+          "alt": "Phones hold a line to connection servers. The connection servers pass places to the map machine, and requests to the app servers. The app servers ask the map for free cabs nearby, change rides and cabs in the database, and send asks to drivers through the connection servers.",
+          "spec": {
+            "nodes": [
+              {
+                "id": "ph",
+                "label": "Phones",
+                "type": "client",
+                "sub": "riders and drivers"
+              },
+              {
+                "id": "cs",
+                "label": "Connection servers",
+                "type": "server",
+                "count": 2
+              },
+              {
+                "id": "map",
+                "label": "The map",
+                "type": "cache",
+                "sub": "newest places, in memory"
+              },
+              {
+                "id": "app",
+                "label": "App servers",
+                "type": "server",
+                "count": 6
+              },
+              {
+                "id": "db",
+                "label": "Database",
+                "type": "db",
+                "sub": "rides, cabs"
+              }
+            ],
+            "edges": [
+              {
+                "from": "ph",
+                "to": "cs",
+                "label": "places, taps"
+              },
+              {
+                "from": "cs",
+                "to": "map",
+                "label": "3,000 places a second"
+              },
+              {
+                "from": "cs",
+                "to": "app",
+                "label": "a cab, please; yes"
+              },
+              {
+                "from": "app",
+                "to": "map",
+                "label": "free cabs near here?"
+              },
+              {
+                "from": "app",
+                "to": "db",
+                "label": "70 changes a second"
+              },
+              {
+                "from": "app",
+                "to": "cs",
+                "label": "ask Ben"
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "*And the cells from *Who is near? Geohash and quadtree*?* You may use them, and many ready-made stores do it for you. But count first. Seven searches a second over 12,000 places are 80,000 distances a second, and one search through the whole list took about three thousandths of a second in plain Python on our computer. The simple list still holds. What makes it too slow is not the number of rides but something like *show me the cabs around me* on every phone that is opened. If the city wants that, you draw the cells, and you can say why.\n\n**On your sheet.** Is there an arrow that carries 3,000 a second into the database? It works on paper and leaves 500 for everything else. Move it."
+        }
+      ]
+    },
+    {
+      "id": "s-one-ben",
+      "title": "Two riders, one Ben",
+      "md": "**INTERVIEWER.** *You have six app servers now. Ada asks at the harbour, and in the same tenth of a second Idris asks at the station. Server 2 takes Ada's request, server 5 takes Idris's. Each looks on the map. What do they see?*\n\nBoth see Ben, free, the nearest. Ada's ride is row 71 and Idris's is row 72, so the rule for a yes helps neither: each row is in perfect order by itself.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-one-ben",
+        "form": "open",
+        "prompt_md": "What makes sure that only one of the two servers asks Ben? Say where it is written, what must be true for it to work, and what the other server does.",
+        "spec": {
+          "lines": 5,
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "I don't let the map decide. It is a few seconds old, and both servers have just read the same thing from it."
+            },
+            {
+              "id": "r2",
+              "md": "There is one place where Ben himself is taken, and taking him and checking that he is free are one step."
+            },
+            {
+              "id": "r3",
+              "md": "The server that comes second goes on to the next nearest cab, and its rider notices nothing."
+            }
+          ],
+          "model_md": "**THE OTHER CANDIDATE.** \"The cab needs a row as well, not only the ride. Before Ben's phone rings, the server sends `UPDATE cabs SET state = 'asked', ride = 71 WHERE driver = 'Ben' AND state = 'free'`. For one of the two servers that changes a row. For the other it changes none, and it takes the next nearest cab for Idris.\n\nThe ride's row changes in the same transaction. If the server stops halfway, Ben isn't left *asked* by nobody.\n\nSo the map only *suggests* a cab. The row decides.\""
+        },
+        "carry": "Who gets Ben"
+      },
+      "after_md": "The cab's row then moves along with the ride's: Cara's yes changes both, and Ada's cancel sets Cara's cab free again.\n\n**On your sheet.** Look for the place where *Ben* is taken, not the ride. If only the rides have a state, Ben's phone rings twice, he says yes to both, and each yes is good for its own ride. One of the two will wait at the kerb for a cab that is driving somebody else.\n\n*Can't one program do all the matching, one ride after the other?* Yes, and that is the other good answer. Two servers can't meet if only one is choosing, and seven rides a second are little work for it. It pays in another place: when that program stops, nobody in the city gets a cab until a second one has taken over, and there must never be two that both believe they are the one (*Leader election, split brain and fencing*). We go on with the row, which any of the six servers may change."
+    },
+    {
+      "id": "s-gone-quiet",
+      "title": "Cara said yes four minutes ago",
+      "md": "**INTERVIEWER.** *Ada's phone has said \"Cara is coming\" for four minutes. For the last half minute Cara's phone has sent no place. What do you do?*\n\nIt is silence again, and it is tempting to use the ten seconds again: no sign from Cara, so take the ride away and ask the next one. Think of what that would do if Cara is only driving through the tunnel under the harbour.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The same silence, before and after a promise",
+          "columns": [
+            "",
+            "Ben, before a yes",
+            "Cara, after a yes"
+          ],
+          "rows": [
+            [
+              "What we were waiting for",
+              "his answer",
+              "a sign that she is still coming"
+            ],
+            [
+              "If we give up wrongly",
+              "he misses one ride",
+              "Ada loses a cab that is round the corner"
+            ],
+            [
+              "If we wait too long",
+              "Ada loses seconds",
+              "Ada stands there for nobody"
+            ],
+            [
+              "So",
+              "ten seconds, and the program decides",
+              "about thirty seconds, and then we ask Ada"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "**THE OTHER CANDIDATE.** \"I wouldn't take it away. After thirty seconds I'd tell Ada the truth: *We haven't heard from Cara for half a minute. She was two minutes away. Keep waiting, or look for another cab?* She can see the street, and my server can't.\""
+        },
+        {
+          "type": "prose",
+          "md": "This is the lesson of *Health checks and heartbeats*: how long a silence may last depends on what a wrong alarm costs. There it was machines. Here one of the two can also be *asked*, and Ada is the one who knows most.\n\nIt would be just as fair to give Ada a new cab automatically after two or three minutes, when even a long tunnel is over. What isn't fair is to do nothing and let the phone go on saying *Cara is coming*."
+        }
+      ]
+    },
+    {
+      "id": "s-map-off",
+      "title": "18:52, the busiest minute",
+      "md": "**INTERVIEWER.** *I am going to switch something off. It is 18:52 on Friday. 8,000 cabs are carrying somebody or driving to somebody. I pull the plug of your map machine.*\n\nThe machine with 12,000 places in its memory is gone. Nobody kept a copy. After five seconds the servers have noticed, and an empty machine starts in its place.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-map-off",
+        "form": "pick",
+        "prompt_md": "What do people in the city notice?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "The riders who were waiting for a cab have lost it and must ask again",
+              "why_md": "Who is coming to whom is in the rows of the database. The map never knew it."
+            },
+            {
+              "id": "b",
+              "md": "For some seconds new riders get no cab, then all is as before",
+              "why_md": "Yes. Every phone reports again within four seconds, and the map is full.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "New riders get no cab until the places are brought back from a backup",
+              "why_md": "A backup would hold places from last night. The phones are sending better ones."
+            },
+            {
+              "id": "d",
+              "md": "Cabs stay missing until each driver has opened the app again",
+              "why_md": "The phones report every four seconds by themselves. No driver has to do anything."
+            }
+          ]
+        },
+        "explain_md": "What is sent again every four seconds is back after four seconds."
+      },
+      "after_md": "**Four seconds after it starts, the empty map knows every cab again**, because every phone has reported once. About 60 people asked for a cab in those nine seconds. Their rides stay *looking*, and the servers ask the map again until it answers. Riders whose cab is under way see its dot stand still for those seconds. Everybody else notices nothing, since the rides are in the database.\n\nCopying the places to a second machine all day would protect something that comes back by itself. If nine seconds are too long, let two maps listen to the same reports; that is cheap too, and it leaves no gap.\n\nOne thing can still go wrong, and it is our own kindness. Suppose the change had taken a minute. Then 2,000 riders read at once *We haven't heard from your driver. Look for another cab?*, and many press it, while their cabs are turning into the street. One silent phone is a tunnel. **If all of them fall silent together, it is us.** Then the message is held back.\n\n**INTERVIEWER.** *Good. Now one of your six app servers instead. At 18:52:00 server 4 has asked Ben to fetch Ada. At 18:52:05 it stops.*\n\nWhat does Ada read, and until when? Look on your sheet: who is counting the ten seconds?",
+      "guess": true
+    },
+    {
+      "id": "s-in-one-head",
+      "title": "Who was counting?",
+      "md": "*Asking a driver near you.* That is what Ada reads at 18:52:10, and at 18:55, and it is what she would read at midnight.\n\nBen didn't answer. Somebody was going to notice that after ten seconds, and that somebody was server 4, which kept the count in its own memory. The ride is *asked*, Ben is *asked*, both rows are perfectly correct, and nobody in the world is going to touch them again. No error, no alarm.",
+      "blocks": [
+        {
+          "type": "prose",
+          "md": "**THE OTHER CANDIDATE.** \"I said *I wait ten seconds*, and I never said who *I* is. So the end of the wait goes into the row: *asked, Ben, until 18:52:10*. Once a second, every server asks the database for rides whose time is over, puts them back to *looking*, and asks the next driver. And for rides that have been *looking* for some seconds with nobody asked: whoever was looking may have stopped as well.\""
+        },
+        {
+          "type": "code",
+          "lang": "sql",
+          "code": "UPDATE rides SET state = 'looking', driver = NULL\nWHERE id = 71 AND state = 'asked' AND driver = 'Ben' AND ask_ends < '18:52:11';",
+          "caption_md": "Ben's row changes to *away* in the same transaction. If two servers find ride 71 in the same second, only one of them changes anything."
+        },
+        {
+          "type": "prose",
+          "md": "**On your sheet.** Is there a time beside *asked*, in the row? If the ten seconds are only a word on an arrow, the design works on every evening on which no server stops at the wrong moment. That is most evenings, which is why this fault is found late."
+        },
+        {
+          "type": "prose",
+          "md": "Now put the two machines side by side. The busiest one in the city could go, and nothing was lost. One of six quiet ones took a single number with it, and left Ada standing at the harbour. In *Finding and removing single points of failure* you asked of every box: *if this stops, what stops?* Here is the question that belongs to it: **what did only this box know?**"
+        },
+        {
+          "type": "prose",
+          "md": "And the ten seconds turn out to be worth more than we meant. We invented them for a man in a bakery. They work just as well if his phone is flat, if his line has broken, or if the connection server that should have told him has died. In each case there is no yes, the time runs out, and Cara is asked."
+        }
+      ]
+    },
+    {
+      "id": "s-ten-or-six",
+      "title": "\"Why not match them together?\"",
+      "md": "**INTERVIEWER.** *I have an idea for you. Ada asks, and you give her Ben, the nearest. Three seconds later Idris asks, and only Cara is left. Look at the road.*",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "text",
+          "code": "Cara ---- 3 min ---- Ada -- 2 min -- Ben ---- 3 min ---- Idris"
+        },
+        {
+          "type": "compare",
+          "title": "The same four people",
+          "columns": [
+            "",
+            "Ada gets",
+            "Idris gets",
+            "Driven in all"
+          ],
+          "rows": [
+            [
+              "Each at once, the nearest",
+              "Ben, 2 min",
+              "Cara, 8 min",
+              "10 min"
+            ],
+            [
+              "Both together, after a short wait",
+              "Cara, 3 min",
+              "Ben, 3 min",
+              "6 min"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "**INTERVIEWER.** *So why don't you collect everybody who asks within five seconds, and then find the best way to match them all?*\n\nIt is a good idea, and the sum is right. We tried it in a toy town: 35 people ask within the same five seconds, 350 cabs are free, and all are scattered evenly over the streets. Matched one by one, a cab drives 42 seconds on average to its rider."
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-together",
+        "form": "pick",
+        "prompt_md": "How much shorter does that average get, if all 35 are matched together?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "By about 17 seconds",
+              "why_md": "That is the same share as on the road. It would need many pairs like Ada and Idris, who both want the same cab."
+            },
+            {
+              "id": "b",
+              "md": "By about 10 seconds",
+              "why_md": "Fewer compete than you think. With 350 cabs, nearly everybody has one of their own close by."
+            },
+            {
+              "id": "c",
+              "md": "By about 1 second",
+              "why_md": "Yes. And each of them had waited two or three seconds for the matching to begin.",
+              "correct": true
+            }
+          ]
+        },
+        "explain_md": "Matching together only helps those who want the same cab."
+      },
+      "after_md": "**About one second.** With ten free cabs for each rider, the nearest cab to one person is hardly ever the nearest to somebody else, so there is nothing to arrange. And on average each rider waited two and a half seconds until the five were over. The clever way made the evening slightly worse.\n\nThe example with Ada and Idris is not wrong. It is *chosen*: two people, two cabs, both wanting the same one. An example shows that something can happen, and never how often.",
+      "guess": true
+    },
+    {
+      "id": "s-wet-friday",
+      "title": "It depends, and on what",
+      "md": "**THE OTHER CANDIDATE.** \"So I'd say: it depends on how many cabs are free for each person who is asking.\"\n\n**INTERVIEWER.** *Everybody says that it depends. How would you find out?*",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "35 people within five seconds, in our toy town",
+          "columns": [
+            "Free cabs",
+            "One by one",
+            "Together",
+            "Shorter by"
+          ],
+          "rows": [
+            [
+              "350, a quiet noon",
+              "42 s",
+              "42 s",
+              "about 1 s"
+            ],
+            [
+              "70",
+              "121 s",
+              "111 s",
+              "10 s"
+            ],
+            [
+              "35, a wet Friday night",
+              "310 s",
+              "238 s",
+              "72 s"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "**THE OTHER CANDIDATE.** \"I'd take last Friday's rides and play them again, both ways, and compare the minutes until people are picked up. The waiting counts too: five seconds cost everybody two and a half on average. If it gains one, leave it. If it gains seventy, do it. And I wouldn't switch it on for the whole city, only where asks are many and free cabs are few.\""
+        },
+        {
+          "type": "prose",
+          "md": "That is the whole craft of answering *it depends*: say on what, say how you would measure it, and say at which number you would change your mind.\n\nOn the worst nights there is another reason. If more people ask than cabs are free, somebody waits in any case, and looking at all of them together costs nobody a second."
+        },
+        {
+          "type": "prose",
+          "md": "**INTERVIEWER.** *And the keeper of the lighthouse, eleven minutes out?*\n\nOn such a night there is always somebody nearer. If the sum of the minutes is all that counts, the lighthouse is never chosen, and the figures look excellent. So waiting has to count: for example, each minute somebody has waited makes them one minute nearer. **When you choose what to make small, look for the person who pays for it.**"
+        },
+        {
+          "type": "prose",
+          "md": "Uber, which has real cities to measure, writes about its own matching: \"But if we wait just a few seconds after a request, it can make a big difference.\" Our town with its even streets is not such a city. Both can be true, and that is why one measures."
+        }
+      ]
+    },
+    {
+      "id": "s-say-it",
+      "title": "The whole ride, in five minutes",
+      "md": "The interviewer looks at the clock.\n\n**INTERVIEWER.** *Imagine that my colleague has just come in. Five minutes. Tell them your design for the city.*\n\nSay it aloud, with a finger on your drawing. Begin with Ada at the harbour and follow her ride. Say a number where it decides something, say what happens when somebody is silent, and say what you gave up. Then write down the lines that you would not want to forget.",
+      "blocks": [
+        {
+          "type": "carried",
+          "title": "What you wrote on the way",
+          "turns": [
+            "tn-silence",
+            "tn-late",
+            "tn-one-ben"
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-say",
+        "form": "open",
+        "prompt_md": "Your design for the city, as you would say it to somebody who has just come in.",
+        "spec": {
+          "lines": 10,
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "A stranger could follow one ride from Ada's tap until she sits in the cab, and knows what she reads at each moment."
+            },
+            {
+              "id": "r2",
+              "md": "I said why the places are in memory and the rides in a database, with the two numbers."
+            },
+            {
+              "id": "r3",
+              "md": "I said what makes a yes count, and what makes sure that a cab is taken once."
+            },
+            {
+              "id": "r4",
+              "md": "I switched off at least one machine myself, and said what only it had known."
+            },
+            {
+              "id": "r5",
+              "md": "I named something that I gave up, and when I would change my mind."
+            }
+          ],
+          "model_md": "One good telling is on the next screen, long enough to hear how it sounds.",
+          "pushback": {
+            "md": "**INTERVIEWER.** *And if we open in ten more cities next year?*",
+            "model_md": "**THE OTHER CANDIDATE.** \"A ride never leaves its city, and nobody in one city is matched with a cab in another. So I'd give each city its own map, and let the rides of all of them stay in one database for now: eleven cities of this size are about 770 changes a second, against 3,500. The app servers are shared. What I'd look at again is what stops when that one database stops: it would then be eleven cities.\""
+          }
+        },
+        "carry": "Your design, told"
+      }
+    },
+    {
+      "id": "s-good-five",
+      "title": "A good five minutes, aloud",
+      "md": "Read it beside yours. Listen for the order: first a ride, then the numbers, then what can go wrong. It is not a script.",
+      "blocks": [
+        {
+          "type": "prose",
+          "md": "**THE OTHER CANDIDATE.** \"Ada is at the harbour and taps *a cab, please*. Her ride is a row in the database, and it says *looking*. The server asks the map for the free cabs near her. The map is a machine that keeps the newest place of every cab in memory. It says Ben. Now the server tries to take Ben: his row goes from *free* to *asked*, but only if it still says *free*. Somebody else may have been quicker, and then we take the next one. Ada reads *Asking a driver near you*.\n\nBen has ten seconds, and the end of them stands in the row, so any server can see that they are over. Say he's buying bread. Then he is *away*, the ride is *looking* again, and we ask Cara. She says yes. That counts only if the ride is still asking Cara, and only then does Ada read *Cara is coming*."
+        },
+        {
+          "type": "prose",
+          "md": "\"The numbers. 12,000 cabs report every four seconds, that's 3,000 a second, and each report is worthless after the next. So: memory. Rides are seven a second, about seventy changes, and they matter for good. So: one database, with a follower, of course.\n\nWhat can stop? The map: it is full again four seconds after it starts, so I don't copy it. An app server: it must not know anything that isn't in a row. That is why the ten seconds are there. The database: then nobody gets a new cab until the follower has taken over. That's the one I'd practise."
+        },
+        {
+          "type": "prose",
+          "md": "\"If Cara goes quiet after her yes, I don't decide. I tell Ada after half a minute, and she chooses.\n\nWhat I gave up: I ask one driver at a time, so one ride in 37 takes half a minute or longer to find somebody. If that hurts, I'd ask two at once and let the first yes win. And I match everybody at once, which is worse on a wet Friday. I'd play last Friday again both ways before I build anything cleverer.\""
+        },
+        {
+          "type": "carried",
+          "title": "Yours",
+          "turns": [
+            "tn-say"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-notebook",
+      "title": "What the questions found",
+      "md": "Not one of these faults was visible in the drawing. Each came out when somebody asked a question of it, and you can ask them yourself, of any design, before somebody else does.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Six questions and what each one found",
+          "columns": [
+            "The question",
+            "What it found"
+          ],
+          "rows": [
+            [
+              "What has Ben said?",
+              "an arrow that we took for an answer"
+            ],
+            [
+              "And if he says yes one second late?",
+              "a yes that counted whenever it came"
+            ],
+            [
+              "Two riders see the same cab. Who gets it?",
+              "a copy that was allowed to decide"
+            ],
+            [
+              "The map stops. What is lost?",
+              "nothing: it is sent again anyway"
+            ],
+            [
+              "Server 4 stops. What did only it know?",
+              "the end of a wait"
+            ],
+            [
+              "Why not all together?",
+              "a gain smaller than its wait, except on a wet Friday"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "**Take your notebook and write one line: what I missed, and the question that would have found it.** Your own words, about your own sheet. If your sheet held everywhere, write down the question that worried you most. You will open this page again before your first mock interview."
+        },
+        {
+          "type": "prose",
+          "md": "Ada gets out at the station. The meter says 11.40, her card is charged, and the card company doesn't answer. Asking the next driver was easy: there was another driver. There is no other card company to ask, and the money may be gone or it may not. *Case study: payment system* begins there."
+        }
+      ]
+    }
+  ],
+  "recap": {
+    "ask": "Your design has to ask a person for something, and the person may say nothing. What do you write down, and where?",
+    "points": [
+      "*Asked* is not *promised*: each has its own state and true words. One row decides each yes, cancel or taking, checked and changed in one step; late ones are told.",
+      "Every wait has an end in the row, short before a promise, longer after it. What arrives again anyway may live in memory; what only one machine knows is lost with it.",
+      "A cleverer way must gain more than it makes people wait: measure it on a full and on an empty evening."
+    ],
+    "pitfall": "Drawing an arrow to a person and going on as if they had answered."
+  },
+  "deeper": [
+    {
+      "title": "The nearest cab is not always the quickest",
+      "md": "The list gives you the nearest cabs in a straight line. The harbour has water on one side, and the cab across it may be twenty minutes away. A usual way is to take the ten nearest from the list, and ask a program that knows the streets for the driving time of those ten. It is one more part that can be slow: give it a time limit, and fall back on the straight line. Uber puts it so: \"Closest doesn't always mean quickest.\""
+    },
+    {
+      "title": "The moving dot on Ada's phone",
+      "md": "While Cara is on her way, Ada sees her move. Her cab reports every four seconds anyway, and the map can pass each report on to the one phone that waits for it. That is about 500 messages a second for 2,000 waiting riders. Ada's phone draws the way in between, which is why the dot glides and does not jump. If a report is lost, nobody sends it again: the next one is better."
+    },
+    {
+      "title": "Matching many at once",
+      "md": "Finding the best way to pair 35 riders with 70 cabs is an old and well-solved problem, called the *assignment problem*. A program need not try all the ways; for our toy town it took a few thousandths of a second. Trouble comes with thousands on both sides at once, and then one cuts the city into parts. Uber's description: \"To help keep rides reliable, we evaluate nearby drivers and riders in one batch.\""
+    },
+    {
+      "title": "Finding the rides whose time is over",
+      "md": "Once a second each server asks for rides that are *asked* and whose `ask_ends` has passed. An index on (`state`, `ask_ends`) makes that a look at a few rows, although the table holds every ride there ever was. A server that finds one changes it with the same check in the WHERE as everybody else, so it does no harm if several of them look at the same time."
+    }
+  ],
+  "exit_ticket": [
+    "sd-case-ride-hailing/exit-1",
+    "sd-case-ride-hailing/exit-2",
+    "sd-case-ride-hailing/exit-3",
+    "sd-case-ride-hailing/exit-4"
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-ride-rider-map-push",
+      "kind": "implementation",
+      "title": "Pushing driver positions to the rider's map",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-ride-ask-three",
+      "beat": "b-lesson",
+      "question": "Can't I ask three drivers at once?",
+      "match": [
+        "ask three",
+        "several drivers",
+        "all at once",
+        "at the same time"
+      ],
+      "answer_md": "You can, and it is a fair design: a yes comes sooner. The price is paid by the drivers, because most of the time two or all three say yes and all but one have reached for the phone for nothing.",
+      "deeper_md": "It needs a rule in which the first yes from anybody asked wins, and a note of who was asked.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "One at a time or three",
+        "md": "One at a time: nobody is bothered for nothing, and a rider may wait through several silences. Three at once: a yes comes sooner, and two drivers are often refused.",
+        "verify": {
+          "id": "q-br-ride-three",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-row-decides"
+          ],
+          "prompt_md": "Three drivers are asked at once and two say yes. What lets only one of them have the ride?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The ride's row changes for one only",
+              "correct": true,
+              "why_md": "Right: the second yes finds it taken."
+            },
+            {
+              "id": "b",
+              "md": "The drivers agree it between themselves",
+              "correct": false,
+              "why_md": "They cannot see each other. The row has to decide."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-ride-hide-button",
+      "beat": "b-lesson",
+      "question": "Can't the phone hide the yes button after ten seconds?",
+      "match": [
+        "hide the button",
+        "after ten seconds",
+        "disable the button"
+      ],
+      "answer_md": "It should, and it doesn't help enough. A tap may leave at the last moment and spend a second on the way, so only the server knows what the ride looks like when it arrives.",
+      "deeper_md": "So the check stands in the statement that writes the yes.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "The phone and the row",
+        "md": "The phone can only guess from its own clock. The row knows whether the ride is still asking this driver.",
+        "verify": {
+          "id": "q-br-ride-late",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-row-decides"
+          ],
+          "prompt_md": "A yes arrives after the server has asked somebody else. What should happen?",
+          "options": [
+            {
+              "id": "a",
+              "md": "It changes nothing and its sender is told",
+              "correct": true,
+              "why_md": "Right: the ride is no longer asking them."
+            },
+            {
+              "id": "b",
+              "md": "It counts, since it left the phone in time",
+              "correct": false,
+              "why_md": "The server cannot know that, and two drivers would set off."
+            }
+          ]
+        }
+      }
+    }
+  ],
   "problem_ideas": [
-    "2M drivers online sending updates every 3 s: compute writes/s and the bandwidth at 100 bytes per update.",
-    "Two riders request at once and both pick the same nearest driver. Show the atomic conditional claim and what the losing matcher does.",
-    "A driver doesn't respond to an offer within 15 s. Design what happens next.",
-    "Choose how often to push driver positions to the rider's map and over what transport.",
-    "A rider asks for drivers within 5 km while cells are 1.2 km wide. List which cells to query and why 9 is not enough.",
-    "Decide which data can be lost when a location node fails and which must be durable."
+    "Say the states a booking goes through when the person asked may say nothing",
+    "Break a rule in which a yes counts whenever it arrives, and mend it",
+    "Name what only one machine knew, and where it has to be written",
+    "Choose how long to wait for a silent person before and after a promise, and say what each side pays",
+    "Say which data may live in one machine's memory, because it arrives again by itself",
+    "Test a cleverer matching rule on a quiet noon and a wet Friday before building it"
   ],
   "sources": [
     {
@@ -500,352 +1259,1262 @@
       "entry": "system-design-interview-problems/design-uber"
     }
   ],
-  "mode": "quiz",
-  "exit_ticket": [
-    "sd-case-ride-hailing/exit-1",
-    "sd-case-ride-hailing/exit-2",
-    "sd-case-ride-hailing/exit-3",
-    "sd-case-ride-hailing/exit-4"
-  ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-case-ride-hailing"
+    "origin": "static",
+    "job": "sd-u25-build-sd-case-ride-hailing",
+    "note": "Built from the design (design.md) as read by the lead. The first-pass lesson is retired."
   },
   "parts": [
     {
       "id": "p1",
-      "title": "Case study: ride hailing (Uber)",
+      "title": "Case study: ride hailing",
       "beats": [
         {
           "id": "b-lesson",
-          "title": "Case study: ride hailing (Uber)",
+          "title": "Case study: ride hailing",
           "kcs": [
-            "kc-ride-location-updates",
-            "kc-ride-matching",
-            "kc-ride-double-dispatch",
-            "kc-ride-trip-state"
+            "kc-asked-not-promised",
+            "kc-row-decides",
+            "kc-silence-limit",
+            "kc-known-only-here",
+            "kc-gain-against-wait"
           ],
-          "est_minutes": 36,
+          "est_minutes": 44,
           "blocks": [
             {
-              "id": "blk-sd-case-ride-hailing-hook-01",
-              "block": {
-                "type": "prose",
-                "md": "A ride-hailing app has 1,000,000 drivers online. Each driver's phone sends its location every 4 seconds, and the system keeps only the latest one. A rider then asks for a car nearby. How many location writes per second does the system receive?"
-              }
-            },
-            {
-              "id": "blk-sd-case-ride-hailing-hook-02",
+              "id": "blk-sd-case-ride-hailing-recall-01",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-location-writes",
-                "form": "number",
-                "prompt_md": "About how many location writes per second?",
-                "spec": {
-                  "min": 0,
-                  "max": 500000,
-                  "step": 10000,
-                  "unit": "writes per second",
-                  "start": 100000,
-                  "answer": 250000,
-                  "tolerance": 20000
-                },
-                "explain_md": "Each of 1,000,000 drivers sends one update every 4 seconds: 1,000,000 ÷ 4 = 250,000 writes per second. This is the main load."
-              }
-            },
-            {
-              "id": "blk-sd-case-ride-hailing-hook-03",
-              "block": {
-                "type": "prose",
-                "md": "**Ride hailing design** keeps each driver's latest **location update** in memory by geohash cell, then **driver matching** finds a nearby available driver, claims that driver atomically and offers the trip."
-              }
-            },
-            {
-              "id": "blk-sd-case-ride-hailing-updates-are-main-load-01",
-              "block": {
-                "type": "prose",
-                "title": "Location updates are the main write load",
-                "md": "1,000,000 drivers, one update every 4 seconds: 1,000,000 ÷ 4 = 250,000 writes per second. Only the latest position matters, so each update overwrites the last. The latest location is kept in memory, keyed by geohash cell, not in a relational database."
-              }
-            },
-            {
-              "id": "blk-sd-case-ride-hailing-updates-are-main-load-02",
-              "block": {
-                "type": "diagram",
-                "id": "dg-ride-architecture",
-                "kind": "architecture",
-                "title": "Where locations and trips live",
-                "alt": "Driver apps send location updates to a location service, which overwrites the latest position in an in-memory location store. A matching service reads nearby cells from that store when a rider asks for a ride, and saves the trip in a trip database.",
-                "spec": {
-                  "nodes": [
-                    {
-                      "id": "drv",
-                      "type": "client",
-                      "label": "Driver app"
-                    },
-                    {
-                      "id": "loc",
-                      "type": "service",
-                      "label": "Location service"
-                    },
-                    {
-                      "id": "mem",
-                      "type": "cache",
-                      "label": "Location store",
-                      "sub": "latest, by cell"
-                    },
-                    {
-                      "id": "rid",
-                      "type": "client",
-                      "label": "Rider app"
-                    },
-                    {
-                      "id": "mat",
-                      "type": "service",
-                      "label": "Matching service"
-                    },
-                    {
-                      "id": "trip",
-                      "type": "db",
-                      "label": "Trip database"
-                    }
-                  ],
-                  "edges": [
-                    {
-                      "from": "drv",
-                      "to": "loc",
-                      "label": "update every 4 s"
-                    },
-                    {
-                      "from": "loc",
-                      "to": "mem",
-                      "label": "overwrite latest"
-                    },
-                    {
-                      "from": "rid",
-                      "to": "mat",
-                      "label": "request ride"
-                    },
-                    {
-                      "from": "mat",
-                      "to": "mem",
-                      "label": "read nearby cells"
-                    },
-                    {
-                      "from": "mat",
-                      "to": "trip",
-                      "label": "save trip"
-                    }
-                  ]
-                }
-              }
-            },
-            {
-              "id": "blk-sd-case-ride-hailing-nine-cells-not-enough-01",
-              "block": {
-                "type": "prose",
-                "title": "Query every cell the radius touches",
-                "md": "Matching starts with a search radius around the rider."
-              }
-            },
-            {
-              "id": "blk-sd-case-ride-hailing-nine-cells-not-enough-02",
-              "block": {
-                "type": "worked_example",
-                "title": "A 3 km search",
-                "problem_md": "A rider wants drivers within 3 km. Geohash cells are 1.2 km wide. Is the rider's cell plus its 8 neighbours enough?",
-                "steps": [
-                  {
-                    "md": "The worst case is a rider at the edge of their own cell. The 3 × 3 block then reaches only one cell width, 1.2 km, beyond that edge.",
-                    "why_md": "Neighbours add one cell width on each side, no more."
-                  },
-                  {
-                    "md": "A driver 2 km away on that side is inside the 3 km radius but outside the block, so 9 cells can miss them."
-                  },
-                  {
-                    "md": "So query every cell that intersects the circle, then filter by exact distance and availability."
-                  }
-                ],
-                "answer_md": "Nine cells are enough only when cells are at least as large as the radius."
-              }
-            },
-            {
-              "id": "blk-sd-case-ride-hailing-nine-cells-not-enough-03",
-              "block": {
-                "type": "turn",
-                "id": "tn-block-reach",
-                "form": "fill",
-                "prompt_md": "Finish the check.",
-                "spec": {
-                  "text": "At the edge of its cell, a 3 × 3 block of 1.2 km cells reaches only {{1}} km that way.",
-                  "blanks": [
-                    {
-                      "id": "1",
-                      "answer": "1.2",
-                      "options": [
-                        "1.2",
-                        "3",
-                        "3.6"
-                      ]
-                    }
-                  ]
-                },
-                "explain_md": "The block adds one neighbour cell, 1.2 km, beyond the rider's cell on that side. The radius is 3 km, so cells can be missed."
-              }
-            },
-            {
-              "id": "blk-sd-case-ride-hailing-order-matching-steps-01",
-              "block": {
-                "type": "prose",
-                "title": "Order the matcher's steps",
-                "md": "After the cells are chosen, the matcher still has work to do."
-              }
-            },
-            {
-              "id": "blk-sd-case-ride-hailing-order-matching-steps-03",
-              "block": {
-                "type": "turn",
-                "id": "tn-order-matching",
-                "form": "order",
-                "prompt_md": "Put the matcher's steps in order.",
-                "spec": {
-                  "items": [
-                    {
-                      "id": "a",
-                      "md": "Offer the trip to the best driver, with a timeout"
-                    },
-                    {
-                      "id": "b",
-                      "md": "Read the drivers in the intersecting cells"
-                    },
-                    {
-                      "id": "c",
-                      "md": "Rank the remaining drivers by ETA"
-                    },
-                    {
-                      "id": "d",
-                      "md": "Drop drivers who are too far or not available"
-                    }
-                  ]
-                },
-                "explain_md": "Read the cells first. Filter by exact distance and availability, rank what is left by ETA, then offer to one driver at a time. If the timeout passes, offer to the next."
-              }
-            },
-            {
-              "id": "blk-sd-case-ride-hailing-atomic-claim-stops-double-01",
-              "block": {
-                "type": "prose",
-                "title": "An atomic claim stops double dispatch",
-                "md": "Two riders may pick the same nearest driver. The matcher claims a driver with one atomic conditional update: set status to 'offered' only if it is still 'available'.\n\n1. Matcher A's claim succeeds.\n2. Matcher B's claim fails, because the status is no longer 'available'. B moves to the next driver."
-              }
-            },
-            {
-              "id": "blk-sd-case-ride-hailing-atomic-claim-stops-double-02",
-              "block": {
-                "type": "diagram",
-                "id": "dg-atomic-claim",
-                "kind": "sequence",
-                "title": "Two matchers, one driver",
-                "alt": "Matcher A asks the driver record to set the status to offered only if it is available, and gets a success reply. Matcher B then makes the same request and is refused because the status is already offered.",
-                "spec": {
-                  "participants": [
-                    {
-                      "id": "a",
-                      "label": "Matcher A"
-                    },
-                    {
-                      "id": "b",
-                      "label": "Matcher B"
-                    },
-                    {
-                      "id": "d",
-                      "label": "Driver record",
-                      "sub": "available"
-                    }
-                  ],
-                  "messages": [
-                    {
-                      "from": "a",
-                      "to": "d",
-                      "label": "offer if available",
-                      "step": 1
-                    },
-                    {
-                      "from": "d",
-                      "to": "a",
-                      "kind": "reply",
-                      "label": "claimed",
-                      "step": 1
-                    },
-                    {
-                      "from": "b",
-                      "to": "d",
-                      "label": "offer if available",
-                      "step": 2
-                    },
-                    {
-                      "from": "d",
-                      "to": "b",
-                      "kind": "reply",
-                      "label": "refused: already offered",
-                      "step": 2
-                    }
-                  ]
-                }
-              }
-            },
-            {
-              "id": "blk-sd-case-ride-hailing-trip-states-pay-later-01",
-              "block": {
-                "type": "prose",
-                "title": "Predict a failed payment",
-                "md": "A trip moves through requested, accepted, in progress, completed and paid. Each change is saved durably. Payment runs asynchronously after the trip ends."
-              }
-            },
-            {
-              "id": "blk-sd-case-ride-hailing-trip-states-pay-later-03",
-              "block": {
-                "type": "turn",
-                "id": "tn-failed-payment",
+                "id": "tn-recall-cells",
                 "form": "pick",
-                "prompt_md": "A rider's card is declined after the trip ends. What happens to the trip record?",
+                "prompt_md": "In *Who is near? Geohash and quadtree*, why does a search ask the neighbouring cells too?",
                 "spec": {
                   "options": [
                     {
                       "id": "a",
-                      "md": "It stays completed, and payment is retried in the background.",
-                      "why_md": "Payment is a separate step after the trip, so a failure does not undo a trip that happened.",
+                      "md": "One cell alone can never hold more than a single place",
+                      "why_md": "A cell holds whatever stands in it, often many places."
+                    },
+                    {
+                      "id": "b",
+                      "md": "The nearest place may stand just over the cell's edge",
+                      "why_md": "Yes. A line on the map can run between two neighbours.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "The other cells are kept as copies in case one is lost",
+                      "why_md": "They hold other places. They are no copies."
+                    }
+                  ]
+                },
+                "explain_md": "A line on the map separates neighbours, so you look on both sides of it."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-record",
+                "form": "pick",
+                "prompt_md": "In *Routing messages to millions of open connections*, a message is written down before it is published. What is that good for?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Somebody whose line was down can read it later",
+                      "why_md": "Yes. The pipe forgets; the record doesn't.",
                       "correct": true
                     },
                     {
                       "id": "b",
-                      "md": "It goes back to in progress until payment works.",
-                      "why_md": "That would mean payment blocks the trip, but it runs after the trip ends.",
-                      "misconception": "mc-ride-payment-blocks-trip"
+                      "md": "The pipe then carries the message much faster",
+                      "why_md": "Writing first makes it a little slower. It is done for safety."
                     },
                     {
                       "id": "c",
-                      "md": "It is deleted so the driver can take another trip.",
-                      "why_md": "That would erase a trip that took place and the money owed for it."
+                      "md": "The message then can't ever be shown twice",
+                      "why_md": "It still can. A number on each message takes care of that."
                     }
                   ]
                 },
-                "explain_md": "The completed state is saved on its own. Payment is a later step that can fail and be retried without changing the trip."
+                "explain_md": "The pipe makes it quick, the record makes it sure."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-conversation-01",
+              "block": {
+                "type": "prose",
+                "title": "This lesson is a conversation",
+                "md": "An interviewer speaks, briefly, and waits. Take a sheet of paper. Answer aloud, or write; then go on, and you will hear what another candidate said. Theirs is one good answer, not the only one, and it isn't always right. The interviewer will change the question several times, not to catch you out, but because that is what happens to every design that people begin to use.\n\nWe can't see your sheet. So each time I tell you what to look for on it, and what goes wrong if it isn't there. If you would rather only listen, that works too: every drawing is shown."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-conversation-11",
+              "block": {
+                "type": "prose",
+                "md": "**INTERVIEWER.** *Skerry is an island with forty cabs. Today you ring a desk, and somebody calls the drivers over the radio. They would like an app. What do you want to know before you draw?*"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-conversation-12",
+              "block": {
+                "type": "prose",
+                "md": "Write down two or three questions. Ask only what could change your drawing.\n\n(Skerry, its people and every figure here are invented.)"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-exact-words-01",
+              "block": {
+                "type": "prose",
+                "title": "Three hundred rides a day",
+                "md": "**THE OTHER CANDIDATE.** \"How many rides are there? And what does the person who asks for a cab see on the screen? I mean the exact words.\"\n\n**INTERVIEWER.** *About three hundred rides a day. And the words… let us say: \"Ben is coming, in four minutes.\"*"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-exact-words-11",
+              "block": {
+                "type": "prose",
+                "md": "The first question was about size, and the answer is: tiny. The second looks like a question about design in the other sense, colours and buttons. Remember that sentence, though. *Ben is coming* is a promise, and we shall spend the rest of the hour finding out what it costs to keep it."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-exact-words-12",
+              "block": {
+                "type": "prose",
+                "md": "**INTERVIEWER.** *Go ahead, draw it.*\n\nTwo minutes are enough: who sends what to whom, and where it is kept."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-forty-01",
+              "block": {
+                "type": "prose",
+                "title": "Forty cabs on one sheet",
+                "md": "**THE OTHER CANDIDATE.** \"The phones, one server, one database. Each driver's phone tells the server where it is every few seconds, and the server keeps the forty places in a list in memory. When Ada asks for a cab at the harbour, I work out the distance to the ones that are free and take the nearest.\""
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-forty-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-forty",
+                "kind": "architecture",
+                "title": "The other candidate's sheet",
+                "alt": "Ada's phone asks the server for a cab. Ben's phone sends the server its place. The server saves the ride in the database and tells Ben's phone to go to the harbour.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "ada",
+                      "label": "Ada's phone",
+                      "type": "client"
+                    },
+                    {
+                      "id": "sv",
+                      "label": "Server",
+                      "type": "server",
+                      "sub": "list of forty places"
+                    },
+                    {
+                      "id": "ben",
+                      "label": "Ben's phone",
+                      "type": "client"
+                    },
+                    {
+                      "id": "db",
+                      "label": "Database",
+                      "type": "db",
+                      "sub": "rides"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "ada",
+                      "to": "sv",
+                      "label": "a cab, please"
+                    },
+                    {
+                      "from": "ben",
+                      "to": "sv",
+                      "label": "I am here"
+                    },
+                    {
+                      "from": "sv",
+                      "to": "db",
+                      "label": "save the ride"
+                    },
+                    {
+                      "from": "sv",
+                      "to": "ben",
+                      "label": "to the harbour"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-forty-12",
+              "block": {
+                "type": "prose",
+                "md": "**INTERVIEWER.** *All forty, every time? No index for the map?*\n\n**THE OTHER CANDIDATE.** \"Forty distances, three hundred times a day. An index would be the largest thing in the drawing.\"\n\n**INTERVIEWER.** *Good. I would have stopped you if you had drawn one.*"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-forty-13",
+              "block": {
+                "type": "prose",
+                "md": "**On your sheet.** Did you draw more than that? Many people do, because they have heard the words *ride hailing* and see a city. Cross out what forty cabs don't need, but keep the sheet. Some of it may come back. If your sheet is empty, copy this one: we go on with it."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-forty-14",
+              "block": {
+                "type": "prose",
+                "md": "**INTERVIEWER.** *Now follow one ride for me. Ada is at the harbour. Ben is free, four minutes away. Your server writes Ben's name in the ride, and Ada's phone says \"Ben is coming\". What has Ben said?*\n\nLook at your drawing before you go on. Is there an arrow for it?"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-bakery-01",
+              "block": {
+                "type": "prose",
+                "title": "In the bakery",
+                "md": "Nothing. Ben has said nothing. He is in the bakery with his phone in the car.\n\nThe drawing had an arrow *to* Ben, and we read it as if it were an answer. All your designs so far gave out things that can't refuse: a seat, a row, a scooter. A driver can say yes, say no, or, and this is the hard one, say nothing at all."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-bakery-11",
+              "block": {
+                "type": "prose",
+                "md": "**On your sheet.** Look for an arrow back from Ben, and for a word that the ride has *before* it is there. Without them Ada stands in the rain at the harbour and reads \"Ben is coming\". The ride has a driver, so nobody else is asked. It can stay like that all evening, because nothing in the system thinks that anything is wrong.\n\nSo between *looking* and *coming* a ride needs a state in which **somebody has been asked and nobody has promised**, and Ada's phone needs honest words for it."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-bakery-12",
+              "block": {
+                "type": "prose",
+                "md": "**INTERVIEWER.** *So Ben's phone rings, and nobody picks it up. What does Ada read, how long do you wait, and what happens to Ben?*"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-bakery-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-silence",
+                "form": "open",
+                "prompt_md": "Your turn. Three short answers, each with a reason: what Ada reads, how long you wait, and what happens to Ben.",
+                "spec": {
+                  "lines": 5,
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "What Ada reads is true at that moment: somebody is being asked, and there is no name and no time yet."
+                    },
+                    {
+                      "id": "r2",
+                      "md": "My wait is a number of seconds, and I can say what is bad about half of it and about three times as long."
+                    },
+                    {
+                      "id": "r3",
+                      "md": "When it is over, somebody else is asked, and Ada has to do nothing."
+                    },
+                    {
+                      "id": "r4",
+                      "md": "Ben is not asked again for the very next ride as if nothing had happened."
+                    }
+                  ],
+                  "model_md": "**THE OTHER CANDIDATE.** \"Ada reads *Asking a driver near you*. No name, because nobody has said yes. I give Ben ten seconds. With three, a driver at a crossing never gets to the phone. With thirty, Ada puts hers away and walks. Then the ride is looking again, and I ask the next nearest, Cara.\n\nBen I mark as *away* until he touches his app. Otherwise he is still the nearest free cab at the harbour, and the next person who asks there loses the same ten seconds to the same empty car.\""
+                },
+                "carry": "When nobody answers"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-bakery-04",
+              "block": {
+                "type": "prose",
+                "md": "If your seconds are different, fine, as long as you can say what each side pays.\n\n*Can't I ask three drivers at once?* You can, and it is a fair design. Suppose three asks in ten get no yes. One at a time, a ride then takes 1.4 asks and loses about four seconds on average, but one ride in 37 needs four asks or more, and that is half a minute of nothing. Three at once leave only 3 rides in 100 without a yes in the first ten seconds. The price is paid by the drivers: most of the time two of them or all three say yes, and all but one have reached for the phone for nothing. After a week of that they reach more slowly. We go on with one at a time."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-late-yes-01",
+              "block": {
+                "type": "prose",
+                "title": "Ben comes back to the car",
+                "md": "**INTERVIEWER.** *And when a driver does say yes?*\n\n**THE OTHER CANDIDATE.** \"Then it's simple. **When a driver taps Yes, the server writes that driver's name in the ride, sets the ride to *coming*, and tells the rider and the driver.**\"\n\n**INTERVIEWER.** *Let us try it on an evening.*"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-late-yes-11",
+              "block": {
+                "type": "compare",
+                "title": "Friday evening, ride 71",
+                "columns": [
+                  "Time",
+                  "What happens"
+                ],
+                "rows": [
+                  [
+                    "18:40:00",
+                    "the server asks Ben to fetch Ada"
+                  ],
+                  [
+                    "18:40:10",
+                    "no answer: Ben is *away*, and the server asks Cara"
+                  ],
+                  [
+                    "18:40:11",
+                    "Ben is back at his car, bread in hand, and taps **Yes**"
+                  ],
+                  [
+                    "18:40:13",
+                    "Cara taps **Yes**"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-late-yes-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-late",
+                "form": "open",
+                "prompt_md": "Take the candidate's rule through these four lines, as the server would. What does Ada read at the end, and who is on the way to the harbour? Then change the rule so that it can't happen.",
+                "spec": {
+                  "lines": 5,
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "I saw that both drivers are sent off, and that Ada reads first one name and then the other."
+                    },
+                    {
+                      "id": "r2",
+                      "md": "In my rule a yes doesn't count by itself: it counts only if the ride is still in the right state when the yes arrives."
+                    },
+                    {
+                      "id": "r3",
+                      "md": "The driver whose yes doesn't count is told so at once, before setting off."
+                    }
+                  ],
+                  "model_md": "**THE OTHER CANDIDATE.** \"Ada reads *Ben is coming*, and two seconds later *Cara is coming*. And Ben… Ben is driving too. Nobody has told him otherwise. Two cabs at the harbour, and one of them for nothing.\n\nThat is my mistake: I let a yes count whenever it comes. A yes may count only **if the ride is still asking this driver**. At 18:40:11 it is asking Cara. So Ben's yes changes nothing, and his phone says *This ride has gone to somebody else*.\""
+                },
+                "carry": "When a yes counts"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-late-yes-04",
+              "block": {
+                "type": "prose",
+                "md": "Perhaps you kept Ben instead, because he was first and he is nearer. That is a good rule too, and we come to it in a moment.\n\n*Can't Ben's phone simply hide the button after ten seconds?* It should, and it doesn't help enough. His tap may leave at the last moment and spend a second on the way. Only the server can know what the ride looks like when the tap arrives.\n\nIt is worth seeing how the mistake got in. The rule was true for the evening the candidate had in mind, in which a driver is asked, says yes, and that's all. Then a time limit was added in one place, and it changed what may happen in another: from the moment you stop waiting for people, **their answers can arrive after you have moved on.**"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-one-step-01",
+              "block": {
+                "type": "prose",
+                "title": "A yes that is checked as it is written",
+                "md": "Here is the mended rule as the database gets it when Cara taps Yes."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-one-step-11",
+              "block": {
+                "type": "code",
+                "lang": "sql",
+                "code": "UPDATE rides SET state = 'coming'\nWHERE id = 71 AND state = 'asked' AND driver = 'Cara';"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-one-step-12",
+              "block": {
+                "type": "prose",
+                "md": "If it changes one row, Ada and Cara are told. If it changes none, the ride has moved on, and the server looks at the row to see what it can truthfully tell this driver. The looking and the changing are **one step**, as with the last copy of book 812 in *Relational databases, ACID and transactions*. A program that first reads the ride, sees *asked, Cara*, and then writes in a second step leaves a gap, and sooner or later somebody's tap falls into it."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-one-step-13",
+              "block": {
+                "type": "diagram",
+                "id": "dg-states",
+                "kind": "flow",
+                "title": "One ride, and who may move it",
+                "alt": "A ride goes from looking to asked when a server finds a free cab, from asked to coming when the driver who is asked says yes, from asked back to looking when ten seconds are over, from coming to riding when that driver has the rider in the cab, from riding to done on arrival, and from coming to cancelled when the rider cancels.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "l",
+                      "label": "looking"
+                    },
+                    {
+                      "id": "a",
+                      "label": "asked"
+                    },
+                    {
+                      "id": "c",
+                      "label": "coming"
+                    },
+                    {
+                      "id": "r",
+                      "label": "riding"
+                    },
+                    {
+                      "id": "d",
+                      "label": "done"
+                    },
+                    {
+                      "id": "x",
+                      "label": "cancelled"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "l",
+                      "to": "a",
+                      "label": "a free cab found"
+                    },
+                    {
+                      "from": "a",
+                      "to": "c",
+                      "label": "that driver's yes"
+                    },
+                    {
+                      "from": "a",
+                      "to": "l",
+                      "label": "ten seconds over"
+                    },
+                    {
+                      "from": "c",
+                      "to": "r",
+                      "label": "that driver, at pick-up"
+                    },
+                    {
+                      "from": "r",
+                      "to": "d",
+                      "label": "that driver, at arrival"
+                    },
+                    {
+                      "from": "c",
+                      "to": "x",
+                      "label": "the rider"
+                    }
+                  ]
+                },
+                "caption_md": "A ride can also be cancelled while it is *looking* or *asked*."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-two-rules-01",
+              "block": {
+                "type": "prose",
+                "title": "Two good rules for a yes",
+                "md": "There are two good rules for a yes."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-two-rules-11",
+              "block": {
+                "type": "compare",
+                "title": "Two good rules for a yes",
+                "columns": [
+                  "",
+                  "Only the one being asked",
+                  "The first yes from anybody asked"
+                ],
+                "rows": [
+                  [
+                    "The check",
+                    "`state = 'asked'` and it is this driver",
+                    "`state = 'asked'`, and the yes writes the name"
+                  ],
+                  [
+                    "Ben, one second late",
+                    "is told that it has gone",
+                    "gets the ride, though Cara's phone is ringing"
+                  ],
+                  [
+                    "Ada",
+                    "waits for Cara",
+                    "has a cab two seconds sooner"
+                  ],
+                  [
+                    "Who pays",
+                    "Ben, willing and four minutes away",
+                    "Cara, who taps Yes and is refused"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-two-rules-12",
+              "block": {
+                "type": "prose",
+                "md": "Both keep the promise, because in both of them one row lets one driver through. The second also needs a note of everybody who was asked, or any phone could take the ride. If you ask several drivers at once, it is the one you need. We go on with the first.\n\n**On your sheet.** Write the condition beside the arrow that carries the yes. An arrow with only *yes* on it lets two cabs drive to the harbour."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-six-messages-01",
+              "block": {
+                "type": "prose",
+                "title": "Six messages for one row",
+                "md": "The evening goes on, and phones send what phones send: late, twice, and at the wrong moment. These six messages reach the server **in this order**. When the first one comes, ride 71 is *asked*, and it is Cara who is being asked. Keep the state of the ride on your sheet, and for each message decide what it does to the row."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-six-messages-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-six",
+                "form": "sort",
+                "prompt_md": "Work from the first message to the last. What does each one do to the row of ride 71?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "ch",
+                      "label": "Changes the row"
+                    },
+                    {
+                      "id": "same",
+                      "label": "Already so: same answer again"
+                    },
+                    {
+                      "id": "no",
+                      "label": "Refused, and told why"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "m1",
+                      "md": "18:40:11, from Ben: *yes*",
+                      "bucket": "no",
+                      "why_md": "The ride is asking Cara. Ben reads that it has gone to somebody else."
+                    },
+                    {
+                      "id": "m2",
+                      "md": "18:40:13, from Cara: *yes*",
+                      "bucket": "ch",
+                      "why_md": "She is the one being asked. The ride is now *coming*, and Ada reads her name."
+                    },
+                    {
+                      "id": "m3",
+                      "md": "18:40:15, from Cara: *yes*",
+                      "bucket": "same",
+                      "why_md": "The reply to her first yes got lost, so her phone sent it again. The ride is hers already, and that is what she must read."
+                    },
+                    {
+                      "id": "m4",
+                      "md": "18:43:02, from Ada: *cancel*",
+                      "bucket": "ch",
+                      "why_md": "A rider may still change their mind while the cab is on its way. The ride is *cancelled*, and Cara is told."
+                    },
+                    {
+                      "id": "m5",
+                      "md": "18:43:04, from Ada: *cancel*",
+                      "bucket": "same",
+                      "why_md": "She pressed twice. It is cancelled already, so she reads the same words."
+                    },
+                    {
+                      "id": "m6",
+                      "md": "18:46:30, from Cara: *Ada is in my cab*",
+                      "bucket": "no",
+                      "why_md": "The ride was cancelled three minutes ago. Whoever got into the cab, it isn't this ride."
+                    }
+                  ]
+                },
+                "explain_md": "What a message does depends on the state it finds, not on its words. The same *yes* was refused, accepted and repeated within four seconds."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-six-messages-04",
+              "block": {
+                "type": "prose",
+                "md": "Look at Cara's second yes once more, because it is the one most often got wrong. A careless rule answers \"this ride is no longer asking you\", which is true, and she turns round and drives home. **No answer is not a no**: her phone had no reply, so it asked again, and whoever asks again must hear the same answer.\n\nAnd if Ada's cancel had come just *before* Cara's first yes? Then the row says *cancelled* when the yes arrives, and Cara is refused. Whichever comes first decides, and the other one is told. Nobody has to be asked who was really first.\n\nIs it fair that Ada may cancel when Cara has driven for three minutes? That is for Skerry to decide, perhaps with a small fee. The design only has to make sure that Cara hears of it at once.\n\nHere is a good place to stop. One ride can now be promised, and the promise is kept."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-conversation-08",
+              "block": {
+                "type": "remember",
+                "ask": "Ben is asked for Ada's ride. What has to be written down before Ada may read \"Ben is coming\"?",
+                "points": [
+                  "*Asked* and *coming* are two states. Only the driver's own yes leads from one to the other.",
+                  "A yes counts only if the ride is still asking that driver, checked and changed in one step.",
+                  "The same message twice gets the same answer; one that comes too late changes nothing, and its sender is told."
+                ],
+                "pitfall": "Reading an arrow *to* somebody as if it were their answer."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-the-city-01",
+              "block": {
+                "type": "prose",
+                "title": "The city across the water",
+                "md": "**INTERVIEWER.** *Skerry did well. Now the city across the water wants the same app: 12,000 cabs, and 24,000 rides in the busiest hour of a Friday. The drivers' phones report their place every four seconds. What happens to your drawing?*"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-the-city-11",
+              "block": {
+                "type": "prose",
+                "md": "Don't draw anything new yet. Take the sheet from the island and write numbers beside its arrows:\n\n1. How many places arrive in a second, and how much has to be kept of them?\n2. How many rides are asked for in a second? Count about ten changes of a row for each, from *looking* to the last mile.\n3. Which of these would you put in the database? Plan for 3,500 queries a second on one machine, as in *Putting it together: a storage design in 5 minutes*.\n\nIf you have no sheet: on the island there were phones, one server with the list of places in its memory, and one database with the rides."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-two-numbers-01",
+              "block": {
+                "type": "prose",
+                "title": "The big number and the important one",
+                "md": "**THE OTHER CANDIDATE.** \"Twelve thousand cabs, every four seconds: three thousand places a second. Rides… twenty-four thousand an hour is not quite seven a second. Ten changes each, so about seventy. That's strange. The big number is the one nobody would miss.\""
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-two-numbers-11",
+              "block": {
+                "type": "compare",
+                "title": "What the city sends",
+                "columns": [
+                  "",
+                  "Places of the cabs",
+                  "Rides"
+                ],
+                "rows": [
+                  [
+                    "In the busiest second",
+                    "3,000",
+                    "about 70 changes"
+                  ],
+                  [
+                    "Against a plan of 3,500",
+                    "86%: nearly the whole machine",
+                    "2%"
+                  ],
+                  [
+                    "To be kept",
+                    "the newest of each cab: 1.2 MB",
+                    "every ride, for good"
+                  ],
+                  [
+                    "Worth something for",
+                    "four seconds, then a better one comes",
+                    "as long as somebody can complain"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-two-numbers-12",
+              "block": {
+                "type": "prose",
+                "md": "So they go to different homes. The rides stay in the database, which hardly notices them. The places go to one machine that keeps the newest of each cab in its memory. Call it **the map**; at work it is often Redis, which can also search places by cells. Each report says whether the cab is free, too."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-city-sheet-01",
+              "block": {
+                "type": "prose",
+                "title": "The city on one sheet",
+                "md": "Here is the city with its two homes. The database has a follower, which the drawing leaves out."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-city-sheet-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-city",
+                "kind": "architecture",
+                "title": "The city on one sheet",
+                "alt": "Phones hold a line to connection servers. The connection servers pass places to the map machine, and requests to the app servers. The app servers ask the map for free cabs nearby, change rides and cabs in the database, and send asks to drivers through the connection servers.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "ph",
+                      "label": "Phones",
+                      "type": "client",
+                      "sub": "riders and drivers"
+                    },
+                    {
+                      "id": "cs",
+                      "label": "Connection servers",
+                      "type": "server",
+                      "count": 2
+                    },
+                    {
+                      "id": "map",
+                      "label": "The map",
+                      "type": "cache",
+                      "sub": "newest places, in memory"
+                    },
+                    {
+                      "id": "app",
+                      "label": "App servers",
+                      "type": "server",
+                      "count": 6
+                    },
+                    {
+                      "id": "db",
+                      "label": "Database",
+                      "type": "db",
+                      "sub": "rides, cabs"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "ph",
+                      "to": "cs",
+                      "label": "places, taps"
+                    },
+                    {
+                      "from": "cs",
+                      "to": "map",
+                      "label": "3,000 places a second"
+                    },
+                    {
+                      "from": "cs",
+                      "to": "app",
+                      "label": "a cab, please; yes"
+                    },
+                    {
+                      "from": "app",
+                      "to": "map",
+                      "label": "free cabs near here?"
+                    },
+                    {
+                      "from": "app",
+                      "to": "db",
+                      "label": "70 changes a second"
+                    },
+                    {
+                      "from": "app",
+                      "to": "cs",
+                      "label": "ask Ben"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-city-sheet-12",
+              "block": {
+                "type": "prose",
+                "md": "*And the cells from *Who is near? Geohash and quadtree*?* You may use them, and many ready-made stores do it for you. But count first. Seven searches a second over 12,000 places are 80,000 distances a second, and one search through the whole list took about three thousandths of a second in plain Python on our computer. The simple list still holds. What makes it too slow is not the number of rides but something like *show me the cabs around me* on every phone that is opened. If the city wants that, you draw the cells, and you can say why.\n\n**On your sheet.** Is there an arrow that carries 3,000 a second into the database? It works on paper and leaves 500 for everything else. Move it."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-one-ben-01",
+              "block": {
+                "type": "prose",
+                "title": "Two riders, one Ben",
+                "md": "**INTERVIEWER.** *You have six app servers now. Ada asks at the harbour, and in the same tenth of a second Idris asks at the station. Server 2 takes Ada's request, server 5 takes Idris's. Each looks on the map. What do they see?*\n\nBoth see Ben, free, the nearest. Ada's ride is row 71 and Idris's is row 72, so the rule for a yes helps neither: each row is in perfect order by itself."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-one-ben-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-one-ben",
+                "form": "open",
+                "prompt_md": "What makes sure that only one of the two servers asks Ben? Say where it is written, what must be true for it to work, and what the other server does.",
+                "spec": {
+                  "lines": 5,
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "I don't let the map decide. It is a few seconds old, and both servers have just read the same thing from it."
+                    },
+                    {
+                      "id": "r2",
+                      "md": "There is one place where Ben himself is taken, and taking him and checking that he is free are one step."
+                    },
+                    {
+                      "id": "r3",
+                      "md": "The server that comes second goes on to the next nearest cab, and its rider notices nothing."
+                    }
+                  ],
+                  "model_md": "**THE OTHER CANDIDATE.** \"The cab needs a row as well, not only the ride. Before Ben's phone rings, the server sends `UPDATE cabs SET state = 'asked', ride = 71 WHERE driver = 'Ben' AND state = 'free'`. For one of the two servers that changes a row. For the other it changes none, and it takes the next nearest cab for Idris.\n\nThe ride's row changes in the same transaction. If the server stops halfway, Ben isn't left *asked* by nobody.\n\nSo the map only *suggests* a cab. The row decides.\""
+                },
+                "carry": "Who gets Ben"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-one-ben-04",
+              "block": {
+                "type": "prose",
+                "md": "The cab's row then moves along with the ride's: Cara's yes changes both, and Ada's cancel sets Cara's cab free again.\n\n**On your sheet.** Look for the place where *Ben* is taken, not the ride. If only the rides have a state, Ben's phone rings twice, he says yes to both, and each yes is good for its own ride. One of the two will wait at the kerb for a cab that is driving somebody else.\n\n*Can't one program do all the matching, one ride after the other?* Yes, and that is the other good answer. Two servers can't meet if only one is choosing, and seven rides a second are little work for it. It pays in another place: when that program stops, nobody in the city gets a cab until a second one has taken over, and there must never be two that both believe they are the one (*Leader election, split brain and fencing*). We go on with the row, which any of the six servers may change."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-gone-quiet-01",
+              "block": {
+                "type": "prose",
+                "title": "Cara said yes four minutes ago",
+                "md": "**INTERVIEWER.** *Ada's phone has said \"Cara is coming\" for four minutes. For the last half minute Cara's phone has sent no place. What do you do?*\n\nIt is silence again, and it is tempting to use the ten seconds again: no sign from Cara, so take the ride away and ask the next one. Think of what that would do if Cara is only driving through the tunnel under the harbour."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-gone-quiet-11",
+              "block": {
+                "type": "compare",
+                "title": "The same silence, before and after a promise",
+                "columns": [
+                  "",
+                  "Ben, before a yes",
+                  "Cara, after a yes"
+                ],
+                "rows": [
+                  [
+                    "What we were waiting for",
+                    "his answer",
+                    "a sign that she is still coming"
+                  ],
+                  [
+                    "If we give up wrongly",
+                    "he misses one ride",
+                    "Ada loses a cab that is round the corner"
+                  ],
+                  [
+                    "If we wait too long",
+                    "Ada loses seconds",
+                    "Ada stands there for nobody"
+                  ],
+                  [
+                    "So",
+                    "ten seconds, and the program decides",
+                    "about thirty seconds, and then we ask Ada"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-gone-quiet-12",
+              "block": {
+                "type": "prose",
+                "md": "**THE OTHER CANDIDATE.** \"I wouldn't take it away. After thirty seconds I'd tell Ada the truth: *We haven't heard from Cara for half a minute. She was two minutes away. Keep waiting, or look for another cab?* She can see the street, and my server can't.\""
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-gone-quiet-13",
+              "block": {
+                "type": "prose",
+                "md": "This is the lesson of *Health checks and heartbeats*: how long a silence may last depends on what a wrong alarm costs. There it was machines. Here one of the two can also be *asked*, and Ada is the one who knows most.\n\nIt would be just as fair to give Ada a new cab automatically after two or three minutes, when even a long tunnel is over. What isn't fair is to do nothing and let the phone go on saying *Cara is coming*."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-map-off-01",
+              "block": {
+                "type": "prose",
+                "title": "18:52, the busiest minute",
+                "md": "**INTERVIEWER.** *I am going to switch something off. It is 18:52 on Friday. 8,000 cabs are carrying somebody or driving to somebody. I pull the plug of your map machine.*\n\nThe machine with 12,000 places in its memory is gone. Nobody kept a copy. After five seconds the servers have noticed, and an empty machine starts in its place."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-map-off-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-map-off",
+                "form": "pick",
+                "prompt_md": "What do people in the city notice?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The riders who were waiting for a cab have lost it and must ask again",
+                      "why_md": "Who is coming to whom is in the rows of the database. The map never knew it."
+                    },
+                    {
+                      "id": "b",
+                      "md": "For some seconds new riders get no cab, then all is as before",
+                      "why_md": "Yes. Every phone reports again within four seconds, and the map is full.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "New riders get no cab until the places are brought back from a backup",
+                      "why_md": "A backup would hold places from last night. The phones are sending better ones."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Cabs stay missing until each driver has opened the app again",
+                      "why_md": "The phones report every four seconds by themselves. No driver has to do anything."
+                    }
+                  ]
+                },
+                "explain_md": "What is sent again every four seconds is back after four seconds."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-map-off-04",
+              "block": {
+                "type": "prose",
+                "md": "**Four seconds after it starts, the empty map knows every cab again**, because every phone has reported once. About 60 people asked for a cab in those nine seconds. Their rides stay *looking*, and the servers ask the map again until it answers. Riders whose cab is under way see its dot stand still for those seconds. Everybody else notices nothing, since the rides are in the database.\n\nCopying the places to a second machine all day would protect something that comes back by itself. If nine seconds are too long, let two maps listen to the same reports; that is cheap too, and it leaves no gap.\n\nOne thing can still go wrong, and it is our own kindness. Suppose the change had taken a minute. Then 2,000 riders read at once *We haven't heard from your driver. Look for another cab?*, and many press it, while their cabs are turning into the street. One silent phone is a tunnel. **If all of them fall silent together, it is us.** Then the message is held back.\n\n**INTERVIEWER.** *Good. Now one of your six app servers instead. At 18:52:00 server 4 has asked Ben to fetch Ada. At 18:52:05 it stops.*\n\nWhat does Ada read, and until when? Look on your sheet: who is counting the ten seconds?"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-in-one-head-01",
+              "block": {
+                "type": "prose",
+                "title": "Who was counting?",
+                "md": "*Asking a driver near you.* That is what Ada reads at 18:52:10, and at 18:55, and it is what she would read at midnight.\n\nBen didn't answer. Somebody was going to notice that after ten seconds, and that somebody was server 4, which kept the count in its own memory. The ride is *asked*, Ben is *asked*, both rows are perfectly correct, and nobody in the world is going to touch them again. No error, no alarm."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-in-one-head-11",
+              "block": {
+                "type": "prose",
+                "md": "**THE OTHER CANDIDATE.** \"I said *I wait ten seconds*, and I never said who *I* is. So the end of the wait goes into the row: *asked, Ben, until 18:52:10*. Once a second, every server asks the database for rides whose time is over, puts them back to *looking*, and asks the next driver. And for rides that have been *looking* for some seconds with nobody asked: whoever was looking may have stopped as well.\""
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-in-one-head-12",
+              "block": {
+                "type": "code",
+                "lang": "sql",
+                "code": "UPDATE rides SET state = 'looking', driver = NULL\nWHERE id = 71 AND state = 'asked' AND driver = 'Ben' AND ask_ends < '18:52:11';",
+                "caption_md": "Ben's row changes to *away* in the same transaction. If two servers find ride 71 in the same second, only one of them changes anything."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-in-one-head-13",
+              "block": {
+                "type": "prose",
+                "md": "**On your sheet.** Is there a time beside *asked*, in the row? If the ten seconds are only a word on an arrow, the design works on every evening on which no server stops at the wrong moment. That is most evenings, which is why this fault is found late."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-in-one-head-14",
+              "block": {
+                "type": "prose",
+                "md": "Now put the two machines side by side. The busiest one in the city could go, and nothing was lost. One of six quiet ones took a single number with it, and left Ada standing at the harbour. In *Finding and removing single points of failure* you asked of every box: *if this stops, what stops?* Here is the question that belongs to it: **what did only this box know?**"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-in-one-head-15",
+              "block": {
+                "type": "prose",
+                "md": "And the ten seconds turn out to be worth more than we meant. We invented them for a man in a bakery. They work just as well if his phone is flat, if his line has broken, or if the connection server that should have told him has died. In each case there is no yes, the time runs out, and Cara is asked."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-ten-or-six-01",
+              "block": {
+                "type": "prose",
+                "title": "\"Why not match them together?\"",
+                "md": "**INTERVIEWER.** *I have an idea for you. Ada asks, and you give her Ben, the nearest. Three seconds later Idris asks, and only Cara is left. Look at the road.*"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-ten-or-six-11",
+              "block": {
+                "type": "code",
+                "lang": "text",
+                "code": "Cara ---- 3 min ---- Ada -- 2 min -- Ben ---- 3 min ---- Idris"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-ten-or-six-12",
+              "block": {
+                "type": "compare",
+                "title": "The same four people",
+                "columns": [
+                  "",
+                  "Ada gets",
+                  "Idris gets",
+                  "Driven in all"
+                ],
+                "rows": [
+                  [
+                    "Each at once, the nearest",
+                    "Ben, 2 min",
+                    "Cara, 8 min",
+                    "10 min"
+                  ],
+                  [
+                    "Both together, after a short wait",
+                    "Cara, 3 min",
+                    "Ben, 3 min",
+                    "6 min"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-ten-or-six-13",
+              "block": {
+                "type": "prose",
+                "md": "**INTERVIEWER.** *So why don't you collect everybody who asks within five seconds, and then find the best way to match them all?*\n\nIt is a good idea, and the sum is right. We tried it in a toy town: 35 people ask within the same five seconds, 350 cabs are free, and all are scattered evenly over the streets. Matched one by one, a cab drives 42 seconds on average to its rider."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-ten-or-six-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-together",
+                "form": "pick",
+                "prompt_md": "How much shorter does that average get, if all 35 are matched together?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "By about 17 seconds",
+                      "why_md": "That is the same share as on the road. It would need many pairs like Ada and Idris, who both want the same cab."
+                    },
+                    {
+                      "id": "b",
+                      "md": "By about 10 seconds",
+                      "why_md": "Fewer compete than you think. With 350 cabs, nearly everybody has one of their own close by."
+                    },
+                    {
+                      "id": "c",
+                      "md": "By about 1 second",
+                      "why_md": "Yes. And each of them had waited two or three seconds for the matching to begin.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "Matching together only helps those who want the same cab."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-ten-or-six-04",
+              "block": {
+                "type": "prose",
+                "md": "**About one second.** With ten free cabs for each rider, the nearest cab to one person is hardly ever the nearest to somebody else, so there is nothing to arrange. And on average each rider waited two and a half seconds until the five were over. The clever way made the evening slightly worse.\n\nThe example with Ada and Idris is not wrong. It is *chosen*: two people, two cabs, both wanting the same one. An example shows that something can happen, and never how often."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-wet-friday-01",
+              "block": {
+                "type": "prose",
+                "title": "It depends, and on what",
+                "md": "**THE OTHER CANDIDATE.** \"So I'd say: it depends on how many cabs are free for each person who is asking.\"\n\n**INTERVIEWER.** *Everybody says that it depends. How would you find out?*"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-wet-friday-11",
+              "block": {
+                "type": "compare",
+                "title": "35 people within five seconds, in our toy town",
+                "columns": [
+                  "Free cabs",
+                  "One by one",
+                  "Together",
+                  "Shorter by"
+                ],
+                "rows": [
+                  [
+                    "350, a quiet noon",
+                    "42 s",
+                    "42 s",
+                    "about 1 s"
+                  ],
+                  [
+                    "70",
+                    "121 s",
+                    "111 s",
+                    "10 s"
+                  ],
+                  [
+                    "35, a wet Friday night",
+                    "310 s",
+                    "238 s",
+                    "72 s"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-wet-friday-12",
+              "block": {
+                "type": "prose",
+                "md": "**THE OTHER CANDIDATE.** \"I'd take last Friday's rides and play them again, both ways, and compare the minutes until people are picked up. The waiting counts too: five seconds cost everybody two and a half on average. If it gains one, leave it. If it gains seventy, do it. And I wouldn't switch it on for the whole city, only where asks are many and free cabs are few.\""
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-wet-friday-13",
+              "block": {
+                "type": "prose",
+                "md": "That is the whole craft of answering *it depends*: say on what, say how you would measure it, and say at which number you would change your mind.\n\nOn the worst nights there is another reason. If more people ask than cabs are free, somebody waits in any case, and looking at all of them together costs nobody a second."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-wet-friday-14",
+              "block": {
+                "type": "prose",
+                "md": "**INTERVIEWER.** *And the keeper of the lighthouse, eleven minutes out?*\n\nOn such a night there is always somebody nearer. If the sum of the minutes is all that counts, the lighthouse is never chosen, and the figures look excellent. So waiting has to count: for example, each minute somebody has waited makes them one minute nearer. **When you choose what to make small, look for the person who pays for it.**"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-wet-friday-15",
+              "block": {
+                "type": "prose",
+                "md": "Uber, which has real cities to measure, writes about its own matching: \"But if we wait just a few seconds after a request, it can make a big difference.\" Our town with its even streets is not such a city. Both can be true, and that is why one measures."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-say-it-01",
+              "block": {
+                "type": "prose",
+                "title": "The whole ride, in five minutes",
+                "md": "The interviewer looks at the clock.\n\n**INTERVIEWER.** *Imagine that my colleague has just come in. Five minutes. Tell them your design for the city.*\n\nSay it aloud, with a finger on your drawing. Begin with Ada at the harbour and follow her ride. Say a number where it decides something, say what happens when somebody is silent, and say what you gave up. Then write down the lines that you would not want to forget."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-say-it-11",
+              "block": {
+                "type": "carried",
+                "title": "What you wrote on the way",
+                "turns": [
+                  "tn-silence",
+                  "tn-late",
+                  "tn-one-ben"
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-say-it-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-say",
+                "form": "open",
+                "prompt_md": "Your design for the city, as you would say it to somebody who has just come in.",
+                "spec": {
+                  "lines": 10,
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "A stranger could follow one ride from Ada's tap until she sits in the cab, and knows what she reads at each moment."
+                    },
+                    {
+                      "id": "r2",
+                      "md": "I said why the places are in memory and the rides in a database, with the two numbers."
+                    },
+                    {
+                      "id": "r3",
+                      "md": "I said what makes a yes count, and what makes sure that a cab is taken once."
+                    },
+                    {
+                      "id": "r4",
+                      "md": "I switched off at least one machine myself, and said what only it had known."
+                    },
+                    {
+                      "id": "r5",
+                      "md": "I named something that I gave up, and when I would change my mind."
+                    }
+                  ],
+                  "model_md": "One good telling is on the next screen, long enough to hear how it sounds.",
+                  "pushback": {
+                    "md": "**INTERVIEWER.** *And if we open in ten more cities next year?*",
+                    "model_md": "**THE OTHER CANDIDATE.** \"A ride never leaves its city, and nobody in one city is matched with a cab in another. So I'd give each city its own map, and let the rides of all of them stay in one database for now: eleven cities of this size are about 770 changes a second, against 3,500. The app servers are shared. What I'd look at again is what stops when that one database stops: it would then be eleven cities.\""
+                  }
+                },
+                "carry": "Your design, told"
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-good-five-01",
+              "block": {
+                "type": "prose",
+                "title": "A good five minutes, aloud",
+                "md": "Read it beside yours. Listen for the order: first a ride, then the numbers, then what can go wrong. It is not a script."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-good-five-11",
+              "block": {
+                "type": "prose",
+                "md": "**THE OTHER CANDIDATE.** \"Ada is at the harbour and taps *a cab, please*. Her ride is a row in the database, and it says *looking*. The server asks the map for the free cabs near her. The map is a machine that keeps the newest place of every cab in memory. It says Ben. Now the server tries to take Ben: his row goes from *free* to *asked*, but only if it still says *free*. Somebody else may have been quicker, and then we take the next one. Ada reads *Asking a driver near you*.\n\nBen has ten seconds, and the end of them stands in the row, so any server can see that they are over. Say he's buying bread. Then he is *away*, the ride is *looking* again, and we ask Cara. She says yes. That counts only if the ride is still asking Cara, and only then does Ada read *Cara is coming*."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-good-five-12",
+              "block": {
+                "type": "prose",
+                "md": "\"The numbers. 12,000 cabs report every four seconds, that's 3,000 a second, and each report is worthless after the next. So: memory. Rides are seven a second, about seventy changes, and they matter for good. So: one database, with a follower, of course.\n\nWhat can stop? The map: it is full again four seconds after it starts, so I don't copy it. An app server: it must not know anything that isn't in a row. That is why the ten seconds are there. The database: then nobody gets a new cab until the follower has taken over. That's the one I'd practise."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-good-five-13",
+              "block": {
+                "type": "prose",
+                "md": "\"If Cara goes quiet after her yes, I don't decide. I tell Ada after half a minute, and she chooses.\n\nWhat I gave up: I ask one driver at a time, so one ride in 37 takes half a minute or longer to find somebody. If that hurts, I'd ask two at once and let the first yes win. And I match everybody at once, which is worse on a wet Friday. I'd play last Friday again both ways before I build anything cleverer.\""
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-good-five-14",
+              "block": {
+                "type": "carried",
+                "title": "Yours",
+                "turns": [
+                  "tn-say"
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-notebook-01",
+              "block": {
+                "type": "prose",
+                "title": "What the questions found",
+                "md": "Not one of these faults was visible in the drawing. Each came out when somebody asked a question of it, and you can ask them yourself, of any design, before somebody else does."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-notebook-11",
+              "block": {
+                "type": "compare",
+                "title": "Six questions and what each one found",
+                "columns": [
+                  "The question",
+                  "What it found"
+                ],
+                "rows": [
+                  [
+                    "What has Ben said?",
+                    "an arrow that we took for an answer"
+                  ],
+                  [
+                    "And if he says yes one second late?",
+                    "a yes that counted whenever it came"
+                  ],
+                  [
+                    "Two riders see the same cab. Who gets it?",
+                    "a copy that was allowed to decide"
+                  ],
+                  [
+                    "The map stops. What is lost?",
+                    "nothing: it is sent again anyway"
+                  ],
+                  [
+                    "Server 4 stops. What did only it know?",
+                    "the end of a wait"
+                  ],
+                  [
+                    "Why not all together?",
+                    "a gain smaller than its wait, except on a wet Friday"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-notebook-12",
+              "block": {
+                "type": "prose",
+                "md": "**Take your notebook and write one line: what I missed, and the question that would have found it.** Your own words, about your own sheet. If your sheet held everywhere, write down the question that worried you most. You will open this page again before your first mock interview."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-notebook-13",
+              "block": {
+                "type": "prose",
+                "md": "Ada gets out at the station. The meter says 11.40, her card is charged, and the card company doesn't answer. Asking the next driver was easy: there was another driver. There is no other card company to ask, and the money may be gone or it may not. *Case study: payment system* begins there."
               }
             },
             {
               "id": "blk-sd-case-ride-hailing-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "Which load dominates, how does the matcher avoid missing nearby drivers, and how does it avoid giving one driver two trips?",
+                "ask": "Your design has to ask a person for something, and the person may say nothing. What do you write down, and where?",
                 "points": [
-                  "Driver updates dominate: 250,000 writes per second, kept in memory by geohash cell.",
-                  "Query every cell the radius intersects, filter by exact distance and availability, rank by ETA.",
-                  "Claim a driver with an atomic conditional update; the second claim fails."
+                  "*Asked* is not *promised*: each has its own state and true words. One row decides each yes, cancel or taking, checked and changed in one step; late ones are told.",
+                  "Every wait has an end in the row, short before a promise, longer after it. What arrives again anyway may live in memory; what only one machine knows is lost with it.",
+                  "A cleverer way must gain more than it makes people wait: measure it on a full and on an empty evening."
                 ],
-                "pitfall": "Do not read a driver's status and then write it as two steps. Two matchers can both read 'available'.",
-                "formula": "updates per second = active drivers ÷ seconds between updates"
+                "pitfall": "Drawing an arrow to a person and going on as if they had answered."
               }
             },
             {
@@ -853,8 +2522,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "What may be lost, and what may not",
-                "md": "If a location node fails, its latest positions are lost. That is tolerable: every driver sends a new update within about 4 seconds, so the store refills itself. Trip state is different. A trip that was accepted or completed must survive a crash, so its transitions go to a durable database."
+                "title": "The nearest cab is not always the quickest",
+                "md": "The list gives you the nearest cabs in a straight line. The harbour has water on one side, and the cab across it may be twenty minutes away. A usual way is to take the ten nearest from the list, and ask a program that knows the streets for the driving time of those ten. It is one more part that can be slow: give it a time limit, and fall back on the straight line. Uber puts it so: \"Closest doesn't always mean quickest.\""
               }
             },
             {
@@ -862,8 +2531,26 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "The bandwidth of updates",
-                "md": "If an update is about 100 bytes, 250,000 updates per second is 25,000,000 bytes per second, about 25 MB per second. That is a small amount of traffic for a fleet of servers. The count of writes is the harder part, which is why memory is used."
+                "title": "The moving dot on Ada's phone",
+                "md": "While Cara is on her way, Ada sees her move. Her cab reports every four seconds anyway, and the map can pass each report on to the one phone that waits for it. That is about 500 messages a second for 2,000 waiting riders. Ada's phone draws the way in between, which is why the dot glides and does not jump. If a report is lost, nobody sends it again: the next one is better."
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Matching many at once",
+                "md": "Finding the best way to pair 35 riders with 70 cabs is an old and well-solved problem, called the *assignment problem*. A program need not try all the ways; for our toy town it took a few thousandths of a second. Trouble comes with thousands on both sides at once, and then one cuts the city into parts. Uber's description: \"To help keep rides reliable, we evaluate nearby drivers and riders in one batch.\""
+              }
+            },
+            {
+              "id": "blk-sd-case-ride-hailing-deeper4-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Finding the rides whose time is over",
+                "md": "Once a second each server asks for rides that are *asked* and whose `ask_ends` has passed. An index on (`state`, `ask_ends`) makes that a look at a few rows, although the table holds every ride there ever was. A server that finds one changes it with the same check in the WHERE as everybody else, so it does no harm if several of them look at the same time."
               }
             }
           ]
