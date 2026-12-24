@@ -1,420 +1,775 @@
 {
-  "hook": {
-    "md": "A wallet app sends \"pay \\$20 to Sam\". The request times out, so the app sends it again. The server had already taken \\$20 from the balance before the timeout. A plain retry would take \\$20 a second time. How can the server tell a retry from a second, real payment?",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-tell-retry",
-      "form": "pick",
-      "prompt_md": "How can the server tell a retry from a new payment?",
-      "spec": {
-        "options": [
-          {
-            "id": "a",
-            "md": "Same amount to the same person within a minute means a retry",
-            "why_md": "That would block two real \\$20 payments to Sam a minute apart. Amount and time cannot show what the user meant.",
-            "misconception": "mc-idem-match-on-content"
-          },
-          {
-            "id": "b",
-            "md": "The app puts a unique ID on the payment and repeats it on every retry",
-            "correct": true,
-            "why_md": "A repeat of the same ID can only be a retry, and a new payment gets a new ID."
-          },
-          {
-            "id": "c",
-            "md": "The app never retries and asks the user to check",
-            "why_md": "That is safe but turns every timeout into manual work. Retries are normal, so the server must make them safe."
-          }
-        ]
-      },
-      "explain_md": "The ID names the operation, not its content. The same ID again means the same operation, so the server answers from its record instead of acting again."
-    }
-  },
-  "answer": "An **idempotency key** is a unique ID a client repeats on every retry, so the server returns the stored result instead of acting twice. An **idempotent consumer** skips any message id it has already recorded.",
-  "flow": [
+  "schema": "adhy.topic/2",
+  "id": "sd-idempotency-keys",
+  "version": 2,
+  "title": "Idempotency keys and idempotent consumers",
+  "size": "standard",
+  "est_min": 26,
+  "kcs": [
     {
-      "id": "s-retry-reuses-key",
-      "kind": "example",
-      "title": "A retry reuses the same key",
-      "md": "The app generates a random unique key, k1, for this one payment. The balance starts at \\$100.\n\n1. **First try.** The server has no record of k1. It saves k1 as *pending*, takes \\$20, marks k1 *paid* and replies. The reply is lost.\n2. **Retry.** Same key k1. The server finds it and returns \"paid\". The balance stays \\$80.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-retry-same-key",
-        "kind": "sequence",
-        "title": "One payment, tried twice",
-        "alt": "The client sends a payment with key k1. The server saves k1 and debits 20, but its reply is lost. The client retries with k1, the server finds the saved result and returns paid without debiting again.",
-        "spec": {
-          "participants": [
-            {
-              "id": "c",
-              "label": "Client"
-            },
-            {
-              "id": "s",
-              "label": "Server"
-            },
-            {
-              "id": "st",
-              "label": "Store",
-              "sub": "key and balance"
-            }
-          ],
-          "messages": [
-            {
-              "from": "c",
-              "to": "s",
-              "label": "pay 20, key k1",
-              "step": 1
-            },
-            {
-              "from": "s",
-              "to": "st",
-              "label": "save k1, debit 20",
-              "step": 1
-            },
-            {
-              "from": "s",
-              "to": "c",
-              "kind": "reply",
-              "label": "paid, reply lost",
-              "step": 1
-            },
-            {
-              "from": "c",
-              "to": "s",
-              "label": "retry, key k1",
-              "step": 2
-            },
-            {
-              "from": "s",
-              "to": "st",
-              "label": "look up k1",
-              "step": 2
-            },
-            {
-              "from": "st",
-              "to": "s",
-              "kind": "reply",
-              "label": "found: paid",
-              "step": 2
-            },
-            {
-              "from": "s",
-              "to": "c",
-              "kind": "reply",
-              "label": "paid, no debit",
-              "step": 2
-            }
-          ]
-        }
-      }
+      "id": "kc-idem-key-client-generated",
+      "version": 2,
+      "statement": "An idempotency key names one thing that must happen once. Whoever decides that it happens makes it (a browser per tap; a worker from the order and the action), and sends the same key on every attempt."
     },
     {
-      "id": "s-key-and-effect-together",
-      "kind": "explain",
-      "title": "Save the key and the effect together",
-      "md": "The server must record the key and apply the effect in one transaction: both happen or neither does. If it debited first and crashed before saving k1, the retry would find no key and debit again.\n\nKeys cannot be kept forever. Keep each for a TTL longer than the **retry horizon**, the longest time a client keeps retrying.",
-      "block": {
-        "type": "code",
-        "lang": "python",
-        "code": "import sqlite3\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"CREATE TABLE balance (amt INTEGER)\")\ndb.execute(\"INSERT INTO balance VALUES (100)\")\ndb.execute(\"CREATE TABLE keys (k TEXT PRIMARY KEY, result TEXT)\")\n\ndef pay(key, amount):\n    with db:  # one transaction\n        row = db.execute(\"SELECT result FROM keys WHERE k = ?\", (key,)).fetchone()\n        if row:\n            return row[0]\n        db.execute(\"UPDATE balance SET amt = amt - ?\", (amount,))\n        db.execute(\"INSERT INTO keys VALUES (?, 'paid')\", (key,))\n        return \"paid\"\n\nprint(pay(\"k1\", 20), pay(\"k1\", 20))\nprint(db.execute(\"SELECT amt FROM balance\").fetchone()[0])",
-        "caption_md": "The lookup, the debit and the key insert commit together or not at all."
-      }
+      "id": "kc-idem-key-atomic-ttl",
+      "version": 2,
+      "statement": "Commit the note 'done' in the same transaction as the work. A first copy still at work is marked 'working', with an age. Keep keys longer than anything can still retry; after the other side forgets, ask it before acting."
     },
     {
-      "id": "s-consumer-skips-seen-ids",
-      "kind": "explain",
-      "title": "A consumer skips ids it has seen",
-      "md": "A queue can deliver a message twice. An **idempotent consumer** keeps a **deduplication store**: a table of processed message ids. It applies the message and records its id in one transaction, and skips any id already there.\n\nThat works only when the effect lives in the same database. A card charge or an SMS does not, so that service must enforce idempotency too, for example by accepting your key.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-consumer-flow",
-        "kind": "flow",
-        "title": "One message, checked by id",
-        "alt": "A message arrives and the consumer checks the deduplication store. If the id is there, it skips the work. If not, it applies the effect and records the id in one transaction. Either way it then acknowledges.",
-        "spec": {
-          "direction": "LR",
-          "nodes": [
-            {
-              "id": "m",
-              "label": "Message",
-              "shape": "pill"
-            },
-            {
-              "id": "q",
-              "label": "Id recorded?"
-            },
-            {
-              "id": "sk",
-              "label": "Skip"
-            },
-            {
-              "id": "ap",
-              "label": "Apply and record"
-            },
-            {
-              "id": "ack",
-              "label": "Acknowledge",
-              "shape": "pill"
-            }
-          ],
-          "edges": [
-            {
-              "from": "m",
-              "to": "q"
-            },
-            {
-              "from": "q",
-              "to": "sk",
-              "label": "yes"
-            },
-            {
-              "from": "q",
-              "to": "ap",
-              "label": "no"
-            },
-            {
-              "from": "sk",
-              "to": "ack"
-            },
-            {
-              "from": "ap",
-              "to": "ack"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "s-stop-the-double-text",
-      "kind": "try",
-      "title": "Stop the double text",
-      "md": "A consumer sends an SMS, then crashes before it records the message id. The queue redelivers the message and the user gets two texts.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-fix-double-sms",
-        "form": "pick",
-        "prompt_md": "The SMS provider accepts idempotency keys. Which change makes the text go out once?",
-        "spec": {
-          "options": [
-            {
-              "id": "a",
-              "md": "Record the id before sending the SMS",
-              "why_md": "A crash after recording but before sending loses the text. That swaps a duplicate for a missing message.",
-              "misconception": "mc-idem-local-dedupe-covers-external"
-            },
-            {
-              "id": "b",
-              "md": "Send the SMS inside the database transaction",
-              "why_md": "Rolling back the database cannot unsend a text. The provider sits outside that transaction.",
-              "misconception": "mc-idem-local-dedupe-covers-external"
-            },
-            {
-              "id": "c",
-              "md": "Send the message id to the provider as the idempotency key",
-              "correct": true,
-              "why_md": "On redelivery the provider sees the same key and sends one text."
-            }
-          ]
-        },
-        "explain_md": "Only the provider knows whether it already sent the text. Given the message id as a key, it drops the repeat. This needs a provider that supports keys."
-      }
+      "id": "kc-idempotent-consumer",
+      "version": 2,
+      "statement": "A consumer records what it has done, named after the work, not the delivery, and skips what is recorded. What is done on another machine needs that machine to remember the key; where it can't, choose between possibly losing and possibly repeating."
     }
   ],
-  "recap": {
-    "ask": "A request arrives with a key the store has never seen. Is it a retry or a new operation?",
-    "points": [
-      "The client makes one key per operation and reuses it on every retry; the server returns the stored result.",
-      "Commit the id with the effect, and keep ids longer than clients retry.",
-      "An effect outside your database, such as an SMS, needs the outside service to enforce idempotency too."
-    ],
-    "pitfall": "Do not check for the key and then act as two separate steps. A crash between them, or two retries at once, brings the duplicate back."
-  },
-  "deeper": [
-    {
-      "title": "Two retries at once, or a changed amount",
-      "md": "If two requests with the same key arrive together, only one may run. A primary key on the key makes the second insert fail. Some stores mark the key as in progress first, and the second request waits or gets a conflict error.\n\nIf the same key comes back with a different amount, that is a client bug. Reject it with an error response such as 422 instead of returning the old result."
-    },
-    {
-      "title": "How to say it in an interview",
-      "md": "Name what the key identifies (one operation), who creates it (the client, before the first try), where it is stored, and that the check and the effect commit together. Then name the gap: an outside call cannot join the transaction, so pass the key onward. Give the TTL a number: for 24 h of retries, keep keys for more than 24 h."
-    }
+  "mode_hint": "code",
+  "mode": "code",
+  "requires": [
+    "sd-idempotency",
+    "sd-delivery-guarantees"
   ],
-  "visual_fit": {
-    "kind": "sequence",
-    "why": "A retry differs from the first try in what the server looks up and what it skips; a sequence shows the order."
-  },
-  "glossary": [
-    {
-      "term": "idempotency key",
-      "md": "A unique ID the client creates for one operation and repeats on every retry, so the server can spot the repeat."
-    },
-    {
-      "term": "idempotent consumer",
-      "md": "A consumer that records each processed message id with the message's effect and skips ids it has already recorded."
-    },
-    {
-      "term": "deduplication store",
-      "md": "A table of keys or message ids already processed, used to skip repeats."
-    },
-    {
-      "term": "retry horizon",
-      "md": "The longest time a client keeps retrying one operation."
-    }
+  "suggests": [
+    "sd-relational-acid"
+  ],
+  "confusable_with": [
+    "sd-idempotency"
+  ],
+  "introduces": [
+    "deduplication store",
+    "idempotency key",
+    "idempotent consumer"
+  ],
+  "uses": [
+    "idempotency",
+    "retries",
+    "exactly-once processing",
+    "transaction",
+    "time to live"
   ],
   "misconceptions": [
     {
-      "id": "mc-idem-match-on-content",
-      "statement": "Two requests with the same amount and receiver close together must be duplicates.",
-      "tags": [
-        "kc-idem-key-client-generated"
-      ]
-    },
-    {
-      "id": "mc-idem-check-then-act",
-      "statement": "Checking for the key and then acting as two separate steps is safe.",
+      "id": "mc-key-look-is-enough",
+      "statement": "Looking in a done table before the work is enough, however the commits are placed.",
       "tags": [
         "kc-idem-key-atomic-ttl"
       ]
     },
     {
-      "id": "mc-idem-local-dedupe-covers-external",
-      "statement": "Recording the message id in your own database is enough to make an SMS or a card charge happen once.",
+      "id": "mc-key-note-first",
+      "statement": "Committing the note before the work makes a repeat safe and loses nothing.",
+      "tags": [
+        "kc-idem-key-atomic-ttl"
+      ]
+    },
+    {
+      "id": "mc-key-message-id",
+      "statement": "The message id is a good key for the work.",
       "tags": [
         "kc-idempotent-consumer"
       ]
+    },
+    {
+      "id": "mc-key-random",
+      "statement": "Any unique value made at call time is a good key.",
+      "tags": [
+        "kc-idem-key-client-generated"
+      ]
+    },
+    {
+      "id": "mc-key-forever",
+      "statement": "The other side remembers a key for as long as you need.",
+      "tags": [
+        "kc-idem-key-atomic-ttl"
+      ]
     }
   ],
-  "anticipated_doubts": [
+  "glossary": [
     {
-      "id": "d-idem-who-makes-key",
-      "beat": "b-lesson",
-      "question": "Does the client or the server create the idempotency key?",
-      "match": [
-        "who creates the key",
-        "who generates the key",
-        "client or server",
-        "key generated"
-      ],
-      "answer_md": "The client. It must have the key before the first try so it can send the same one again. A key the server invents would travel in the reply, and the lost reply is the one that never arrives.",
-      "deeper_md": "A random unique ID such as a UUID works well. One key covers one logical operation; a new payment gets a new key.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "Who can repeat a key",
-        "md": "Client-made: the client holds k1 before trying and sends it again after a timeout. Server-made: the first reply carries the key, the reply is lost, and the client has nothing to repeat.",
-        "verify": {
-          "id": "q-br-idem-who-makes-key",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-idem-key-client-generated"
-          ],
-          "prompt_md": "The first reply is lost in a timeout. Which key can the client still resend?",
-          "options": [
-            {
-              "id": "a",
-              "md": "One the client made before the first try",
-              "correct": true,
-              "why_md": "Right. The client already holds it, so it can send it again."
-            },
-            {
-              "id": "b",
-              "md": "One the server put in the reply",
-              "correct": false,
-              "why_md": "That reply was lost, so the client never saw the key."
-            }
-          ]
-        }
-      }
+      "term": "idempotency key",
+      "md": "A name for one thing that must happen once, the same on every attempt at it."
     },
     {
-      "id": "d-idem-key-vs-message-id",
-      "beat": "b-lesson",
-      "question": "Is a message id the same thing as an idempotency key?",
-      "match": [
-        "message id",
-        "same as an idempotency key",
-        "message id vs key",
-        "consumer key"
-      ],
-      "answer_md": "They do the same job on different sides. A client's key names a request. A message id names a queue message. Both let the receiver spot a repeat. Pass the message id onward as the key when you call an outside service.",
-      "deeper_md": "The consumer becomes the client of the outside service. It must send the same key on every redelivery, so the key comes from the message id, not from a fresh random value.",
-      "bridge": {
-        "kind": "zoom-in",
-        "title": "The consumer is a client too",
-        "md": "A consumer calls an SMS provider. If it makes a fresh key on each redelivery, the provider sees two operations. If it uses the message id, the provider sees one.",
-        "verify": {
-          "id": "q-br-idem-message-id-key",
-          "kind": "mcq",
-          "difficulty": 2,
-          "kcs": [
-            "kc-idempotent-consumer"
-          ],
-          "prompt_md": "A message is delivered twice and the consumer calls a provider each time. Which key makes the provider act once?",
-          "options": [
-            {
-              "id": "a",
-              "md": "The message id, sent both times",
-              "correct": true,
-              "why_md": "Right. The same key on both calls shows one operation."
-            },
-            {
-              "id": "b",
-              "md": "A new random key on each call",
-              "correct": false,
-              "why_md": "Two different keys look like two operations, so the provider acts twice."
-            }
-          ]
-        }
-      }
+      "term": "idempotent consumer",
+      "md": "A program that takes messages and can be handed the same one again without harm."
     },
     {
-      "id": "d-idem-keep-keys-forever",
-      "beat": "b-lesson",
-      "question": "Why not keep every idempotency key forever?",
-      "match": [
-        "keep keys forever",
-        "ttl for keys",
-        "expire keys",
-        "store grow"
-      ],
-      "answer_md": "The store grows with every operation. At 2,000 payments per second, 24 h of keys is 172.8 million keys, about 17 GB at 100 bytes each. Expiring keys after the retry horizon caps that.",
-      "deeper_md": "Expire too early and a late retry finds no key, so it runs again. Keep the TTL longer than the longest time any client retries.",
-      "bridge": {
-        "kind": "worked-example",
-        "title": "Sizing the key store",
-        "md": "Keys held = rate × seconds kept. 2,000 per second × 86,400 seconds = 172.8 million keys. At 100 bytes each that is 17.28 GB.",
-        "verify": {
-          "id": "q-br-idem-key-store-size",
-          "kind": "mcq",
-          "difficulty": 2,
-          "kcs": [
-            "kc-idem-key-atomic-ttl"
-          ],
-          "prompt_md": "1,000 payments per second, keys kept for 1 hour, 100 bytes each. About how much storage?",
-          "options": [
-            {
-              "id": "a",
-              "md": "About 360 MB",
-              "correct": true,
-              "why_md": "Right. 1,000 × 3,600 = 3.6 million keys, and × 100 B is 360 MB."
-            },
-            {
-              "id": "b",
-              "md": "About 36 MB",
-              "correct": false,
-              "why_md": "That is ten times too small: 3.6 million keys at 100 B is 360 MB."
-            },
-            {
-              "id": "c",
-              "md": "About 3.6 GB",
-              "correct": false,
-              "why_md": "That is ten times too large: 3.6 million keys at 100 B is 360 MB."
-            }
-          ]
-        }
-      }
+      "term": "deduplication store",
+      "md": "Where a program notes what it has done, so that a repeat can be told from new work."
     }
+  ],
+  "format": "diagnosis-clinic",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-rollback",
+      "form": "pick",
+      "prompt_md": "In *Relational databases, ACID and transactions*, a program sends an `UPDATE`, and dies before it sends `COMMIT`. What is left?",
+      "spec": {
+        "options": [
+          {
+            "md": "The change, since the statement had run",
+            "why_md": "Running is not saving. Nothing counts until the commit.",
+            "id": "a"
+          },
+          {
+            "md": "Nothing: the change is taken back",
+            "why_md": "Yes. Without a commit it never counted.",
+            "correct": true,
+            "id": "b"
+          },
+          {
+            "md": "Half of the change, on the rows it reached",
+            "why_md": "All of a transaction counts, or none of it.",
+            "id": "c"
+          }
+        ]
+      },
+      "explain_md": "Nothing counts before the commit."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-careful",
+      "title": "A handler that looks careful",
+      "layout": "wide",
+      "md": "Nia's order earns her 10 points. A worker is handed `{\"id\": \"m-1\", \"order\": 5120, \"reader\": 7, \"points\": 10}`, and its handler notes in a table, `done`, what it has dealt with. (Bookbay and every figure here are invented.)\n\n`cuts.py` plays the queue and the power. Each row it prints is a new night, with the power cut at another moment and the message handed out again.",
+      "blocks": [
+        {
+          "type": "code_cell",
+          "id": "cc-look",
+          "lang": "python",
+          "file": "handler.py",
+          "code": "def handle(db, message):\n    seen = db.execute(\n        \"SELECT 1 FROM done WHERE message_id=?\",\n        (message[\"id\"],)).fetchone()\n    if seen:\n        return\n    db.execute(\n        \"UPDATE points SET total=total+? WHERE reader=?\",\n        (message[\"points\"], message[\"reader\"]))\n    db.commit()\n    db.execute(\"INSERT INTO done VALUES (?)\",\n               (message[\"id\"],))\n    db.commit()\n\n\nimport cuts\ncuts.run(handle)",
+          "given": [
+            {
+              "name": "shop.py",
+              "code": "\"\"\"A database, a card company, a queue and a power cut, made small.\"\"\"\nimport sqlite3\n\n\nclass PowerCut(BaseException):\n    pass\n\n\nclass Power:\n    \"\"\"The power goes just before call number `at`.\"\"\"\n    def __init__(self, at=None):\n        self.at, self.calls, self.off = at, [], False\n\n    def call(self, name):\n        if self.off:\n            raise PowerCut\n        self.calls.append(name)\n        if len(self.calls) == self.at:\n            self.off = True\n            raise PowerCut\n\n\ndef label(sql):\n    words = sql.replace(\"(\", \" \").split()\n    verb = words[0].upper()\n    for i, word in enumerate(words):\n        if word.upper() in (\"FROM\", \"INTO\", \"UPDATE\") and i + 1 < len(words):\n            return verb + \" \" + words[i + 1]\n    return verb\n\n\nclass Database:\n    \"\"\"Works like a sqlite3 connection.\"\"\"\n    def __init__(self, shop, real):\n        self.shop, self.real = shop, real\n\n    def execute(self, sql, args=()):\n        self.shop.power.call(label(sql))\n        return self.real.execute(sql, args)\n\n    def commit(self):\n        self.shop.power.call(\"commit\")\n        self.real.commit()\n\n    def __enter__(self):\n        return self\n\n    def __exit__(self, kind, *rest):\n        if kind is None:\n            self.commit()\n        else:\n            self.real.rollback()\n        return False\n\n\nclass Card:\n    \"\"\"The card company, another firm's machine. A charge with a key\n    it has seen is not made again.\"\"\"\n    def __init__(self, shop):\n        self.shop, self.charges, self.keys = shop, [], []\n        self.seen = set()\n\n    def charge(self, amount, key=None):\n        self.shop.power.call(\"card.charge\")\n        self.keys.append(key)\n        if key is None or key not in self.seen:\n            self.charges.append(amount)\n        if key is not None:\n            self.seen.add(key)\n\n\nclass Shop:\n    def __init__(self, points=100, orders=(5120,)):\n        real = sqlite3.connect(\":memory:\")\n        real.execute(\"CREATE TABLE points(reader INT PRIMARY KEY, total INT)\")\n        real.execute(\"INSERT INTO points VALUES (7, ?)\", (points,))\n        real.execute(\"CREATE TABLE done(message_id TEXT PRIMARY KEY)\")\n        real.execute(\"CREATE TABLE orders(order_id INT PRIMARY KEY, status TEXT)\")\n        for order in orders:\n            real.execute(\"INSERT INTO orders VALUES (?, 'pending')\", (order,))\n        real.commit()\n        self.db = Database(self, real)\n        self.card = Card(self)\n        self.power = Power()\n\n    def points(self):\n        return self.db.real.execute(\"SELECT total FROM points\").fetchone()[0]\n\n    def status(self, order=5120):\n        sql = \"SELECT status FROM orders WHERE order_id=?\"\n        return self.db.real.execute(sql, (order,)).fetchone()[0]\n\n\ndef attempt(shop, work, cut_at=None):\n    \"\"\"One hand-out of a message. What was not committed is lost.\"\"\"\n    shop.power = Power(cut_at)\n    try:\n        work()\n    except PowerCut:\n        return False\n    finally:\n        shop.db.real.rollback()\n    return True\n\n\ndef deliver(shop, work, cut_at=None):\n    \"\"\"The queue: hand the message out until the work finishes, then\n    once more, because the worker's \"done\" got lost on the way.\"\"\"\n    if not attempt(shop, work, cut_at):\n        attempt(shop, work)\n    attempt(shop, work)\n\n\ndef calls_of(work_on):\n    \"\"\"The calls a handler makes on a clean first hand-out.\"\"\"\n    shop = Shop()\n    attempt(shop, lambda: work_on(shop))\n    return shop.power.calls",
+              "note_md": "A database, a card company that knows keys, a queue and a power cut."
+            },
+            {
+              "name": "cuts.py",
+              "code": "from shop import Shop, deliver, calls_of\n\nmessage = {\"id\": \"m-1\", \"order\": 5120, \"reader\": 7, \"points\": 10}\n\n\ndef work(shop, handle):\n    handle(shop.db, message)\n\n\ndef run(handle):\n    moments = [(None, \"no power cut\")]\n    calls = calls_of(lambda shop: work(shop, handle))\n    nth = 0\n    for number, call in enumerate(calls, start=1):\n        if call == \"commit\" and calls.count(\"commit\") > 1:\n            nth += 1\n            call = [\"the 1st\", \"the 2nd\", \"the 3rd\"][min(nth, 3) - 1] + \" commit\"\n        if number > 1:  # before the first read: nothing has happened yet\n            moments.append((number, \"power cut before \" + call))\n    for cut, words in moments:\n        shop = Shop()\n        deliver(shop, lambda: work(shop, handle), cut)\n        print(f\"{words:<32} ends with {shop.points()}\")",
+              "note_md": "Hands your message out, cutting the power at each call in turn."
+            }
+          ],
+          "readonly": true
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-careful",
+        "form": "pick",
+        "prompt_md": "Nia starts with 100 points. Before you press **Run**: what can she end with?",
+        "spec": {
+          "options": [
+            {
+              "md": "Always 110, since it looks in `done` first",
+              "why_md": "The look helps only if the note is there when the next copy comes. Run it and see.",
+              "id": "a"
+            },
+            {
+              "md": "110, or 120 on some nights",
+              "why_md": "Yes. Look for what had been saved, on the nights that go wrong.",
+              "correct": true,
+              "id": "b"
+            },
+            {
+              "md": "110, or 100 on some nights",
+              "why_md": "The queue keeps handing out until the function finishes, so the points do get added. Run it and see.",
+              "id": "c"
+            }
+          ]
+        },
+        "explain_md": "The points are saved first, and the note after them."
+      },
+      "guess": true,
+      "after_md": "In *Idempotency and safe retries* the award's own row was the note. One table like `done` can serve every kind of job. `db` is a database connection, used as in *Relational databases, ACID and transactions*."
+    },
+    {
+      "id": "s-mend",
+      "title": "Mend it",
+      "layout": "wide",
+      "md": "Some nights end at 120. On those nights the first `commit` had happened, so the points were saved, and the note in `done` was not yet. The next hand-out looked, found nothing, and added again.\n\n**Change `handle` so that every row ends with 110.** Then press **Run** and read the table.",
+      "blocks": [
+        {
+          "type": "code_cell",
+          "id": "cc-points",
+          "lang": "python",
+          "file": "handler.py",
+          "code": "def handle(db, message):\n    seen = db.execute(\n        \"SELECT 1 FROM done WHERE message_id=?\",\n        (message[\"id\"],)).fetchone()\n    if seen:\n        return\n    db.execute(\n        \"UPDATE points SET total=total+? WHERE reader=?\",\n        (message[\"points\"], message[\"reader\"]))\n    db.commit()\n    db.execute(\"INSERT INTO done VALUES (?)\",\n               (message[\"id\"],))\n    db.commit()\n\n\nimport cuts\ncuts.run(handle)",
+          "given": [
+            {
+              "name": "shop.py",
+              "code": "\"\"\"A database, a card company, a queue and a power cut, made small.\"\"\"\nimport sqlite3\n\n\nclass PowerCut(BaseException):\n    pass\n\n\nclass Power:\n    \"\"\"The power goes just before call number `at`.\"\"\"\n    def __init__(self, at=None):\n        self.at, self.calls, self.off = at, [], False\n\n    def call(self, name):\n        if self.off:\n            raise PowerCut\n        self.calls.append(name)\n        if len(self.calls) == self.at:\n            self.off = True\n            raise PowerCut\n\n\ndef label(sql):\n    words = sql.replace(\"(\", \" \").split()\n    verb = words[0].upper()\n    for i, word in enumerate(words):\n        if word.upper() in (\"FROM\", \"INTO\", \"UPDATE\") and i + 1 < len(words):\n            return verb + \" \" + words[i + 1]\n    return verb\n\n\nclass Database:\n    \"\"\"Works like a sqlite3 connection.\"\"\"\n    def __init__(self, shop, real):\n        self.shop, self.real = shop, real\n\n    def execute(self, sql, args=()):\n        self.shop.power.call(label(sql))\n        return self.real.execute(sql, args)\n\n    def commit(self):\n        self.shop.power.call(\"commit\")\n        self.real.commit()\n\n    def __enter__(self):\n        return self\n\n    def __exit__(self, kind, *rest):\n        if kind is None:\n            self.commit()\n        else:\n            self.real.rollback()\n        return False\n\n\nclass Card:\n    \"\"\"The card company, another firm's machine. A charge with a key\n    it has seen is not made again.\"\"\"\n    def __init__(self, shop):\n        self.shop, self.charges, self.keys = shop, [], []\n        self.seen = set()\n\n    def charge(self, amount, key=None):\n        self.shop.power.call(\"card.charge\")\n        self.keys.append(key)\n        if key is None or key not in self.seen:\n            self.charges.append(amount)\n        if key is not None:\n            self.seen.add(key)\n\n\nclass Shop:\n    def __init__(self, points=100, orders=(5120,)):\n        real = sqlite3.connect(\":memory:\")\n        real.execute(\"CREATE TABLE points(reader INT PRIMARY KEY, total INT)\")\n        real.execute(\"INSERT INTO points VALUES (7, ?)\", (points,))\n        real.execute(\"CREATE TABLE done(message_id TEXT PRIMARY KEY)\")\n        real.execute(\"CREATE TABLE orders(order_id INT PRIMARY KEY, status TEXT)\")\n        for order in orders:\n            real.execute(\"INSERT INTO orders VALUES (?, 'pending')\", (order,))\n        real.commit()\n        self.db = Database(self, real)\n        self.card = Card(self)\n        self.power = Power()\n\n    def points(self):\n        return self.db.real.execute(\"SELECT total FROM points\").fetchone()[0]\n\n    def status(self, order=5120):\n        sql = \"SELECT status FROM orders WHERE order_id=?\"\n        return self.db.real.execute(sql, (order,)).fetchone()[0]\n\n\ndef attempt(shop, work, cut_at=None):\n    \"\"\"One hand-out of a message. What was not committed is lost.\"\"\"\n    shop.power = Power(cut_at)\n    try:\n        work()\n    except PowerCut:\n        return False\n    finally:\n        shop.db.real.rollback()\n    return True\n\n\ndef deliver(shop, work, cut_at=None):\n    \"\"\"The queue: hand the message out until the work finishes, then\n    once more, because the worker's \"done\" got lost on the way.\"\"\"\n    if not attempt(shop, work, cut_at):\n        attempt(shop, work)\n    attempt(shop, work)\n\n\ndef calls_of(work_on):\n    \"\"\"The calls a handler makes on a clean first hand-out.\"\"\"\n    shop = Shop()\n    attempt(shop, lambda: work_on(shop))\n    return shop.power.calls",
+              "note_md": "A database, a card company that knows keys, a queue and a power cut."
+            },
+            {
+              "name": "cuts.py",
+              "code": "from shop import Shop, deliver, calls_of\n\nmessage = {\"id\": \"m-1\", \"order\": 5120, \"reader\": 7, \"points\": 10}\n\n\ndef work(shop, handle):\n    handle(shop.db, message)\n\n\ndef run(handle):\n    moments = [(None, \"no power cut\")]\n    calls = calls_of(lambda shop: work(shop, handle))\n    nth = 0\n    for number, call in enumerate(calls, start=1):\n        if call == \"commit\" and calls.count(\"commit\") > 1:\n            nth += 1\n            call = [\"the 1st\", \"the 2nd\", \"the 3rd\"][min(nth, 3) - 1] + \" commit\"\n        if number > 1:  # before the first read: nothing has happened yet\n            moments.append((number, \"power cut before \" + call))\n    for cut, words in moments:\n        shop = Shop()\n        deliver(shop, lambda: work(shop, handle), cut)\n        print(f\"{words:<32} ends with {shop.points()}\")",
+              "note_md": "Hands your message out, cutting the power at each call in turn."
+            }
+          ],
+          "check": {
+            "tests": [
+              {
+                "id": "saves",
+                "name": "The points are added and kept",
+                "code": "from shop import Shop, deliver, attempt, calls_of\nM = {\"id\": \"m-1\", \"order\": 5120, \"reader\": 7, \"points\": 10}\ndef endings(msg=M, start=100):\n    work = lambda shop: handle(shop.db, msg)\n    n = len(calls_of(work)) if start == 100 else 0\n    out = []\n    for cut in [None] + list(range(1, max(n, 8) + 1)):\n        shop = Shop(points=start)\n        deliver(shop, lambda: work(shop), cut)\n        out.append(shop.points())\n    return out\nshop = Shop()\nattempt(shop, lambda: handle(shop.db, M))\nassert shop.points() == 110\n",
+                "fail_md": "One hand-out, no power cut, and the reader does not end with 110. What you do not `db.commit()` is thrown away when the worker says done, and each message should add its points exactly once."
+              },
+              {
+                "id": "again",
+                "name": "A second hand-out adds nothing",
+                "code": "from shop import Shop, deliver, attempt, calls_of\nM = {\"id\": \"m-1\", \"order\": 5120, \"reader\": 7, \"points\": 10}\ndef endings(msg=M, start=100):\n    work = lambda shop: handle(shop.db, msg)\n    n = len(calls_of(work)) if start == 100 else 0\n    out = []\n    for cut in [None] + list(range(1, max(n, 8) + 1)):\n        shop = Shop(points=start)\n        deliver(shop, lambda: work(shop), cut)\n        out.append(shop.points())\n    return out\nshop = Shop()\nfor _ in range(2):\n    attempt(shop, lambda: handle(shop.db, M))\nassert shop.points() == 110\n",
+                "fail_md": "With the power on all the way, the same message handed out twice does not leave 110. The handler has to notice that it has done this one: keep the look in `done`, and put a note there."
+              },
+              {
+                "id": "never-lost",
+                "name": "No cut loses the points",
+                "code": "from shop import Shop, deliver, attempt, calls_of\nM = {\"id\": \"m-1\", \"order\": 5120, \"reader\": 7, \"points\": 10}\ndef endings(msg=M, start=100):\n    work = lambda shop: handle(shop.db, msg)\n    n = len(calls_of(work)) if start == 100 else 0\n    out = []\n    for cut in [None] + list(range(1, max(n, 8) + 1)):\n        shop = Shop(points=start)\n        deliver(shop, lambda: work(shop), cut)\n        out.append(shop.points())\n    return out\nassert min(endings()) >= 110\n",
+                "fail_md": "One row of the table ends at 100. The note in `done` was saved and the points were not, so every later hand-out sees the note and returns. The note must not count before the points do."
+              },
+              {
+                "id": "never-twice",
+                "name": "No cut adds them twice",
+                "code": "from shop import Shop, deliver, attempt, calls_of\nM = {\"id\": \"m-1\", \"order\": 5120, \"reader\": 7, \"points\": 10}\ndef endings(msg=M, start=100):\n    work = lambda shop: handle(shop.db, msg)\n    n = len(calls_of(work)) if start == 100 else 0\n    out = []\n    for cut in [None] + list(range(1, max(n, 8) + 1)):\n        shop = Shop(points=start)\n        deliver(shop, lambda: work(shop), cut)\n        out.append(shop.points())\n    return out\nassert max(endings()) <= 110\n",
+                "fail_md": "One row still ends at 120. The points were saved, the power went, and the note was not there yet, so the next hand-out added them again. Look at how many times your function commits."
+              },
+              {
+                "id": "another",
+                "name": "Another reader, another order",
+                "code": "from shop import Shop, deliver, attempt, calls_of\nM = {\"id\": \"m-1\", \"order\": 5120, \"reader\": 7, \"points\": 10}\ndef endings(msg=M, start=100):\n    work = lambda shop: handle(shop.db, msg)\n    n = len(calls_of(work)) if start == 100 else 0\n    out = []\n    for cut in [None] + list(range(1, max(n, 8) + 1)):\n        shop = Shop(points=start)\n        deliver(shop, lambda: work(shop), cut)\n        out.append(shop.points())\n    return out\nshop = Shop(points=200)\nfor msg in ({\"id\": \"m-2\", \"order\": 5121, \"reader\": 7, \"points\": 25},\n            {\"id\": \"m-3\", \"order\": 5122, \"reader\": 7, \"points\": 5}):\n    for _ in range(2):\n        attempt(shop, lambda: handle(shop.db, msg))\nassert shop.points() == 230\n",
+                "fail_md": "For a reader with 200 points and two other messages (25, then 5) the result should be 230. Take the reader, the points and the note from `message`, so that a new message is not mistaken for an old one."
+              }
+            ],
+            "errors": [
+              {
+                "error": "IntegrityError",
+                "md": "The note is already there, so this hand-out has been done before. Look first, or use `INSERT OR IGNORE` and return when `rowcount` is 0."
+              },
+              {
+                "error": "ProgrammingError",
+                "md": "The values for the `?` marks go in a tuple, and a tuple of one needs its comma: `(message[\"id\"],)`."
+              },
+              {
+                "error": "OperationalError",
+                "md": "SQLite could not read the statement or find the name. The tables are `points(reader, total)`, `done(message_id)` and `orders(order_id, status)`."
+              },
+              {
+                "error": "KeyError",
+                "md": "A message is a dictionary with `id`, `order`, and `reader` and `points` or `amount`. Check the spelling in the brackets."
+              },
+              {
+                "error": "NameError",
+                "md": "Python does not know a name your function uses. A module, such as `uuid`, needs its `import` line."
+              }
+            ]
+          },
+          "solution": "def handle(db, message):\n    seen = db.execute(\n        \"SELECT 1 FROM done WHERE message_id=?\",\n        (message[\"id\"],)).fetchone()\n    if seen:\n        return\n    db.execute(\n        \"UPDATE points SET total=total+? WHERE reader=?\",\n        (message[\"points\"], message[\"reader\"]))\n    db.execute(\"INSERT INTO done VALUES (?)\",\n               (message[\"id\"],))\n    db.commit()\n\n\nimport cuts\ncuts.run(handle)",
+          "hints": [
+            "Find the moment when the database holds the points and not the note. What would have to change so that no such moment exists?",
+            "*Relational databases, ACID and transactions*: statements committed together count together, or not at all.",
+            "One `db.commit()`, after both the `UPDATE` and the `INSERT`."
+          ],
+          "success_md": "Every night ends at 110, whenever the power went. The points and the note are now saved together, or not at all."
+        }
+      ]
+    },
+    {
+      "id": "s-both-or-neither",
+      "title": "Both, or neither",
+      "md": "The mended handler has one line fewer than the one you started with. It works because a power cut can now leave the database in only two states.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "One commit for the points and the note",
+          "columns": [
+            "The power goes",
+            "The database holds",
+            "The next hand-out"
+          ],
+          "rows": [
+            [
+              "before the commit",
+              "neither",
+              "does the work, once"
+            ],
+            [
+              "after the commit",
+              "both",
+              "sees the note and returns"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "There is no state with one and not the other. A transaction makes the note and the work one thing. (A table of such notes is often called a **deduplication store**.)\n\nMany people first try the other repair: **commit the note before the work**, so that no copy can ever add twice. Here is what that handler prints."
+        },
+        {
+          "type": "code",
+          "lang": "text",
+          "code": "no power cut                     ends with 110\npower cut before UPDATE points   ends with 100\npower cut before the 2nd commit  ends with 100",
+          "caption_md": "Real output of the note-first handler"
+        },
+        {
+          "type": "prose",
+          "md": "Nobody adds twice, because on some nights nobody adds at all: the note says done, and the points never came. Two commits put you back in *At-most-once, at-least-once, exactly-once*: note first is at most once, work first is at least once. With one commit there is no *first*.\n\n*What if two workers hold the same message at the same moment?* Both can pass the look. But `message_id` is the table's primary key, so only one of the two inserts can commit, and the other's points are taken back with its note."
+        }
+      ],
+      "introduces": [
+        "deduplication store"
+      ]
+    },
+    {
+      "id": "s-same-order",
+      "title": "The same order, in two messages",
+      "md": "Your handler now copes with a message that comes back. Recall the other double: the checkout misses the queue's reply and sends again. Now order 5120's points arrive as **two messages**, `m-1` and `m-2`, with the same order, reader and 10 points.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-key-name",
+        "form": "pick",
+        "prompt_md": "What should the `done` table hold, so that Nia still gets 10 points for this order, and 10 for her next?",
+        "spec": {
+          "options": [
+            {
+              "md": "The id of the message, as it does now",
+              "why_md": "`m-1` and `m-2` differ, so both pass, and she gets 20.",
+              "id": "a"
+            },
+            {
+              "md": "Order and action: `points:5120`",
+              "why_md": "Yes. Both messages ask for the same thing, and now they name it alike.",
+              "correct": true,
+              "id": "b"
+            },
+            {
+              "md": "The reader's number: `7`",
+              "why_md": "Her next order would find the note and give her nothing.",
+              "id": "c"
+            },
+            {
+              "md": "The points given: `10`",
+              "why_md": "Every later award of 10 would look done already.",
+              "id": "d"
+            }
+          ]
+        }
+      },
+      "after_md": "A message id names one message. The **work** has a name of its own: *the points for order 5120*. That name is an **idempotency key**: one for each thing that must happen once, the same every time it is tried, whichever message asks.\n\nThe browser's key for one tap on Buy was the same idea.\n\nThat settles everything that stays in your own database: **one commit for the work and the note, and the note named after the work.** A program that takes messages and copes with repeats this way is an **idempotent consumer**. What one commit cannot reach is a machine that isn't yours.",
+      "introduces": [
+        "idempotency key",
+        "idempotent consumer"
+      ]
+    },
+    {
+      "id": "s-charge",
+      "title": "Now charge the card",
+      "layout": "wide",
+      "sitting": {
+        "title": "When the work is on another machine",
+        "recap_md": "The note and the work commit together, and the note is named after the work."
+      },
+      "md": "Here is the job that began all this: charge Nia 299 for order 5120, then mark the order paid. Your points handler saved its work and its note in one `commit`. Can one `commit` save this job too?\n\nNo. The money moves on the card company's machine, and no rollback of yours brings it back. So the other side has to remember. This company does: `card.charge(amount, key=...)` makes no second charge for a key it has already seen.\n\n**Run `charger.py` first and find the rows that charge twice. Then mend `handle`** until every row says *charged 1 time* and *paid*.",
+      "blocks": [
+        {
+          "type": "code_cell",
+          "id": "cc-charge",
+          "lang": "python",
+          "file": "charger.py",
+          "code": "def handle(db, card, message):\n    row = db.execute(\n        \"SELECT status FROM orders WHERE order_id=?\",\n        (message[\"order\"],)).fetchone()\n    if row[0] == \"paid\":\n        return\n    card.charge(message[\"amount\"])\n    db.execute(\n        \"UPDATE orders SET status='paid' WHERE order_id=?\",\n        (message[\"order\"],))\n    db.commit()\n\n\nimport charge_cuts\ncharge_cuts.run(handle)",
+          "given": [
+            {
+              "name": "shop.py",
+              "code": "\"\"\"A database, a card company, a queue and a power cut, made small.\"\"\"\nimport sqlite3\n\n\nclass PowerCut(BaseException):\n    pass\n\n\nclass Power:\n    \"\"\"The power goes just before call number `at`.\"\"\"\n    def __init__(self, at=None):\n        self.at, self.calls, self.off = at, [], False\n\n    def call(self, name):\n        if self.off:\n            raise PowerCut\n        self.calls.append(name)\n        if len(self.calls) == self.at:\n            self.off = True\n            raise PowerCut\n\n\ndef label(sql):\n    words = sql.replace(\"(\", \" \").split()\n    verb = words[0].upper()\n    for i, word in enumerate(words):\n        if word.upper() in (\"FROM\", \"INTO\", \"UPDATE\") and i + 1 < len(words):\n            return verb + \" \" + words[i + 1]\n    return verb\n\n\nclass Database:\n    \"\"\"Works like a sqlite3 connection.\"\"\"\n    def __init__(self, shop, real):\n        self.shop, self.real = shop, real\n\n    def execute(self, sql, args=()):\n        self.shop.power.call(label(sql))\n        return self.real.execute(sql, args)\n\n    def commit(self):\n        self.shop.power.call(\"commit\")\n        self.real.commit()\n\n    def __enter__(self):\n        return self\n\n    def __exit__(self, kind, *rest):\n        if kind is None:\n            self.commit()\n        else:\n            self.real.rollback()\n        return False\n\n\nclass Card:\n    \"\"\"The card company, another firm's machine. A charge with a key\n    it has seen is not made again.\"\"\"\n    def __init__(self, shop):\n        self.shop, self.charges, self.keys = shop, [], []\n        self.seen = set()\n\n    def charge(self, amount, key=None):\n        self.shop.power.call(\"card.charge\")\n        self.keys.append(key)\n        if key is None or key not in self.seen:\n            self.charges.append(amount)\n        if key is not None:\n            self.seen.add(key)\n\n\nclass Shop:\n    def __init__(self, points=100, orders=(5120,)):\n        real = sqlite3.connect(\":memory:\")\n        real.execute(\"CREATE TABLE points(reader INT PRIMARY KEY, total INT)\")\n        real.execute(\"INSERT INTO points VALUES (7, ?)\", (points,))\n        real.execute(\"CREATE TABLE done(message_id TEXT PRIMARY KEY)\")\n        real.execute(\"CREATE TABLE orders(order_id INT PRIMARY KEY, status TEXT)\")\n        for order in orders:\n            real.execute(\"INSERT INTO orders VALUES (?, 'pending')\", (order,))\n        real.commit()\n        self.db = Database(self, real)\n        self.card = Card(self)\n        self.power = Power()\n\n    def points(self):\n        return self.db.real.execute(\"SELECT total FROM points\").fetchone()[0]\n\n    def status(self, order=5120):\n        sql = \"SELECT status FROM orders WHERE order_id=?\"\n        return self.db.real.execute(sql, (order,)).fetchone()[0]\n\n\ndef attempt(shop, work, cut_at=None):\n    \"\"\"One hand-out of a message. What was not committed is lost.\"\"\"\n    shop.power = Power(cut_at)\n    try:\n        work()\n    except PowerCut:\n        return False\n    finally:\n        shop.db.real.rollback()\n    return True\n\n\ndef deliver(shop, work, cut_at=None):\n    \"\"\"The queue: hand the message out until the work finishes, then\n    once more, because the worker's \"done\" got lost on the way.\"\"\"\n    if not attempt(shop, work, cut_at):\n        attempt(shop, work)\n    attempt(shop, work)\n\n\ndef calls_of(work_on):\n    \"\"\"The calls a handler makes on a clean first hand-out.\"\"\"\n    shop = Shop()\n    attempt(shop, lambda: work_on(shop))\n    return shop.power.calls",
+              "note_md": "A database, a card company that knows keys, a queue and a power cut."
+            },
+            {
+              "name": "charge_cuts.py",
+              "code": "from shop import Shop, deliver, calls_of\n\nmessage = {\"id\": \"m-9\", \"order\": 5120, \"amount\": 299}\n\n\ndef work(shop, handle):\n    handle(shop.db, shop.card, message)\n\n\ndef run(handle):\n    moments = [(None, \"no power cut\")]\n    calls = calls_of(lambda shop: work(shop, handle))\n    nth = 0\n    for number, call in enumerate(calls, start=1):\n        if call == \"commit\" and calls.count(\"commit\") > 1:\n            nth += 1\n            call = [\"the 1st\", \"the 2nd\", \"the 3rd\"][min(nth, 3) - 1] + \" commit\"\n        if number > 1:  # before the first read: nothing has happened yet\n            moments.append((number, \"power cut before \" + call))\n    for cut, words in moments:\n        shop = Shop()\n        deliver(shop, lambda: work(shop, handle), cut)\n        n = len(shop.card.charges)\n        charged = f\"charged {n} time\" + (\"\" if n == 1 else \"s\")\n        print(f\"{words:<32} {charged:<16} {shop.status()}\")",
+              "note_md": "Hands your message out, cutting the power at each call in turn."
+            }
+          ],
+          "check": {
+            "tests": [
+              {
+                "id": "paid",
+                "name": "Charged, and marked paid",
+                "code": "from shop import Shop, deliver, attempt, calls_of\ndef msg(order=5120, mid=\"m-9\"):\n    return {\"id\": mid, \"order\": order, \"amount\": 299}\ndef runs(*messages, orders=(5120,)):\n    \"\"\"Cut the power at each call of the first message, then hand out the rest.\"\"\"\n    n = len(calls_of(lambda s: handle(s.db, s.card, messages[0])))\n    for cut in [None] + list(range(1, max(n, 4) + 1)):\n        shop = Shop(orders=orders)\n        for i, m in enumerate(messages):\n            deliver(shop, lambda: handle(shop.db, shop.card, m), cut if i == 0 else None)\n        yield shop\nfor shop in runs(msg()):\n    assert shop.status() == \"paid\" and len(shop.card.charges) >= 1\n",
+                "fail_md": "In one row the order ends without being charged and marked paid. Mark it paid only after `card.charge` has returned, and commit that."
+              },
+              {
+                "id": "key",
+                "name": "The card company is given a key",
+                "code": "from shop import Shop, deliver, attempt, calls_of\ndef msg(order=5120, mid=\"m-9\"):\n    return {\"id\": mid, \"order\": order, \"amount\": 299}\ndef runs(*messages, orders=(5120,)):\n    \"\"\"Cut the power at each call of the first message, then hand out the rest.\"\"\"\n    n = len(calls_of(lambda s: handle(s.db, s.card, messages[0])))\n    for cut in [None] + list(range(1, max(n, 4) + 1)):\n        shop = Shop(orders=orders)\n        for i, m in enumerate(messages):\n            deliver(shop, lambda: handle(shop.db, shop.card, m), cut if i == 0 else None)\n        yield shop\nfor shop in runs(msg()):\n    assert shop.card.keys and None not in shop.card.keys\n",
+                "fail_md": "`card.charge` is still called with no `key`, so the company takes every call for a new payment. Give it one: `card.charge(amount, key=...)`. What should two attempts at this charge have in common?"
+              },
+              {
+                "id": "same",
+                "name": "Every attempt sends the same key",
+                "code": "from shop import Shop, deliver, attempt, calls_of\ndef msg(order=5120, mid=\"m-9\"):\n    return {\"id\": mid, \"order\": order, \"amount\": 299}\ndef runs(*messages, orders=(5120,)):\n    \"\"\"Cut the power at each call of the first message, then hand out the rest.\"\"\"\n    n = len(calls_of(lambda s: handle(s.db, s.card, messages[0])))\n    for cut in [None] + list(range(1, max(n, 4) + 1)):\n        shop = Shop(orders=orders)\n        for i, m in enumerate(messages):\n            deliver(shop, lambda: handle(shop.db, shop.card, m), cut if i == 0 else None)\n        yield shop\nfor shop in runs(msg()):\n    assert len(set(shop.card.keys)) == 1\n",
+                "fail_md": "The second attempt sent a different key from the first, so the company saw two payments. A key made new inside the function (a random one) is new every time. Build it from what stays the same when the message comes back."
+              },
+              {
+                "id": "two-orders",
+                "name": "Another order is charged too",
+                "code": "from shop import Shop, deliver, attempt, calls_of\ndef msg(order=5120, mid=\"m-9\"):\n    return {\"id\": mid, \"order\": order, \"amount\": 299}\ndef runs(*messages, orders=(5120,)):\n    \"\"\"Cut the power at each call of the first message, then hand out the rest.\"\"\"\n    n = len(calls_of(lambda s: handle(s.db, s.card, messages[0])))\n    for cut in [None] + list(range(1, max(n, 4) + 1)):\n        shop = Shop(orders=orders)\n        for i, m in enumerate(messages):\n            deliver(shop, lambda: handle(shop.db, shop.card, m), cut if i == 0 else None)\n        yield shop\nshop = Shop(orders=(5120, 5121))\nfor m in (msg(5120, \"m-9\"), msg(5121, \"m-10\")):\n    deliver(shop, lambda: handle(shop.db, shop.card, m))\nassert len(shop.card.charges) == 2 and shop.status(5121) == \"paid\"\n",
+                "fail_md": "Order 5121 was not charged: your key is the same for two different orders, so the company took the second for a repeat of the first. The key must say which order it pays."
+              },
+              {
+                "id": "sent-twice",
+                "name": "The checkout sends the order twice",
+                "code": "from shop import Shop, deliver, attempt, calls_of\ndef msg(order=5120, mid=\"m-9\"):\n    return {\"id\": mid, \"order\": order, \"amount\": 299}\ndef runs(*messages, orders=(5120,)):\n    \"\"\"Cut the power at each call of the first message, then hand out the rest.\"\"\"\n    n = len(calls_of(lambda s: handle(s.db, s.card, messages[0])))\n    for cut in [None] + list(range(1, max(n, 4) + 1)):\n        shop = Shop(orders=orders)\n        for i, m in enumerate(messages):\n            deliver(shop, lambda: handle(shop.db, shop.card, m), cut if i == 0 else None)\n        yield shop\nn = len(calls_of(lambda s: handle(s.db, s.card, msg())))\nfor cut in [None] + list(range(1, max(n, 4) + 1)):\n    shop = Shop()\n    first = lambda: handle(shop.db, shop.card, msg(5120, \"m-9\"))\n    attempt(shop, first, cut)\n    deliver(shop, lambda: handle(shop.db, shop.card, msg(5120, \"m-10\")))\n    deliver(shop, first)\n    assert len(shop.card.charges) == 1\n",
+                "fail_md": "The checkout lost a reply and sent order 5120 twice, as two messages with two ids. A key built from the message differs between them. The thing that must happen once is paying for the order."
+              }
+            ],
+            "errors": [
+              {
+                "error": "IntegrityError",
+                "md": "The note is already there, so this hand-out has been done before. Look first, or use `INSERT OR IGNORE` and return when `rowcount` is 0."
+              },
+              {
+                "error": "ProgrammingError",
+                "md": "The values for the `?` marks go in a tuple, and a tuple of one needs its comma: `(message[\"id\"],)`."
+              },
+              {
+                "error": "OperationalError",
+                "md": "SQLite could not read the statement or find the name. The tables are `points(reader, total)`, `done(message_id)` and `orders(order_id, status)`."
+              },
+              {
+                "error": "KeyError",
+                "md": "A message is a dictionary with `id`, `order`, and `reader` and `points` or `amount`. Check the spelling in the brackets."
+              },
+              {
+                "error": "NameError",
+                "md": "Python does not know a name your function uses. A module, such as `uuid`, needs its `import` line."
+              }
+            ]
+          },
+          "solution": "def handle(db, card, message):\n    row = db.execute(\n        \"SELECT status FROM orders WHERE order_id=?\",\n        (message[\"order\"],)).fetchone()\n    if row[0] == \"paid\":\n        return\n    card.charge(message[\"amount\"],\n                key=f\"charge:{message['order']}\")\n    db.execute(\n        \"UPDATE orders SET status='paid' WHERE order_id=?\",\n        (message[\"order\"],))\n    db.commit()\n\n\nimport charge_cuts\ncharge_cuts.run(handle)",
+          "hints": [
+            "In the rows that charge twice, what had already happened when the power went?",
+            "A key lets the company know a second request is the same payment. What is the same in every attempt, and different for another order?",
+            "`card.charge(message[\"amount\"], key=f\"charge:{message['order']}\")`"
+          ],
+          "success_md": "One charge every night. The request can be sent any number of times, because the company that moves the money keeps the note."
+        }
+      ]
+    },
+    {
+      "id": "s-who-makes-it",
+      "title": "Who makes the key",
+      "md": "A key must be the **same** for every attempt at one thing, and **different** for two things. So it is made by whoever decides that the thing is to happen, at the moment of deciding.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Where a key comes from",
+          "columns": [
+            "The thing",
+            "The key",
+            "Made by"
+          ],
+          "rows": [
+            [
+              "one tap on Buy",
+              "a random one, kept for every resend",
+              "Nia's browser, at the tap"
+            ],
+            [
+              "charging order 5120",
+              "`charge:5120`",
+              "the worker, from the order"
+            ],
+            [
+              "a random key inside the handler",
+              "new on each attempt",
+              "never: each attempt looks new"
+            ],
+            [
+              "the message id",
+              "new for a second send",
+              "not enough: two messages, two keys"
+            ],
+            [
+              "giving the money back for order 5120",
+              "`refund:5120`",
+              "the worker, from the order"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "The last row is why the action is part of the name. Nia returns the book, and the money must go back once. Send `charge:5120` again and the company takes the refund for a repeat of the charge, so no money moves. Make a fresh random key, and a repeated job refunds her twice. Order 5120 can be charged and later refunded, and these are two things with two names."
+        }
+      ]
+    },
+    {
+      "id": "s-still-going",
+      "title": "The first copy is still working",
+      "layout": "wide",
+      "md": "The card company is slow, worker 3's lease runs out, and worker 9 is handed the same job while worker 3 is still waiting. A note written only at the end is not there yet, so a look for *done* finds nothing for either of them. The card company's key stops a second charge. Bookbay's own records need the same care, so a worker first writes a row that says **working**, commits it, and only then calls.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-working-row",
+          "kind": "sequence",
+          "title": "The second worker finds a row saying working",
+          "alt": "Worker 3 writes a working row and calls the card company. Worker 9 attempts the same row, is refused, and leaves the job.",
+          "spec": {
+            "participants": [
+              {
+                "id": "a",
+                "label": "Worker 3"
+              },
+              {
+                "id": "b",
+                "label": "Worker 9"
+              },
+              {
+                "id": "d",
+                "label": "Database"
+              },
+              {
+                "id": "c",
+                "label": "Card company"
+              }
+            ],
+            "messages": [
+              {
+                "from": "a",
+                "label": "insert: working",
+                "to": "d"
+              },
+              {
+                "from": "a",
+                "label": "charge 299, keyed",
+                "to": "c"
+              },
+              {
+                "from": "b",
+                "label": "insert: working",
+                "to": "d"
+              },
+              {
+                "from": "d",
+                "label": "refused",
+                "to": "b"
+              },
+              {
+                "from": "c",
+                "label": "charged",
+                "to": "a"
+              },
+              {
+                "from": "a",
+                "label": "mark done",
+                "to": "d"
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "**Worker 9 does not tell the queue *done*.** Nobody knows yet that the charge will go through. If worker 9 said done and worker 3 then died, the queue would have thrown the job away and nobody would ever charge. So worker 9 leaves the job alone, its lease runs out, and it comes back later."
+        }
+      ]
+    },
+    {
+      "id": "s-row-says",
+      "title": "What the row tells a worker",
+      "md": "So whoever picks up the charge first reads the row under `charge:5120`, and what it says decides.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "What a worker finds under `charge:5120`",
+          "columns": [
+            "The row says",
+            "So it"
+          ],
+          "rows": [
+            [
+              "nothing",
+              "writes *working* and goes on"
+            ],
+            [
+              "*done*",
+              "says done to the queue: nothing left to do"
+            ],
+            [
+              "*working*, written a moment ago",
+              "leaves the job alone"
+            ],
+            [
+              "*working*, older than the card call can last",
+              "takes over, with the same key"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "This is not the note-first mistake: the row says *working*, not *done*, and it goes stale with age. Taking over is safe here because the company knows the key. Without that, an old *working* row would mean *go and ask what happened*."
+        }
+      ]
+    },
+    {
+      "id": "s-how-long",
+      "title": "How long to remember",
+      "md": "Keys cost little. At Bookbay's 8 orders a second, one key an order for a day is 691,200 rows, about 69 MB at 100 bytes each.\n\nBut the card company forgets too. Suppose it keeps keys for 24 hours. (Stripe says that it removes keys once they are at least 24 hours old, and then treats a reused key as new.)\n\nNow a bad Monday. The company charges order 5120, the worker dies before marking it paid, and the job goes on failing until it is put aside in a pile. On Thursday somebody sends the pile through again.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-thursday",
+        "form": "pick",
+        "prompt_md": "The order still says unpaid. What happens to Nia on Thursday?",
+        "spec": {
+          "options": [
+            {
+              "md": "Nothing: the key is still `charge:5120`",
+              "why_md": "The key is the same. The company no longer has it on record.",
+              "id": "a"
+            },
+            {
+              "md": "She pays the same 299 a second time",
+              "why_md": "Yes. To the company it is a key it has never seen.",
+              "correct": true,
+              "id": "b"
+            },
+            {
+              "md": "The job is refused for being too old",
+              "why_md": "Nothing refuses old jobs unless you build that.",
+              "id": "c"
+            },
+            {
+              "md": "The order is marked paid with no new charge",
+              "why_md": "Your handler can't know that the first charge worked.",
+              "id": "d"
+            }
+          ]
+        }
+      },
+      "after_md": "So **keep your own keys longer than anything can still try again**, and that includes a person with a pile on a Thursday. Where the other side forgets sooner than that, ask it before you act: *do you already have a charge for order 5120?*"
+    },
+    {
+      "id": "s-no-key",
+      "title": "When nobody takes a key",
+      "md": "Many mail and text companies take no key, so nobody on the other side remembers. You are back at the choice of at-least-once or at-most-once, and you make it for each message: **send, then note** (may send twice), or **note, then send** (may never send).",
+      "turn": {
+        "type": "turn",
+        "id": "tn-mail-sort",
+        "form": "sort",
+        "prompt_md": "Which order do you choose for each?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "send",
+              "label": "Send, then note: a second one is better than none"
+            },
+            {
+              "id": "note",
+              "label": "Note, then send: none is better than a second"
+            }
+          ],
+          "items": [
+            {
+              "id": "i1",
+              "md": "The receipt for Nia's payment",
+              "bucket": "send",
+              "why_md": "She needs one. Two are a small nuisance."
+            },
+            {
+              "id": "i2",
+              "md": "*Your sign-in email was changed*, a warning",
+              "bucket": "send",
+              "why_md": "A lost warning hides a theft. A repeat costs little."
+            },
+            {
+              "id": "i3",
+              "md": "*One hour left in the sale*, to 200,000 readers",
+              "bucket": "note",
+              "why_md": "A late second copy annoys thousands, and one missed mail matters little."
+            },
+            {
+              "id": "i4",
+              "md": "The weekly *books you may like* mail",
+              "bucket": "note",
+              "why_md": "Nobody waits for it. Twice looks careless."
+            }
+          ]
+        }
+      },
+      "after_md": "With no key on the other side you pick which mistake to live with, one message at a time. Ask which you would rather explain to the reader: that it came twice, or that it never came."
+    },
+    {
+      "id": "s-say-design",
+      "title": "One tap, one charge, the whole way",
+      "md": "Put it together, as you would at a whiteboard. Nia taps **Buy** once, the reply is slow, the queue redelivers, a worker dies.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-design",
+        "form": "open",
+        "prompt_md": "How do you make sure she is charged once? Walk from the tap to the card company.",
+        "spec": {
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "The browser makes one key per tap, sent on every resend, stored under a unique constraint"
+            },
+            {
+              "id": "r2",
+              "md": "The job names the work, such as charge and the order, and gives that key to the card company"
+            },
+            {
+              "id": "r3",
+              "md": "Bookbay's own note of done commits with the change it records"
+            },
+            {
+              "id": "r4",
+              "md": "Says what a second copy meets while the first is still working"
+            },
+            {
+              "id": "r5",
+              "md": "Keeps keys longer than anything can retry, or asks the company first"
+            }
+          ],
+          "model_md": "The browser makes a key at the tap and resends it; the order is stored with it, unique, so a resend finds it. The checkout queues *charge 5120*. The worker records a *working* row under `charge:5120`, passes that key to the card company, then marks the order paid and the row done in one commit. A second copy finds the row and waits. Keys are kept past any replay; older than the company's memory, ask it first.",
+          "pushback": {
+            "md": "The card company was down for two days and the jobs sat in a pile. You are about to replay them. What do you check first?",
+            "model_md": "How long the company keeps keys. The first attempts may have charged before failing, so for older jobs ask whether a charge exists for the order before charging again."
+          }
+        }
+      },
+      "after_md": "One job can still beat all of this: one that fails **every** time, such as a name the mail template can't draw. *Dead-letter queues and poison messages* takes it out of the line, and your keys are what make it safe to send back."
+    }
+  ],
+  "recap": {
+    "ask": "A message may come twice, and a worker may die anywhere. What makes the effect happen once?",
+    "points": [
+      "In your database, commit the note and the work together, with the note named after the work.",
+      "On another machine, send a key that stays the same on every attempt, and let that side remember.",
+      "Keep keys longer than anything can still retry. With no key, choose between a possible loss and a possible repeat."
+    ],
+    "pitfall": "A look in a done table, followed by the work and the note in separate commits."
+  },
+  "deeper": [
+    {
+      "title": "A header with a name, and a draft standard",
+      "md": "For web requests the key often travels in an `Idempotency-Key` header. It is an IETF **draft**, not a finished standard: it suggests `409` while the first request is still running, and `422` when the same key arrives with a different body."
+    },
+    {
+      "title": "What Stripe stores",
+      "md": "Stripe compares a repeat's parameters with the first request's and errors if they differ. For its older API it saves the first result, including a `500` error, so asking again with the same key returns that error again."
+    },
+    {
+      "title": "In PostgreSQL",
+      "md": "The same pattern is one transaction: `INSERT ... ON CONFLICT DO NOTHING` into the table of done work, and go on only if a row went in."
+    }
+  ],
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "A second worker meeting a job still in progress is about the order of writes and calls."
+  },
+  "exit_ticket": [
+    "sd-idempotency-keys/exit-1",
+    "sd-idempotency-keys/exit-2",
+    "sd-idempotency-keys/exit-3"
   ],
   "depth_threads": [
     {
@@ -432,59 +787,107 @@
       "status": "stub"
     }
   ],
-  "schema": "adhy.topic/2",
-  "id": "sd-idempotency-keys",
-  "version": 1,
-  "title": "Idempotency keys and idempotent consumers",
-  "size": "standard",
-  "est_min": 28,
-  "kcs": [
+  "anticipated_doubts": [
     {
-      "id": "kc-idem-key-client-generated",
-      "version": 1,
-      "statement": "The client generates a unique idempotency key per logical operation and resends the same key on every retry; the server stores key → result and returns the stored result for a repeat instead of executing again."
+      "id": "d-key-who",
+      "beat": "b-lesson",
+      "question": "Does the browser or the server make the key?",
+      "match": [
+        "who creates the key",
+        "client or server",
+        "who makes the key"
+      ],
+      "answer_md": "Whoever decides that the thing is to happen, before the first attempt. For a tap on Buy that is the browser: a key the server invents would travel in the reply, and the reply is what gets lost.",
+      "deeper_md": "A worker can make its key from the order and the action, which is the same every time.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Who can send it again",
+        "md": "A browser holds k1 before it tries and sends it again after a timeout.",
+        "verify": {
+          "id": "q-br-key-who",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-idem-key-client-generated"
+          ],
+          "prompt_md": "A reply is lost. Which key lets the retry be recognised?",
+          "options": [
+            {
+              "id": "a",
+              "md": "One the server sends back in its reply",
+              "correct": false,
+              "why_md": "That reply is the one that was lost."
+            },
+            {
+              "id": "b",
+              "md": "One made before the first try",
+              "correct": true,
+              "why_md": "Right: the sender still has it."
+            },
+            {
+              "id": "c",
+              "md": "A new one made for the retry",
+              "correct": false,
+              "why_md": "A new key looks like new work."
+            }
+          ]
+        }
+      }
     },
     {
-      "id": "kc-idem-key-atomic-ttl",
-      "version": 1,
-      "statement": "The server must record the idempotency key and perform the side effect in the same transaction, otherwise a crash between them re-opens the duplicate window; stored keys expire after a TTL longer than the client's retry horizon."
-    },
-    {
-      "id": "kc-idempotent-consumer",
-      "version": 1,
-      "statement": "An idempotent consumer records each processed message id in the same transaction as the message's business effect and skips ids already recorded; when the effect is external (a card charge, an SMS) and cannot share that transaction, local deduplication alone cannot guarantee it happens once, so the external system must enforce idempotency, for example by accepting an idempotency key."
+      "id": "d-key-concurrent",
+      "beat": "b-lesson",
+      "question": "What if two copies arrive at the same time?",
+      "match": [
+        "same time",
+        "concurrent",
+        "two workers"
+      ],
+      "answer_md": "Both can pass a look. A unique key lets only one of them insert its row, and the other is refused and leaves the job for later.",
+      "deeper_md": "The database decides at the insert, not at the look.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Insert decides",
+        "md": "Both try to insert charge:5120; one gets in, one is refused.",
+        "verify": {
+          "id": "q-br-key-concurrent",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-idem-key-atomic-ttl"
+          ],
+          "prompt_md": "What stops two workers both writing the *working* row?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Each worker looks first and finds nothing there",
+              "correct": false,
+              "why_md": "Both can look before either writes."
+            },
+            {
+              "id": "b",
+              "md": "The key is unique in the table",
+              "correct": true,
+              "why_md": "Right: only one insert gets in."
+            },
+            {
+              "id": "c",
+              "md": "The queue never hands a job out twice",
+              "correct": false,
+              "why_md": "It does, when a lease runs out."
+            }
+          ]
+        }
+      }
     }
   ],
-  "mode_hint": "code",
-  "requires": [
-    "sd-idempotency",
-    "sd-delivery-guarantees"
-  ],
-  "suggests": [
-    "sd-relational-acid"
-  ],
-  "confusable_with": [
-    "sd-idempotency"
-  ],
-  "introduces": [
-    "idempotency key",
-    "idempotent consumer",
-    "deduplication store"
-  ],
-  "uses": [
-    "idempotency",
-    "retries",
-    "exactly-once processing",
-    "transaction",
-    "time to live"
-  ],
   "problem_ideas": [
-    "Write handle_payment(key, amount, store) that charges once and returns the cached result on repeats",
-    "Write an idempotent consumer that applies balance-change messages exactly once given duplicate and replayed message ids, updating the balance and the processed-id set in one atomic step",
-    "Clients retry for up to 24 h at 2,000 payments/s: how many keys does the store hold and how much memory at 100 B each?",
-    "Two retries with the same key arrive concurrently: what must the store do (in-progress state)?",
-    "Same key but a different amount in the second request: what should the API return?",
-    "Failure story: a consumer sends an SMS, then crashes before recording the message id—why does the user get two texts, and what must the SMS provider support to prevent it?"
+    "Mend a handler so that no power cut adds or loses anything",
+    "Choose the key for a charge and for its refund, and say who makes each",
+    "Walk one tap on Buy to one charge, with a lost reply, a redelivery and a dead worker",
+    "Two copies of one job are at work at once: say what each may do",
+    "Decide how long to keep keys when failed jobs can be replayed days later",
+    "Pick send-then-note or note-then-send for each message a company without keys will send"
   ],
   "sources": [
     {
@@ -500,16 +903,11 @@
       "entry": "tradeoffs/tradeoffs"
     }
   ],
-  "mode": "code",
-  "exit_ticket": [
-    "sd-idempotency-keys/exit-1",
-    "sd-idempotency-keys/exit-2",
-    "sd-idempotency-keys/exit-3"
-  ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-idempotency-keys"
+    "origin": "static",
+    "job": "sd-u17-build-sd-idempotency-keys",
+    "note": "Rebuilt as a screen lesson from design.md and the lead's build message."
   },
   "parts": [
     {
@@ -524,272 +922,746 @@
             "kc-idem-key-atomic-ttl",
             "kc-idempotent-consumer"
           ],
-          "est_minutes": 25,
+          "est_minutes": 23,
           "blocks": [
             {
-              "id": "blk-sd-idempotency-keys-hook-01",
-              "block": {
-                "type": "prose",
-                "md": "A wallet app sends \"pay \\$20 to Sam\". The request times out, so the app sends it again. The server had already taken \\$20 from the balance before the timeout. A plain retry would take \\$20 a second time. How can the server tell a retry from a second, real payment?"
-              }
-            },
-            {
-              "id": "blk-sd-idempotency-keys-hook-02",
+              "id": "blk-sd-idempotency-keys-recall-01",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-tell-retry",
+                "id": "tn-recall-rollback",
                 "form": "pick",
-                "prompt_md": "How can the server tell a retry from a new payment?",
+                "prompt_md": "In *Relational databases, ACID and transactions*, a program sends an `UPDATE`, and dies before it sends `COMMIT`. What is left?",
                 "spec": {
                   "options": [
                     {
-                      "id": "a",
-                      "md": "Same amount to the same person within a minute means a retry",
-                      "why_md": "That would block two real \\$20 payments to Sam a minute apart. Amount and time cannot show what the user meant.",
-                      "misconception": "mc-idem-match-on-content"
+                      "md": "The change, since the statement had run",
+                      "why_md": "Running is not saving. Nothing counts until the commit.",
+                      "id": "a"
                     },
                     {
-                      "id": "b",
-                      "md": "The app puts a unique ID on the payment and repeats it on every retry",
+                      "md": "Nothing: the change is taken back",
+                      "why_md": "Yes. Without a commit it never counted.",
                       "correct": true,
-                      "why_md": "A repeat of the same ID can only be a retry, and a new payment gets a new ID."
+                      "id": "b"
                     },
                     {
-                      "id": "c",
-                      "md": "The app never retries and asks the user to check",
-                      "why_md": "That is safe but turns every timeout into manual work. Retries are normal, so the server must make them safe."
+                      "md": "Half of the change, on the rows it reached",
+                      "why_md": "All of a transaction counts, or none of it.",
+                      "id": "c"
                     }
                   ]
                 },
-                "explain_md": "The ID names the operation, not its content. The same ID again means the same operation, so the server answers from its record instead of acting again."
+                "explain_md": "Nothing counts before the commit."
               }
             },
             {
-              "id": "blk-sd-idempotency-keys-hook-03",
+              "id": "blk-sd-idempotency-keys-careful-01",
               "block": {
                 "type": "prose",
-                "md": "An **idempotency key** is a unique ID a client repeats on every retry, so the server returns the stored result instead of acting twice. An **idempotent consumer** skips any message id it has already recorded."
+                "title": "A handler that looks careful",
+                "md": "Nia's order earns her 10 points. A worker is handed `{\"id\": \"m-1\", \"order\": 5120, \"reader\": 7, \"points\": 10}`, and its handler notes in a table, `done`, what it has dealt with. (Bookbay and every figure here are invented.)\n\n`cuts.py` plays the queue and the power. Each row it prints is a new night, with the power cut at another moment and the message handed out again."
               }
             },
             {
-              "id": "blk-sd-idempotency-keys-retry-reuses-key-01",
+              "id": "blk-sd-idempotency-keys-careful-11",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-look",
+                "lang": "python",
+                "file": "handler.py",
+                "code": "def handle(db, message):\n    seen = db.execute(\n        \"SELECT 1 FROM done WHERE message_id=?\",\n        (message[\"id\"],)).fetchone()\n    if seen:\n        return\n    db.execute(\n        \"UPDATE points SET total=total+? WHERE reader=?\",\n        (message[\"points\"], message[\"reader\"]))\n    db.commit()\n    db.execute(\"INSERT INTO done VALUES (?)\",\n               (message[\"id\"],))\n    db.commit()\n\n\nimport cuts\ncuts.run(handle)",
+                "given": [
+                  {
+                    "name": "shop.py",
+                    "code": "\"\"\"A database, a card company, a queue and a power cut, made small.\"\"\"\nimport sqlite3\n\n\nclass PowerCut(BaseException):\n    pass\n\n\nclass Power:\n    \"\"\"The power goes just before call number `at`.\"\"\"\n    def __init__(self, at=None):\n        self.at, self.calls, self.off = at, [], False\n\n    def call(self, name):\n        if self.off:\n            raise PowerCut\n        self.calls.append(name)\n        if len(self.calls) == self.at:\n            self.off = True\n            raise PowerCut\n\n\ndef label(sql):\n    words = sql.replace(\"(\", \" \").split()\n    verb = words[0].upper()\n    for i, word in enumerate(words):\n        if word.upper() in (\"FROM\", \"INTO\", \"UPDATE\") and i + 1 < len(words):\n            return verb + \" \" + words[i + 1]\n    return verb\n\n\nclass Database:\n    \"\"\"Works like a sqlite3 connection.\"\"\"\n    def __init__(self, shop, real):\n        self.shop, self.real = shop, real\n\n    def execute(self, sql, args=()):\n        self.shop.power.call(label(sql))\n        return self.real.execute(sql, args)\n\n    def commit(self):\n        self.shop.power.call(\"commit\")\n        self.real.commit()\n\n    def __enter__(self):\n        return self\n\n    def __exit__(self, kind, *rest):\n        if kind is None:\n            self.commit()\n        else:\n            self.real.rollback()\n        return False\n\n\nclass Card:\n    \"\"\"The card company, another firm's machine. A charge with a key\n    it has seen is not made again.\"\"\"\n    def __init__(self, shop):\n        self.shop, self.charges, self.keys = shop, [], []\n        self.seen = set()\n\n    def charge(self, amount, key=None):\n        self.shop.power.call(\"card.charge\")\n        self.keys.append(key)\n        if key is None or key not in self.seen:\n            self.charges.append(amount)\n        if key is not None:\n            self.seen.add(key)\n\n\nclass Shop:\n    def __init__(self, points=100, orders=(5120,)):\n        real = sqlite3.connect(\":memory:\")\n        real.execute(\"CREATE TABLE points(reader INT PRIMARY KEY, total INT)\")\n        real.execute(\"INSERT INTO points VALUES (7, ?)\", (points,))\n        real.execute(\"CREATE TABLE done(message_id TEXT PRIMARY KEY)\")\n        real.execute(\"CREATE TABLE orders(order_id INT PRIMARY KEY, status TEXT)\")\n        for order in orders:\n            real.execute(\"INSERT INTO orders VALUES (?, 'pending')\", (order,))\n        real.commit()\n        self.db = Database(self, real)\n        self.card = Card(self)\n        self.power = Power()\n\n    def points(self):\n        return self.db.real.execute(\"SELECT total FROM points\").fetchone()[0]\n\n    def status(self, order=5120):\n        sql = \"SELECT status FROM orders WHERE order_id=?\"\n        return self.db.real.execute(sql, (order,)).fetchone()[0]\n\n\ndef attempt(shop, work, cut_at=None):\n    \"\"\"One hand-out of a message. What was not committed is lost.\"\"\"\n    shop.power = Power(cut_at)\n    try:\n        work()\n    except PowerCut:\n        return False\n    finally:\n        shop.db.real.rollback()\n    return True\n\n\ndef deliver(shop, work, cut_at=None):\n    \"\"\"The queue: hand the message out until the work finishes, then\n    once more, because the worker's \"done\" got lost on the way.\"\"\"\n    if not attempt(shop, work, cut_at):\n        attempt(shop, work)\n    attempt(shop, work)\n\n\ndef calls_of(work_on):\n    \"\"\"The calls a handler makes on a clean first hand-out.\"\"\"\n    shop = Shop()\n    attempt(shop, lambda: work_on(shop))\n    return shop.power.calls",
+                    "note_md": "A database, a card company that knows keys, a queue and a power cut."
+                  },
+                  {
+                    "name": "cuts.py",
+                    "code": "from shop import Shop, deliver, calls_of\n\nmessage = {\"id\": \"m-1\", \"order\": 5120, \"reader\": 7, \"points\": 10}\n\n\ndef work(shop, handle):\n    handle(shop.db, message)\n\n\ndef run(handle):\n    moments = [(None, \"no power cut\")]\n    calls = calls_of(lambda shop: work(shop, handle))\n    nth = 0\n    for number, call in enumerate(calls, start=1):\n        if call == \"commit\" and calls.count(\"commit\") > 1:\n            nth += 1\n            call = [\"the 1st\", \"the 2nd\", \"the 3rd\"][min(nth, 3) - 1] + \" commit\"\n        if number > 1:  # before the first read: nothing has happened yet\n            moments.append((number, \"power cut before \" + call))\n    for cut, words in moments:\n        shop = Shop()\n        deliver(shop, lambda: work(shop, handle), cut)\n        print(f\"{words:<32} ends with {shop.points()}\")",
+                    "note_md": "Hands your message out, cutting the power at each call in turn."
+                  }
+                ],
+                "readonly": true
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-careful-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-careful",
+                "form": "pick",
+                "prompt_md": "Nia starts with 100 points. Before you press **Run**: what can she end with?",
+                "spec": {
+                  "options": [
+                    {
+                      "md": "Always 110, since it looks in `done` first",
+                      "why_md": "The look helps only if the note is there when the next copy comes. Run it and see.",
+                      "id": "a"
+                    },
+                    {
+                      "md": "110, or 120 on some nights",
+                      "why_md": "Yes. Look for what had been saved, on the nights that go wrong.",
+                      "correct": true,
+                      "id": "b"
+                    },
+                    {
+                      "md": "110, or 100 on some nights",
+                      "why_md": "The queue keeps handing out until the function finishes, so the points do get added. Run it and see.",
+                      "id": "c"
+                    }
+                  ]
+                },
+                "explain_md": "The points are saved first, and the note after them."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-careful-04",
               "block": {
                 "type": "prose",
-                "title": "A retry reuses the same key",
-                "md": "The app generates a random unique key, k1, for this one payment. The balance starts at \\$100.\n\n1. **First try.** The server has no record of k1. It saves k1 as *pending*, takes \\$20, marks k1 *paid* and replies. The reply is lost.\n2. **Retry.** Same key k1. The server finds it and returns \"paid\". The balance stays \\$80."
+                "md": "In *Idempotency and safe retries* the award's own row was the note. One table like `done` can serve every kind of job. `db` is a database connection, used as in *Relational databases, ACID and transactions*."
               }
             },
             {
-              "id": "blk-sd-idempotency-keys-retry-reuses-key-02",
+              "id": "blk-sd-idempotency-keys-mend-01",
+              "block": {
+                "type": "prose",
+                "title": "Mend it",
+                "md": "Some nights end at 120. On those nights the first `commit` had happened, so the points were saved, and the note in `done` was not yet. The next hand-out looked, found nothing, and added again.\n\n**Change `handle` so that every row ends with 110.** Then press **Run** and read the table."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-mend-11",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-points",
+                "lang": "python",
+                "file": "handler.py",
+                "code": "def handle(db, message):\n    seen = db.execute(\n        \"SELECT 1 FROM done WHERE message_id=?\",\n        (message[\"id\"],)).fetchone()\n    if seen:\n        return\n    db.execute(\n        \"UPDATE points SET total=total+? WHERE reader=?\",\n        (message[\"points\"], message[\"reader\"]))\n    db.commit()\n    db.execute(\"INSERT INTO done VALUES (?)\",\n               (message[\"id\"],))\n    db.commit()\n\n\nimport cuts\ncuts.run(handle)",
+                "given": [
+                  {
+                    "name": "shop.py",
+                    "code": "\"\"\"A database, a card company, a queue and a power cut, made small.\"\"\"\nimport sqlite3\n\n\nclass PowerCut(BaseException):\n    pass\n\n\nclass Power:\n    \"\"\"The power goes just before call number `at`.\"\"\"\n    def __init__(self, at=None):\n        self.at, self.calls, self.off = at, [], False\n\n    def call(self, name):\n        if self.off:\n            raise PowerCut\n        self.calls.append(name)\n        if len(self.calls) == self.at:\n            self.off = True\n            raise PowerCut\n\n\ndef label(sql):\n    words = sql.replace(\"(\", \" \").split()\n    verb = words[0].upper()\n    for i, word in enumerate(words):\n        if word.upper() in (\"FROM\", \"INTO\", \"UPDATE\") and i + 1 < len(words):\n            return verb + \" \" + words[i + 1]\n    return verb\n\n\nclass Database:\n    \"\"\"Works like a sqlite3 connection.\"\"\"\n    def __init__(self, shop, real):\n        self.shop, self.real = shop, real\n\n    def execute(self, sql, args=()):\n        self.shop.power.call(label(sql))\n        return self.real.execute(sql, args)\n\n    def commit(self):\n        self.shop.power.call(\"commit\")\n        self.real.commit()\n\n    def __enter__(self):\n        return self\n\n    def __exit__(self, kind, *rest):\n        if kind is None:\n            self.commit()\n        else:\n            self.real.rollback()\n        return False\n\n\nclass Card:\n    \"\"\"The card company, another firm's machine. A charge with a key\n    it has seen is not made again.\"\"\"\n    def __init__(self, shop):\n        self.shop, self.charges, self.keys = shop, [], []\n        self.seen = set()\n\n    def charge(self, amount, key=None):\n        self.shop.power.call(\"card.charge\")\n        self.keys.append(key)\n        if key is None or key not in self.seen:\n            self.charges.append(amount)\n        if key is not None:\n            self.seen.add(key)\n\n\nclass Shop:\n    def __init__(self, points=100, orders=(5120,)):\n        real = sqlite3.connect(\":memory:\")\n        real.execute(\"CREATE TABLE points(reader INT PRIMARY KEY, total INT)\")\n        real.execute(\"INSERT INTO points VALUES (7, ?)\", (points,))\n        real.execute(\"CREATE TABLE done(message_id TEXT PRIMARY KEY)\")\n        real.execute(\"CREATE TABLE orders(order_id INT PRIMARY KEY, status TEXT)\")\n        for order in orders:\n            real.execute(\"INSERT INTO orders VALUES (?, 'pending')\", (order,))\n        real.commit()\n        self.db = Database(self, real)\n        self.card = Card(self)\n        self.power = Power()\n\n    def points(self):\n        return self.db.real.execute(\"SELECT total FROM points\").fetchone()[0]\n\n    def status(self, order=5120):\n        sql = \"SELECT status FROM orders WHERE order_id=?\"\n        return self.db.real.execute(sql, (order,)).fetchone()[0]\n\n\ndef attempt(shop, work, cut_at=None):\n    \"\"\"One hand-out of a message. What was not committed is lost.\"\"\"\n    shop.power = Power(cut_at)\n    try:\n        work()\n    except PowerCut:\n        return False\n    finally:\n        shop.db.real.rollback()\n    return True\n\n\ndef deliver(shop, work, cut_at=None):\n    \"\"\"The queue: hand the message out until the work finishes, then\n    once more, because the worker's \"done\" got lost on the way.\"\"\"\n    if not attempt(shop, work, cut_at):\n        attempt(shop, work)\n    attempt(shop, work)\n\n\ndef calls_of(work_on):\n    \"\"\"The calls a handler makes on a clean first hand-out.\"\"\"\n    shop = Shop()\n    attempt(shop, lambda: work_on(shop))\n    return shop.power.calls",
+                    "note_md": "A database, a card company that knows keys, a queue and a power cut."
+                  },
+                  {
+                    "name": "cuts.py",
+                    "code": "from shop import Shop, deliver, calls_of\n\nmessage = {\"id\": \"m-1\", \"order\": 5120, \"reader\": 7, \"points\": 10}\n\n\ndef work(shop, handle):\n    handle(shop.db, message)\n\n\ndef run(handle):\n    moments = [(None, \"no power cut\")]\n    calls = calls_of(lambda shop: work(shop, handle))\n    nth = 0\n    for number, call in enumerate(calls, start=1):\n        if call == \"commit\" and calls.count(\"commit\") > 1:\n            nth += 1\n            call = [\"the 1st\", \"the 2nd\", \"the 3rd\"][min(nth, 3) - 1] + \" commit\"\n        if number > 1:  # before the first read: nothing has happened yet\n            moments.append((number, \"power cut before \" + call))\n    for cut, words in moments:\n        shop = Shop()\n        deliver(shop, lambda: work(shop, handle), cut)\n        print(f\"{words:<32} ends with {shop.points()}\")",
+                    "note_md": "Hands your message out, cutting the power at each call in turn."
+                  }
+                ],
+                "check": {
+                  "tests": [
+                    {
+                      "id": "saves",
+                      "name": "The points are added and kept",
+                      "code": "from shop import Shop, deliver, attempt, calls_of\nM = {\"id\": \"m-1\", \"order\": 5120, \"reader\": 7, \"points\": 10}\ndef endings(msg=M, start=100):\n    work = lambda shop: handle(shop.db, msg)\n    n = len(calls_of(work)) if start == 100 else 0\n    out = []\n    for cut in [None] + list(range(1, max(n, 8) + 1)):\n        shop = Shop(points=start)\n        deliver(shop, lambda: work(shop), cut)\n        out.append(shop.points())\n    return out\nshop = Shop()\nattempt(shop, lambda: handle(shop.db, M))\nassert shop.points() == 110\n",
+                      "fail_md": "One hand-out, no power cut, and the reader does not end with 110. What you do not `db.commit()` is thrown away when the worker says done, and each message should add its points exactly once."
+                    },
+                    {
+                      "id": "again",
+                      "name": "A second hand-out adds nothing",
+                      "code": "from shop import Shop, deliver, attempt, calls_of\nM = {\"id\": \"m-1\", \"order\": 5120, \"reader\": 7, \"points\": 10}\ndef endings(msg=M, start=100):\n    work = lambda shop: handle(shop.db, msg)\n    n = len(calls_of(work)) if start == 100 else 0\n    out = []\n    for cut in [None] + list(range(1, max(n, 8) + 1)):\n        shop = Shop(points=start)\n        deliver(shop, lambda: work(shop), cut)\n        out.append(shop.points())\n    return out\nshop = Shop()\nfor _ in range(2):\n    attempt(shop, lambda: handle(shop.db, M))\nassert shop.points() == 110\n",
+                      "fail_md": "With the power on all the way, the same message handed out twice does not leave 110. The handler has to notice that it has done this one: keep the look in `done`, and put a note there."
+                    },
+                    {
+                      "id": "never-lost",
+                      "name": "No cut loses the points",
+                      "code": "from shop import Shop, deliver, attempt, calls_of\nM = {\"id\": \"m-1\", \"order\": 5120, \"reader\": 7, \"points\": 10}\ndef endings(msg=M, start=100):\n    work = lambda shop: handle(shop.db, msg)\n    n = len(calls_of(work)) if start == 100 else 0\n    out = []\n    for cut in [None] + list(range(1, max(n, 8) + 1)):\n        shop = Shop(points=start)\n        deliver(shop, lambda: work(shop), cut)\n        out.append(shop.points())\n    return out\nassert min(endings()) >= 110\n",
+                      "fail_md": "One row of the table ends at 100. The note in `done` was saved and the points were not, so every later hand-out sees the note and returns. The note must not count before the points do."
+                    },
+                    {
+                      "id": "never-twice",
+                      "name": "No cut adds them twice",
+                      "code": "from shop import Shop, deliver, attempt, calls_of\nM = {\"id\": \"m-1\", \"order\": 5120, \"reader\": 7, \"points\": 10}\ndef endings(msg=M, start=100):\n    work = lambda shop: handle(shop.db, msg)\n    n = len(calls_of(work)) if start == 100 else 0\n    out = []\n    for cut in [None] + list(range(1, max(n, 8) + 1)):\n        shop = Shop(points=start)\n        deliver(shop, lambda: work(shop), cut)\n        out.append(shop.points())\n    return out\nassert max(endings()) <= 110\n",
+                      "fail_md": "One row still ends at 120. The points were saved, the power went, and the note was not there yet, so the next hand-out added them again. Look at how many times your function commits."
+                    },
+                    {
+                      "id": "another",
+                      "name": "Another reader, another order",
+                      "code": "from shop import Shop, deliver, attempt, calls_of\nM = {\"id\": \"m-1\", \"order\": 5120, \"reader\": 7, \"points\": 10}\ndef endings(msg=M, start=100):\n    work = lambda shop: handle(shop.db, msg)\n    n = len(calls_of(work)) if start == 100 else 0\n    out = []\n    for cut in [None] + list(range(1, max(n, 8) + 1)):\n        shop = Shop(points=start)\n        deliver(shop, lambda: work(shop), cut)\n        out.append(shop.points())\n    return out\nshop = Shop(points=200)\nfor msg in ({\"id\": \"m-2\", \"order\": 5121, \"reader\": 7, \"points\": 25},\n            {\"id\": \"m-3\", \"order\": 5122, \"reader\": 7, \"points\": 5}):\n    for _ in range(2):\n        attempt(shop, lambda: handle(shop.db, msg))\nassert shop.points() == 230\n",
+                      "fail_md": "For a reader with 200 points and two other messages (25, then 5) the result should be 230. Take the reader, the points and the note from `message`, so that a new message is not mistaken for an old one."
+                    }
+                  ],
+                  "errors": [
+                    {
+                      "error": "IntegrityError",
+                      "md": "The note is already there, so this hand-out has been done before. Look first, or use `INSERT OR IGNORE` and return when `rowcount` is 0."
+                    },
+                    {
+                      "error": "ProgrammingError",
+                      "md": "The values for the `?` marks go in a tuple, and a tuple of one needs its comma: `(message[\"id\"],)`."
+                    },
+                    {
+                      "error": "OperationalError",
+                      "md": "SQLite could not read the statement or find the name. The tables are `points(reader, total)`, `done(message_id)` and `orders(order_id, status)`."
+                    },
+                    {
+                      "error": "KeyError",
+                      "md": "A message is a dictionary with `id`, `order`, and `reader` and `points` or `amount`. Check the spelling in the brackets."
+                    },
+                    {
+                      "error": "NameError",
+                      "md": "Python does not know a name your function uses. A module, such as `uuid`, needs its `import` line."
+                    }
+                  ]
+                },
+                "solution": "def handle(db, message):\n    seen = db.execute(\n        \"SELECT 1 FROM done WHERE message_id=?\",\n        (message[\"id\"],)).fetchone()\n    if seen:\n        return\n    db.execute(\n        \"UPDATE points SET total=total+? WHERE reader=?\",\n        (message[\"points\"], message[\"reader\"]))\n    db.execute(\"INSERT INTO done VALUES (?)\",\n               (message[\"id\"],))\n    db.commit()\n\n\nimport cuts\ncuts.run(handle)",
+                "hints": [
+                  "Find the moment when the database holds the points and not the note. What would have to change so that no such moment exists?",
+                  "*Relational databases, ACID and transactions*: statements committed together count together, or not at all.",
+                  "One `db.commit()`, after both the `UPDATE` and the `INSERT`."
+                ],
+                "success_md": "Every night ends at 110, whenever the power went. The points and the note are now saved together, or not at all."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-both-or-neither-01",
+              "block": {
+                "type": "prose",
+                "title": "Both, or neither",
+                "md": "The mended handler has one line fewer than the one you started with. It works because a power cut can now leave the database in only two states."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-both-or-neither-11",
+              "block": {
+                "type": "compare",
+                "title": "One commit for the points and the note",
+                "columns": [
+                  "The power goes",
+                  "The database holds",
+                  "The next hand-out"
+                ],
+                "rows": [
+                  [
+                    "before the commit",
+                    "neither",
+                    "does the work, once"
+                  ],
+                  [
+                    "after the commit",
+                    "both",
+                    "sees the note and returns"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-both-or-neither-12",
+              "block": {
+                "type": "prose",
+                "md": "There is no state with one and not the other. A transaction makes the note and the work one thing. (A table of such notes is often called a **deduplication store**.)\n\nMany people first try the other repair: **commit the note before the work**, so that no copy can ever add twice. Here is what that handler prints."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-both-or-neither-13",
+              "block": {
+                "type": "code",
+                "lang": "text",
+                "code": "no power cut                     ends with 110\npower cut before UPDATE points   ends with 100\npower cut before the 2nd commit  ends with 100",
+                "caption_md": "Real output of the note-first handler"
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-both-or-neither-14",
+              "block": {
+                "type": "prose",
+                "md": "Nobody adds twice, because on some nights nobody adds at all: the note says done, and the points never came. Two commits put you back in *At-most-once, at-least-once, exactly-once*: note first is at most once, work first is at least once. With one commit there is no *first*.\n\n*What if two workers hold the same message at the same moment?* Both can pass the look. But `message_id` is the table's primary key, so only one of the two inserts can commit, and the other's points are taken back with its note."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-same-order-01",
+              "block": {
+                "type": "prose",
+                "title": "The same order, in two messages",
+                "md": "Your handler now copes with a message that comes back. Recall the other double: the checkout misses the queue's reply and sends again. Now order 5120's points arrive as **two messages**, `m-1` and `m-2`, with the same order, reader and 10 points."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-same-order-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-key-name",
+                "form": "pick",
+                "prompt_md": "What should the `done` table hold, so that Nia still gets 10 points for this order, and 10 for her next?",
+                "spec": {
+                  "options": [
+                    {
+                      "md": "The id of the message, as it does now",
+                      "why_md": "`m-1` and `m-2` differ, so both pass, and she gets 20.",
+                      "id": "a"
+                    },
+                    {
+                      "md": "Order and action: `points:5120`",
+                      "why_md": "Yes. Both messages ask for the same thing, and now they name it alike.",
+                      "correct": true,
+                      "id": "b"
+                    },
+                    {
+                      "md": "The reader's number: `7`",
+                      "why_md": "Her next order would find the note and give her nothing.",
+                      "id": "c"
+                    },
+                    {
+                      "md": "The points given: `10`",
+                      "why_md": "Every later award of 10 would look done already.",
+                      "id": "d"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-same-order-04",
+              "block": {
+                "type": "prose",
+                "md": "A message id names one message. The **work** has a name of its own: *the points for order 5120*. That name is an **idempotency key**: one for each thing that must happen once, the same every time it is tried, whichever message asks.\n\nThe browser's key for one tap on Buy was the same idea.\n\nThat settles everything that stays in your own database: **one commit for the work and the note, and the note named after the work.** A program that takes messages and copes with repeats this way is an **idempotent consumer**. What one commit cannot reach is a machine that isn't yours."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-charge-01",
+              "block": {
+                "type": "prose",
+                "title": "Now charge the card",
+                "md": "Here is the job that began all this: charge Nia 299 for order 5120, then mark the order paid. Your points handler saved its work and its note in one `commit`. Can one `commit` save this job too?\n\nNo. The money moves on the card company's machine, and no rollback of yours brings it back. So the other side has to remember. This company does: `card.charge(amount, key=...)` makes no second charge for a key it has already seen.\n\n**Run `charger.py` first and find the rows that charge twice. Then mend `handle`** until every row says *charged 1 time* and *paid*."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-charge-11",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-charge",
+                "lang": "python",
+                "file": "charger.py",
+                "code": "def handle(db, card, message):\n    row = db.execute(\n        \"SELECT status FROM orders WHERE order_id=?\",\n        (message[\"order\"],)).fetchone()\n    if row[0] == \"paid\":\n        return\n    card.charge(message[\"amount\"])\n    db.execute(\n        \"UPDATE orders SET status='paid' WHERE order_id=?\",\n        (message[\"order\"],))\n    db.commit()\n\n\nimport charge_cuts\ncharge_cuts.run(handle)",
+                "given": [
+                  {
+                    "name": "shop.py",
+                    "code": "\"\"\"A database, a card company, a queue and a power cut, made small.\"\"\"\nimport sqlite3\n\n\nclass PowerCut(BaseException):\n    pass\n\n\nclass Power:\n    \"\"\"The power goes just before call number `at`.\"\"\"\n    def __init__(self, at=None):\n        self.at, self.calls, self.off = at, [], False\n\n    def call(self, name):\n        if self.off:\n            raise PowerCut\n        self.calls.append(name)\n        if len(self.calls) == self.at:\n            self.off = True\n            raise PowerCut\n\n\ndef label(sql):\n    words = sql.replace(\"(\", \" \").split()\n    verb = words[0].upper()\n    for i, word in enumerate(words):\n        if word.upper() in (\"FROM\", \"INTO\", \"UPDATE\") and i + 1 < len(words):\n            return verb + \" \" + words[i + 1]\n    return verb\n\n\nclass Database:\n    \"\"\"Works like a sqlite3 connection.\"\"\"\n    def __init__(self, shop, real):\n        self.shop, self.real = shop, real\n\n    def execute(self, sql, args=()):\n        self.shop.power.call(label(sql))\n        return self.real.execute(sql, args)\n\n    def commit(self):\n        self.shop.power.call(\"commit\")\n        self.real.commit()\n\n    def __enter__(self):\n        return self\n\n    def __exit__(self, kind, *rest):\n        if kind is None:\n            self.commit()\n        else:\n            self.real.rollback()\n        return False\n\n\nclass Card:\n    \"\"\"The card company, another firm's machine. A charge with a key\n    it has seen is not made again.\"\"\"\n    def __init__(self, shop):\n        self.shop, self.charges, self.keys = shop, [], []\n        self.seen = set()\n\n    def charge(self, amount, key=None):\n        self.shop.power.call(\"card.charge\")\n        self.keys.append(key)\n        if key is None or key not in self.seen:\n            self.charges.append(amount)\n        if key is not None:\n            self.seen.add(key)\n\n\nclass Shop:\n    def __init__(self, points=100, orders=(5120,)):\n        real = sqlite3.connect(\":memory:\")\n        real.execute(\"CREATE TABLE points(reader INT PRIMARY KEY, total INT)\")\n        real.execute(\"INSERT INTO points VALUES (7, ?)\", (points,))\n        real.execute(\"CREATE TABLE done(message_id TEXT PRIMARY KEY)\")\n        real.execute(\"CREATE TABLE orders(order_id INT PRIMARY KEY, status TEXT)\")\n        for order in orders:\n            real.execute(\"INSERT INTO orders VALUES (?, 'pending')\", (order,))\n        real.commit()\n        self.db = Database(self, real)\n        self.card = Card(self)\n        self.power = Power()\n\n    def points(self):\n        return self.db.real.execute(\"SELECT total FROM points\").fetchone()[0]\n\n    def status(self, order=5120):\n        sql = \"SELECT status FROM orders WHERE order_id=?\"\n        return self.db.real.execute(sql, (order,)).fetchone()[0]\n\n\ndef attempt(shop, work, cut_at=None):\n    \"\"\"One hand-out of a message. What was not committed is lost.\"\"\"\n    shop.power = Power(cut_at)\n    try:\n        work()\n    except PowerCut:\n        return False\n    finally:\n        shop.db.real.rollback()\n    return True\n\n\ndef deliver(shop, work, cut_at=None):\n    \"\"\"The queue: hand the message out until the work finishes, then\n    once more, because the worker's \"done\" got lost on the way.\"\"\"\n    if not attempt(shop, work, cut_at):\n        attempt(shop, work)\n    attempt(shop, work)\n\n\ndef calls_of(work_on):\n    \"\"\"The calls a handler makes on a clean first hand-out.\"\"\"\n    shop = Shop()\n    attempt(shop, lambda: work_on(shop))\n    return shop.power.calls",
+                    "note_md": "A database, a card company that knows keys, a queue and a power cut."
+                  },
+                  {
+                    "name": "charge_cuts.py",
+                    "code": "from shop import Shop, deliver, calls_of\n\nmessage = {\"id\": \"m-9\", \"order\": 5120, \"amount\": 299}\n\n\ndef work(shop, handle):\n    handle(shop.db, shop.card, message)\n\n\ndef run(handle):\n    moments = [(None, \"no power cut\")]\n    calls = calls_of(lambda shop: work(shop, handle))\n    nth = 0\n    for number, call in enumerate(calls, start=1):\n        if call == \"commit\" and calls.count(\"commit\") > 1:\n            nth += 1\n            call = [\"the 1st\", \"the 2nd\", \"the 3rd\"][min(nth, 3) - 1] + \" commit\"\n        if number > 1:  # before the first read: nothing has happened yet\n            moments.append((number, \"power cut before \" + call))\n    for cut, words in moments:\n        shop = Shop()\n        deliver(shop, lambda: work(shop, handle), cut)\n        n = len(shop.card.charges)\n        charged = f\"charged {n} time\" + (\"\" if n == 1 else \"s\")\n        print(f\"{words:<32} {charged:<16} {shop.status()}\")",
+                    "note_md": "Hands your message out, cutting the power at each call in turn."
+                  }
+                ],
+                "check": {
+                  "tests": [
+                    {
+                      "id": "paid",
+                      "name": "Charged, and marked paid",
+                      "code": "from shop import Shop, deliver, attempt, calls_of\ndef msg(order=5120, mid=\"m-9\"):\n    return {\"id\": mid, \"order\": order, \"amount\": 299}\ndef runs(*messages, orders=(5120,)):\n    \"\"\"Cut the power at each call of the first message, then hand out the rest.\"\"\"\n    n = len(calls_of(lambda s: handle(s.db, s.card, messages[0])))\n    for cut in [None] + list(range(1, max(n, 4) + 1)):\n        shop = Shop(orders=orders)\n        for i, m in enumerate(messages):\n            deliver(shop, lambda: handle(shop.db, shop.card, m), cut if i == 0 else None)\n        yield shop\nfor shop in runs(msg()):\n    assert shop.status() == \"paid\" and len(shop.card.charges) >= 1\n",
+                      "fail_md": "In one row the order ends without being charged and marked paid. Mark it paid only after `card.charge` has returned, and commit that."
+                    },
+                    {
+                      "id": "key",
+                      "name": "The card company is given a key",
+                      "code": "from shop import Shop, deliver, attempt, calls_of\ndef msg(order=5120, mid=\"m-9\"):\n    return {\"id\": mid, \"order\": order, \"amount\": 299}\ndef runs(*messages, orders=(5120,)):\n    \"\"\"Cut the power at each call of the first message, then hand out the rest.\"\"\"\n    n = len(calls_of(lambda s: handle(s.db, s.card, messages[0])))\n    for cut in [None] + list(range(1, max(n, 4) + 1)):\n        shop = Shop(orders=orders)\n        for i, m in enumerate(messages):\n            deliver(shop, lambda: handle(shop.db, shop.card, m), cut if i == 0 else None)\n        yield shop\nfor shop in runs(msg()):\n    assert shop.card.keys and None not in shop.card.keys\n",
+                      "fail_md": "`card.charge` is still called with no `key`, so the company takes every call for a new payment. Give it one: `card.charge(amount, key=...)`. What should two attempts at this charge have in common?"
+                    },
+                    {
+                      "id": "same",
+                      "name": "Every attempt sends the same key",
+                      "code": "from shop import Shop, deliver, attempt, calls_of\ndef msg(order=5120, mid=\"m-9\"):\n    return {\"id\": mid, \"order\": order, \"amount\": 299}\ndef runs(*messages, orders=(5120,)):\n    \"\"\"Cut the power at each call of the first message, then hand out the rest.\"\"\"\n    n = len(calls_of(lambda s: handle(s.db, s.card, messages[0])))\n    for cut in [None] + list(range(1, max(n, 4) + 1)):\n        shop = Shop(orders=orders)\n        for i, m in enumerate(messages):\n            deliver(shop, lambda: handle(shop.db, shop.card, m), cut if i == 0 else None)\n        yield shop\nfor shop in runs(msg()):\n    assert len(set(shop.card.keys)) == 1\n",
+                      "fail_md": "The second attempt sent a different key from the first, so the company saw two payments. A key made new inside the function (a random one) is new every time. Build it from what stays the same when the message comes back."
+                    },
+                    {
+                      "id": "two-orders",
+                      "name": "Another order is charged too",
+                      "code": "from shop import Shop, deliver, attempt, calls_of\ndef msg(order=5120, mid=\"m-9\"):\n    return {\"id\": mid, \"order\": order, \"amount\": 299}\ndef runs(*messages, orders=(5120,)):\n    \"\"\"Cut the power at each call of the first message, then hand out the rest.\"\"\"\n    n = len(calls_of(lambda s: handle(s.db, s.card, messages[0])))\n    for cut in [None] + list(range(1, max(n, 4) + 1)):\n        shop = Shop(orders=orders)\n        for i, m in enumerate(messages):\n            deliver(shop, lambda: handle(shop.db, shop.card, m), cut if i == 0 else None)\n        yield shop\nshop = Shop(orders=(5120, 5121))\nfor m in (msg(5120, \"m-9\"), msg(5121, \"m-10\")):\n    deliver(shop, lambda: handle(shop.db, shop.card, m))\nassert len(shop.card.charges) == 2 and shop.status(5121) == \"paid\"\n",
+                      "fail_md": "Order 5121 was not charged: your key is the same for two different orders, so the company took the second for a repeat of the first. The key must say which order it pays."
+                    },
+                    {
+                      "id": "sent-twice",
+                      "name": "The checkout sends the order twice",
+                      "code": "from shop import Shop, deliver, attempt, calls_of\ndef msg(order=5120, mid=\"m-9\"):\n    return {\"id\": mid, \"order\": order, \"amount\": 299}\ndef runs(*messages, orders=(5120,)):\n    \"\"\"Cut the power at each call of the first message, then hand out the rest.\"\"\"\n    n = len(calls_of(lambda s: handle(s.db, s.card, messages[0])))\n    for cut in [None] + list(range(1, max(n, 4) + 1)):\n        shop = Shop(orders=orders)\n        for i, m in enumerate(messages):\n            deliver(shop, lambda: handle(shop.db, shop.card, m), cut if i == 0 else None)\n        yield shop\nn = len(calls_of(lambda s: handle(s.db, s.card, msg())))\nfor cut in [None] + list(range(1, max(n, 4) + 1)):\n    shop = Shop()\n    first = lambda: handle(shop.db, shop.card, msg(5120, \"m-9\"))\n    attempt(shop, first, cut)\n    deliver(shop, lambda: handle(shop.db, shop.card, msg(5120, \"m-10\")))\n    deliver(shop, first)\n    assert len(shop.card.charges) == 1\n",
+                      "fail_md": "The checkout lost a reply and sent order 5120 twice, as two messages with two ids. A key built from the message differs between them. The thing that must happen once is paying for the order."
+                    }
+                  ],
+                  "errors": [
+                    {
+                      "error": "IntegrityError",
+                      "md": "The note is already there, so this hand-out has been done before. Look first, or use `INSERT OR IGNORE` and return when `rowcount` is 0."
+                    },
+                    {
+                      "error": "ProgrammingError",
+                      "md": "The values for the `?` marks go in a tuple, and a tuple of one needs its comma: `(message[\"id\"],)`."
+                    },
+                    {
+                      "error": "OperationalError",
+                      "md": "SQLite could not read the statement or find the name. The tables are `points(reader, total)`, `done(message_id)` and `orders(order_id, status)`."
+                    },
+                    {
+                      "error": "KeyError",
+                      "md": "A message is a dictionary with `id`, `order`, and `reader` and `points` or `amount`. Check the spelling in the brackets."
+                    },
+                    {
+                      "error": "NameError",
+                      "md": "Python does not know a name your function uses. A module, such as `uuid`, needs its `import` line."
+                    }
+                  ]
+                },
+                "solution": "def handle(db, card, message):\n    row = db.execute(\n        \"SELECT status FROM orders WHERE order_id=?\",\n        (message[\"order\"],)).fetchone()\n    if row[0] == \"paid\":\n        return\n    card.charge(message[\"amount\"],\n                key=f\"charge:{message['order']}\")\n    db.execute(\n        \"UPDATE orders SET status='paid' WHERE order_id=?\",\n        (message[\"order\"],))\n    db.commit()\n\n\nimport charge_cuts\ncharge_cuts.run(handle)",
+                "hints": [
+                  "In the rows that charge twice, what had already happened when the power went?",
+                  "A key lets the company know a second request is the same payment. What is the same in every attempt, and different for another order?",
+                  "`card.charge(message[\"amount\"], key=f\"charge:{message['order']}\")`"
+                ],
+                "success_md": "One charge every night. The request can be sent any number of times, because the company that moves the money keeps the note."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-who-makes-it-01",
+              "block": {
+                "type": "prose",
+                "title": "Who makes the key",
+                "md": "A key must be the **same** for every attempt at one thing, and **different** for two things. So it is made by whoever decides that the thing is to happen, at the moment of deciding."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-who-makes-it-11",
+              "block": {
+                "type": "compare",
+                "title": "Where a key comes from",
+                "columns": [
+                  "The thing",
+                  "The key",
+                  "Made by"
+                ],
+                "rows": [
+                  [
+                    "one tap on Buy",
+                    "a random one, kept for every resend",
+                    "Nia's browser, at the tap"
+                  ],
+                  [
+                    "charging order 5120",
+                    "`charge:5120`",
+                    "the worker, from the order"
+                  ],
+                  [
+                    "a random key inside the handler",
+                    "new on each attempt",
+                    "never: each attempt looks new"
+                  ],
+                  [
+                    "the message id",
+                    "new for a second send",
+                    "not enough: two messages, two keys"
+                  ],
+                  [
+                    "giving the money back for order 5120",
+                    "`refund:5120`",
+                    "the worker, from the order"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-who-makes-it-12",
+              "block": {
+                "type": "prose",
+                "md": "The last row is why the action is part of the name. Nia returns the book, and the money must go back once. Send `charge:5120` again and the company takes the refund for a repeat of the charge, so no money moves. Make a fresh random key, and a repeated job refunds her twice. Order 5120 can be charged and later refunded, and these are two things with two names."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-still-going-01",
+              "block": {
+                "type": "prose",
+                "title": "The first copy is still working",
+                "md": "The card company is slow, worker 3's lease runs out, and worker 9 is handed the same job while worker 3 is still waiting. A note written only at the end is not there yet, so a look for *done* finds nothing for either of them. The card company's key stops a second charge. Bookbay's own records need the same care, so a worker first writes a row that says **working**, commits it, and only then calls."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-still-going-11",
               "block": {
                 "type": "diagram",
-                "id": "dg-retry-same-key",
+                "id": "dg-working-row",
                 "kind": "sequence",
-                "title": "One payment, tried twice",
-                "alt": "The client sends a payment with key k1. The server saves k1 and debits 20, but its reply is lost. The client retries with k1, the server finds the saved result and returns paid without debiting again.",
+                "title": "The second worker finds a row saying working",
+                "alt": "Worker 3 writes a working row and calls the card company. Worker 9 attempts the same row, is refused, and leaves the job.",
                 "spec": {
                   "participants": [
                     {
+                      "id": "a",
+                      "label": "Worker 3"
+                    },
+                    {
+                      "id": "b",
+                      "label": "Worker 9"
+                    },
+                    {
+                      "id": "d",
+                      "label": "Database"
+                    },
+                    {
                       "id": "c",
-                      "label": "Client"
-                    },
-                    {
-                      "id": "s",
-                      "label": "Server"
-                    },
-                    {
-                      "id": "st",
-                      "label": "Store",
-                      "sub": "key and balance"
+                      "label": "Card company"
                     }
                   ],
                   "messages": [
                     {
+                      "from": "a",
+                      "label": "insert: working",
+                      "to": "d"
+                    },
+                    {
+                      "from": "a",
+                      "label": "charge 299, keyed",
+                      "to": "c"
+                    },
+                    {
+                      "from": "b",
+                      "label": "insert: working",
+                      "to": "d"
+                    },
+                    {
+                      "from": "d",
+                      "label": "refused",
+                      "to": "b"
+                    },
+                    {
                       "from": "c",
-                      "to": "s",
-                      "label": "pay 20, key k1",
-                      "step": 1
+                      "label": "charged",
+                      "to": "a"
                     },
                     {
-                      "from": "s",
-                      "to": "st",
-                      "label": "save k1, debit 20",
-                      "step": 1
-                    },
-                    {
-                      "from": "s",
-                      "to": "c",
-                      "kind": "reply",
-                      "label": "paid, reply lost",
-                      "step": 1
-                    },
-                    {
-                      "from": "c",
-                      "to": "s",
-                      "label": "retry, key k1",
-                      "step": 2
-                    },
-                    {
-                      "from": "s",
-                      "to": "st",
-                      "label": "look up k1",
-                      "step": 2
-                    },
-                    {
-                      "from": "st",
-                      "to": "s",
-                      "kind": "reply",
-                      "label": "found: paid",
-                      "step": 2
-                    },
-                    {
-                      "from": "s",
-                      "to": "c",
-                      "kind": "reply",
-                      "label": "paid, no debit",
-                      "step": 2
+                      "from": "a",
+                      "label": "mark done",
+                      "to": "d"
                     }
                   ]
                 }
               }
             },
             {
-              "id": "blk-sd-idempotency-keys-key-and-effect-together-01",
+              "id": "blk-sd-idempotency-keys-still-going-12",
               "block": {
                 "type": "prose",
-                "title": "Save the key and the effect together",
-                "md": "The server must record the key and apply the effect in one transaction: both happen or neither does. If it debited first and crashed before saving k1, the retry would find no key and debit again.\n\nKeys cannot be kept forever. Keep each for a TTL longer than the **retry horizon**, the longest time a client keeps retrying."
+                "md": "**Worker 9 does not tell the queue *done*.** Nobody knows yet that the charge will go through. If worker 9 said done and worker 3 then died, the queue would have thrown the job away and nobody would ever charge. So worker 9 leaves the job alone, its lease runs out, and it comes back later."
               }
             },
             {
-              "id": "blk-sd-idempotency-keys-key-and-effect-together-02",
-              "block": {
-                "type": "code",
-                "lang": "python",
-                "code": "import sqlite3\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"CREATE TABLE balance (amt INTEGER)\")\ndb.execute(\"INSERT INTO balance VALUES (100)\")\ndb.execute(\"CREATE TABLE keys (k TEXT PRIMARY KEY, result TEXT)\")\n\ndef pay(key, amount):\n    with db:  # one transaction\n        row = db.execute(\"SELECT result FROM keys WHERE k = ?\", (key,)).fetchone()\n        if row:\n            return row[0]\n        db.execute(\"UPDATE balance SET amt = amt - ?\", (amount,))\n        db.execute(\"INSERT INTO keys VALUES (?, 'paid')\", (key,))\n        return \"paid\"\n\nprint(pay(\"k1\", 20), pay(\"k1\", 20))\nprint(db.execute(\"SELECT amt FROM balance\").fetchone()[0])",
-                "caption_md": "The lookup, the debit and the key insert commit together or not at all."
-              }
-            },
-            {
-              "id": "blk-sd-idempotency-keys-consumer-skips-seen-ids-01",
+              "id": "blk-sd-idempotency-keys-row-says-01",
               "block": {
                 "type": "prose",
-                "title": "A consumer skips ids it has seen",
-                "md": "A queue can deliver a message twice. An **idempotent consumer** keeps a **deduplication store**: a table of processed message ids. It applies the message and records its id in one transaction, and skips any id already there.\n\nThat works only when the effect lives in the same database. A card charge or an SMS does not, so that service must enforce idempotency too, for example by accepting your key."
+                "title": "What the row tells a worker",
+                "md": "So whoever picks up the charge first reads the row under `charge:5120`, and what it says decides."
               }
             },
             {
-              "id": "blk-sd-idempotency-keys-consumer-skips-seen-ids-02",
+              "id": "blk-sd-idempotency-keys-row-says-11",
               "block": {
-                "type": "diagram",
-                "id": "dg-consumer-flow",
-                "kind": "flow",
-                "title": "One message, checked by id",
-                "alt": "A message arrives and the consumer checks the deduplication store. If the id is there, it skips the work. If not, it applies the effect and records the id in one transaction. Either way it then acknowledges.",
-                "spec": {
-                  "direction": "LR",
-                  "nodes": [
-                    {
-                      "id": "m",
-                      "label": "Message",
-                      "shape": "pill"
-                    },
-                    {
-                      "id": "q",
-                      "label": "Id recorded?"
-                    },
-                    {
-                      "id": "sk",
-                      "label": "Skip"
-                    },
-                    {
-                      "id": "ap",
-                      "label": "Apply and record"
-                    },
-                    {
-                      "id": "ack",
-                      "label": "Acknowledge",
-                      "shape": "pill"
-                    }
+                "type": "compare",
+                "title": "What a worker finds under `charge:5120`",
+                "columns": [
+                  "The row says",
+                  "So it"
+                ],
+                "rows": [
+                  [
+                    "nothing",
+                    "writes *working* and goes on"
                   ],
-                  "edges": [
-                    {
-                      "from": "m",
-                      "to": "q"
-                    },
-                    {
-                      "from": "q",
-                      "to": "sk",
-                      "label": "yes"
-                    },
-                    {
-                      "from": "q",
-                      "to": "ap",
-                      "label": "no"
-                    },
-                    {
-                      "from": "sk",
-                      "to": "ack"
-                    },
-                    {
-                      "from": "ap",
-                      "to": "ack"
-                    }
+                  [
+                    "*done*",
+                    "says done to the queue: nothing left to do"
+                  ],
+                  [
+                    "*working*, written a moment ago",
+                    "leaves the job alone"
+                  ],
+                  [
+                    "*working*, older than the card call can last",
+                    "takes over, with the same key"
                   ]
-                }
+                ]
               }
             },
             {
-              "id": "blk-sd-idempotency-keys-stop-the-double-text-01",
+              "id": "blk-sd-idempotency-keys-row-says-12",
               "block": {
                 "type": "prose",
-                "title": "Stop the double text",
-                "md": "A consumer sends an SMS, then crashes before it records the message id. The queue redelivers the message and the user gets two texts."
+                "md": "This is not the note-first mistake: the row says *working*, not *done*, and it goes stale with age. Taking over is safe here because the company knows the key. Without that, an old *working* row would mean *go and ask what happened*."
               }
             },
             {
-              "id": "blk-sd-idempotency-keys-stop-the-double-text-03",
+              "id": "blk-sd-idempotency-keys-how-long-01",
+              "block": {
+                "type": "prose",
+                "title": "How long to remember",
+                "md": "Keys cost little. At Bookbay's 8 orders a second, one key an order for a day is 691,200 rows, about 69 MB at 100 bytes each.\n\nBut the card company forgets too. Suppose it keeps keys for 24 hours. (Stripe says that it removes keys once they are at least 24 hours old, and then treats a reused key as new.)\n\nNow a bad Monday. The company charges order 5120, the worker dies before marking it paid, and the job goes on failing until it is put aside in a pile. On Thursday somebody sends the pile through again."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-how-long-03",
               "block": {
                 "type": "turn",
-                "id": "tn-fix-double-sms",
+                "id": "tn-thursday",
                 "form": "pick",
-                "prompt_md": "The SMS provider accepts idempotency keys. Which change makes the text go out once?",
+                "prompt_md": "The order still says unpaid. What happens to Nia on Thursday?",
                 "spec": {
                   "options": [
                     {
-                      "id": "a",
-                      "md": "Record the id before sending the SMS",
-                      "why_md": "A crash after recording but before sending loses the text. That swaps a duplicate for a missing message.",
-                      "misconception": "mc-idem-local-dedupe-covers-external"
+                      "md": "Nothing: the key is still `charge:5120`",
+                      "why_md": "The key is the same. The company no longer has it on record.",
+                      "id": "a"
                     },
                     {
-                      "id": "b",
-                      "md": "Send the SMS inside the database transaction",
-                      "why_md": "Rolling back the database cannot unsend a text. The provider sits outside that transaction.",
-                      "misconception": "mc-idem-local-dedupe-covers-external"
-                    },
-                    {
-                      "id": "c",
-                      "md": "Send the message id to the provider as the idempotency key",
+                      "md": "She pays the same 299 a second time",
+                      "why_md": "Yes. To the company it is a key it has never seen.",
                       "correct": true,
-                      "why_md": "On redelivery the provider sees the same key and sends one text."
+                      "id": "b"
+                    },
+                    {
+                      "md": "The job is refused for being too old",
+                      "why_md": "Nothing refuses old jobs unless you build that.",
+                      "id": "c"
+                    },
+                    {
+                      "md": "The order is marked paid with no new charge",
+                      "why_md": "Your handler can't know that the first charge worked.",
+                      "id": "d"
                     }
                   ]
-                },
-                "explain_md": "Only the provider knows whether it already sent the text. Given the message id as a key, it drops the repeat. This needs a provider that supports keys."
+                }
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-how-long-04",
+              "block": {
+                "type": "prose",
+                "md": "So **keep your own keys longer than anything can still try again**, and that includes a person with a pile on a Thursday. Where the other side forgets sooner than that, ask it before you act: *do you already have a charge for order 5120?*"
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-no-key-01",
+              "block": {
+                "type": "prose",
+                "title": "When nobody takes a key",
+                "md": "Many mail and text companies take no key, so nobody on the other side remembers. You are back at the choice of at-least-once or at-most-once, and you make it for each message: **send, then note** (may send twice), or **note, then send** (may never send)."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-no-key-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-mail-sort",
+                "form": "sort",
+                "prompt_md": "Which order do you choose for each?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "send",
+                      "label": "Send, then note: a second one is better than none"
+                    },
+                    {
+                      "id": "note",
+                      "label": "Note, then send: none is better than a second"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "i1",
+                      "md": "The receipt for Nia's payment",
+                      "bucket": "send",
+                      "why_md": "She needs one. Two are a small nuisance."
+                    },
+                    {
+                      "id": "i2",
+                      "md": "*Your sign-in email was changed*, a warning",
+                      "bucket": "send",
+                      "why_md": "A lost warning hides a theft. A repeat costs little."
+                    },
+                    {
+                      "id": "i3",
+                      "md": "*One hour left in the sale*, to 200,000 readers",
+                      "bucket": "note",
+                      "why_md": "A late second copy annoys thousands, and one missed mail matters little."
+                    },
+                    {
+                      "id": "i4",
+                      "md": "The weekly *books you may like* mail",
+                      "bucket": "note",
+                      "why_md": "Nobody waits for it. Twice looks careless."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-no-key-04",
+              "block": {
+                "type": "prose",
+                "md": "With no key on the other side you pick which mistake to live with, one message at a time. Ask which you would rather explain to the reader: that it came twice, or that it never came."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-say-design-01",
+              "block": {
+                "type": "prose",
+                "title": "One tap, one charge, the whole way",
+                "md": "Put it together, as you would at a whiteboard. Nia taps **Buy** once, the reply is slow, the queue redelivers, a worker dies."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-say-design-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-design",
+                "form": "open",
+                "prompt_md": "How do you make sure she is charged once? Walk from the tap to the card company.",
+                "spec": {
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "The browser makes one key per tap, sent on every resend, stored under a unique constraint"
+                    },
+                    {
+                      "id": "r2",
+                      "md": "The job names the work, such as charge and the order, and gives that key to the card company"
+                    },
+                    {
+                      "id": "r3",
+                      "md": "Bookbay's own note of done commits with the change it records"
+                    },
+                    {
+                      "id": "r4",
+                      "md": "Says what a second copy meets while the first is still working"
+                    },
+                    {
+                      "id": "r5",
+                      "md": "Keeps keys longer than anything can retry, or asks the company first"
+                    }
+                  ],
+                  "model_md": "The browser makes a key at the tap and resends it; the order is stored with it, unique, so a resend finds it. The checkout queues *charge 5120*. The worker records a *working* row under `charge:5120`, passes that key to the card company, then marks the order paid and the row done in one commit. A second copy finds the row and waits. Keys are kept past any replay; older than the company's memory, ask it first.",
+                  "pushback": {
+                    "md": "The card company was down for two days and the jobs sat in a pile. You are about to replay them. What do you check first?",
+                    "model_md": "How long the company keeps keys. The first attempts may have charged before failing, so for older jobs ask whether a charge exists for the order before charging again."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-say-design-04",
+              "block": {
+                "type": "prose",
+                "md": "One job can still beat all of this: one that fails **every** time, such as a name the mail template can't draw. *Dead-letter queues and poison messages* takes it out of the line, and your keys are what make it safe to send back."
               }
             },
             {
               "id": "blk-sd-idempotency-keys-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "A request arrives with a key the store has never seen. Is it a retry or a new operation?",
+                "ask": "A message may come twice, and a worker may die anywhere. What makes the effect happen once?",
                 "points": [
-                  "The client makes one key per operation and reuses it on every retry; the server returns the stored result.",
-                  "Commit the id with the effect, and keep ids longer than clients retry.",
-                  "An effect outside your database, such as an SMS, needs the outside service to enforce idempotency too."
+                  "In your database, commit the note and the work together, with the note named after the work.",
+                  "On another machine, send a key that stays the same on every attempt, and let that side remember.",
+                  "Keep keys longer than anything can still retry. With no key, choose between a possible loss and a possible repeat."
                 ],
-                "pitfall": "Do not check for the key and then act as two separate steps. A crash between them, or two retries at once, brings the duplicate back."
+                "pitfall": "A look in a done table, followed by the work and the note in separate commits."
               }
             },
             {
@@ -797,8 +1669,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Two retries at once, or a changed amount",
-                "md": "If two requests with the same key arrive together, only one may run. A primary key on the key makes the second insert fail. Some stores mark the key as in progress first, and the second request waits or gets a conflict error.\n\nIf the same key comes back with a different amount, that is a client bug. Reject it with an error response such as 422 instead of returning the old result."
+                "title": "A header with a name, and a draft standard",
+                "md": "For web requests the key often travels in an `Idempotency-Key` header. It is an IETF **draft**, not a finished standard: it suggests `409` while the first request is still running, and `422` when the same key arrives with a different body."
               }
             },
             {
@@ -806,8 +1678,17 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "How to say it in an interview",
-                "md": "Name what the key identifies (one operation), who creates it (the client, before the first try), where it is stored, and that the check and the effect commit together. Then name the gap: an outside call cannot join the transaction, so pass the key onward. Give the TTL a number: for 24 h of retries, keep keys for more than 24 h."
+                "title": "What Stripe stores",
+                "md": "Stripe compares a repeat's parameters with the first request's and errors if they differ. For its older API it saves the first result, including a `500` error, so asking again with the same key returns that error again."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-keys-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "In PostgreSQL",
+                "md": "The same pattern is one transaction: `INSERT ... ON CONFLICT DO NOTHING` into the table of done work, and go on only if a row went in."
               }
             }
           ]
