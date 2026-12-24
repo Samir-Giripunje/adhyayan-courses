@@ -1,43 +1,45 @@
 {
   "schema": "adhy.topic/2",
   "id": "sd-change-data-capture",
-  "version": 1,
+  "version": 2,
   "title": "Change data capture and the outbox pattern",
   "size": "standard",
-  "est_min": 28,
+  "est_min": 17,
   "kcs": [
     {
       "id": "kc-dual-write-problem",
-      "version": 1,
-      "statement": "A dual write (commit to the database, then publish an event) can leave the two out of sync, because a crash or failure between the two steps leaves one done without the other."
-    },
-    {
-      "id": "kc-cdc-reads-log",
-      "version": 1,
-      "statement": "Change data capture reads the database's transaction or replication log and emits each committed change as an event, so downstream systems (search index, caches, analytics) follow the database without the application writing twice."
+      "version": 2,
+      "statement": "A program that writes the database and then tells another system can stop between the two, and a change made without the program tells nobody at all."
     },
     {
       "id": "kc-transactional-outbox",
-      "version": 1,
-      "statement": "With a transactional outbox the service writes the business row and an event row in the same database transaction, and a relay (often CDC) publishes outbox rows, so an event exists if and only if the change committed."
+      "version": 2,
+      "statement": "With an outbox the row that says what happened is written in the same transaction as the change, and a relay sends it on. It covers every change the program makes and none that it doesn't."
+    },
+    {
+      "id": "kc-cdc-reads-log",
+      "version": 2,
+      "statement": "Change data capture reads the database's own list of committed changes, so another system hears of every one, however it was made. It reports rows, can repeat, needs a first full copy, and a stopped reader makes the database keep its log."
     }
   ],
-  "mode_hint": "quiz",
+  "mode_hint": "prediction",
+  "mode": "prediction",
   "requires": [
-    "sd-relational-acid",
-    "sd-event-streaming"
+    "sd-message-queues",
+    "sd-replication-leader-follower",
+    "sd-idempotency"
   ],
   "suggests": [
-    "sd-replication-leader-follower",
+    "sd-event-streaming",
     "sd-cache-invalidation-ttl"
   ],
   "confusable_with": [
     "sd-cqrs-event-sourcing"
   ],
   "introduces": [
-    "change data capture",
-    "dual write",
-    "transactional outbox"
+    "transactional outbox",
+    "trigger",
+    "change data capture"
   ],
   "uses": [
     "transaction",
@@ -45,13 +47,702 @@
     "event streaming",
     "cache invalidation"
   ],
+  "misconceptions": [
+    {
+      "id": "mc-outbox-sees-all",
+      "statement": "An outbox catches every change to the table, however it was made.",
+      "tags": [
+        "kc-transactional-outbox"
+      ]
+    },
+    {
+      "id": "mc-two-writes-fine",
+      "statement": "Writing the database and then telling another system is safe if both usually work.",
+      "tags": [
+        "kc-dual-write-problem"
+      ]
+    },
+    {
+      "id": "mc-cdc-exactly-once",
+      "statement": "Change data capture delivers each change exactly once.",
+      "tags": [
+        "kc-cdc-reads-log"
+      ]
+    },
+    {
+      "id": "mc-cdc-knows-why",
+      "statement": "Reading the log tells the listener why a row changed.",
+      "tags": [
+        "kc-cdc-reads-log"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "transactional outbox",
+      "md": "A table of messages written in the same transaction as the change, sent on by a relay."
+    },
+    {
+      "term": "change data capture",
+      "md": "CDC: taking each committed change from the database's own log and passing it on."
+    },
+    {
+      "term": "trigger",
+      "md": "A rule inside the database that runs on every change to a table."
+    }
+  ],
+  "format": "protocol-stepper",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-outbox",
+      "form": "pick",
+      "prompt_md": "In *Message queues and load leveling*, why was the job written in the same transaction as the order?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "So the queue service would answer the checkout faster",
+            "why_md": "Nothing here is about speed."
+          },
+          {
+            "id": "b",
+            "md": "So there could never be one without the other",
+            "why_md": "Yes. One transaction: both or neither.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "So the job would be sent exactly one time",
+            "why_md": "It can still be sent twice. It cannot be lost."
+          }
+        ]
+      },
+      "explain_md": "One transaction saves the order and its job together, so neither exists without the other."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-follower",
+      "form": "pick",
+      "prompt_md": "In *Replication and leader-follower setups*, how does a follower that was off for an hour catch up?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "It asks the leader for the list of changes after its place",
+            "why_md": "Yes. It keeps its place in the leader's list.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "It copies the whole database from the leader once again, to be sure",
+            "why_md": "Not needed while the leader still has the list."
+          },
+          {
+            "id": "c",
+            "md": "The programs send it the writes that it missed",
+            "why_md": "Programs write to the leader only."
+          }
+        ]
+      },
+      "explain_md": "A follower keeps its place in the leader's list of changes and asks for what comes after it."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-two-writes-once-more",
+      "title": "The search box shows last week's price",
+      "introduces": [
+        "transactional outbox"
+      ],
+      "md": "A reader searches Bookbay for *The Glass Orchard*. The result says **$18**. The book's own page says **$15**, and has said so since last week. (Bookbay and every figure here are invented.)\n\nThe search box is answered by a separate search service, with its own copy of the titles and prices, filed by words. So when a price changes, two places must hear of it.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "python",
+          "code": "database.set_price(book_id, 15)    # 1\nsearch.set_price(book_id, 15)      # 2"
+        },
+        {
+          "type": "prose",
+          "md": "You know what is wrong here: a stop between the two lines leaves the database at $15 and search at $18 **for ever**, and swapping them can leave search showing a price that was never saved. No transaction covers two places."
+        },
+        {
+          "type": "prose",
+          "md": "You know the cure too, from *Message queues and load leveling*: the **transactional outbox**, or outbox for short. The price change and a row saying *price of this book is now 15* are saved in one transaction. A relay reads the row, tells search, and deletes it only when search has confirmed. A stop at any moment leaves either nothing, or a row still waiting to be sent."
+        },
+        {
+          "type": "diagram",
+          "id": "dg-outbox-again",
+          "kind": "architecture",
+          "title": "One transaction, then a relay",
+          "alt": "The program writes the price and an outbox row in one transaction. A relay reads the outbox row and tells the search service.",
+          "spec": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "pg",
+                "type": "service",
+                "label": "Price program"
+              },
+              {
+                "id": "bk",
+                "type": "db",
+                "label": "books row"
+              },
+              {
+                "id": "ob",
+                "type": "db",
+                "label": "outbox row"
+              },
+              {
+                "id": "rl",
+                "type": "service",
+                "label": "Relay"
+              },
+              {
+                "id": "se",
+                "type": "service",
+                "label": "Search"
+              }
+            ],
+            "edges": [
+              {
+                "from": "pg",
+                "to": "bk",
+                "label": "write"
+              },
+              {
+                "from": "pg",
+                "to": "ob",
+                "label": "write"
+              },
+              {
+                "from": "rl",
+                "to": "ob",
+                "label": "read"
+              },
+              {
+                "from": "rl",
+                "to": "se",
+                "label": "set price"
+              }
+            ],
+            "zones": [
+              {
+                "label": "one transaction",
+                "nodes": [
+                  "bk",
+                  "ob"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "Bookbay builds this, and every price the program changes now reaches search."
+        }
+      ]
+    },
+    {
+      "id": "s-forty-prices",
+      "title": "Forty prices, fixed by hand",
+      "guess": true,
+      "md": "On Tuesday a publisher rings: forty of their books are priced a dollar too high. A colleague fixes them in one line, typed into the database console. The book pages show the new prices at once, or when their cached copies end.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "sql",
+          "code": "UPDATE books SET price = price - 1\nWHERE publisher = 'Larkspur';      -- 40 rows"
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-hand-fix",
+        "form": "pick",
+        "prompt_md": "The outbox and its relay are running as built. What will search show for those forty books on Wednesday?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "The new prices, as the relay picks up every row that was changed",
+              "why_md": "The relay reads the outbox table only. It never looks at books."
+            },
+            {
+              "id": "b",
+              "md": "The new prices, though an hour or so later than usual",
+              "why_md": "Nothing is queued to arrive late. There is no row to send."
+            },
+            {
+              "id": "c",
+              "md": "The old prices, as nothing wrote an outbox row for them",
+              "why_md": "Yes. The outbox is filled by the price program. The console never ran that program.",
+              "correct": true
+            },
+            {
+              "id": "d",
+              "md": "Errors, as the database now disagrees with the index",
+              "why_md": "Neither side compares them. Each just answers with what it has."
+            }
+          ]
+        },
+        "explain_md": "Ask who writes the outbox rows: the price program does, in its own transaction. The console runs no program of yours."
+      },
+      "after_md": "**The old prices, until somebody notices.** An outbox holds what a program remembered to write down. A change made any other way, by hand, by an older script, by another team's job, tells nobody.\n\n*Couldn't the database write the outbox row itself?* It can: a **trigger** is a rule inside the database that runs on every change to a table, however the change was made. For one or two tables that is a fair cure. You pay with extra work inside every write, and a rule to keep for each table. There is another way, which uses something the database writes anyway.",
+      "introduces": [
+        "trigger"
+      ]
+    },
+    {
+      "id": "s-read-the-list",
+      "title": "Read the list the database already writes",
+      "md": "Every committed change is already written, in order, in the database's **log**. It is how a follower stays right (*Replication and leader-follower setups*): it keeps its place in the list and asks for what comes next.\n\nSo let another program ask the same way. It is not a database and keeps no copy of the tables. It reads each change and passes it on. **Press Next** to follow the colleague's one line.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-cdc",
+          "kind": "sequence",
+          "title": "The console's change reaches search",
+          "alt": "A colleague sends an update to the database. The database commits it and writes it to its log. A change reader, keeping its place in the log, asks for what is new, receives the forty changes and tells the search service.",
+          "spec": {
+            "participants": [
+              {
+                "id": "co",
+                "label": "Colleague",
+                "type": "client"
+              },
+              {
+                "id": "db",
+                "label": "Database",
+                "type": "db"
+              },
+              {
+                "id": "cr",
+                "label": "Change reader",
+                "type": "service"
+              },
+              {
+                "id": "se",
+                "label": "Search",
+                "type": "service"
+              }
+            ],
+            "messages": [
+              {
+                "from": "co",
+                "label": "UPDATE, 40 rows",
+                "to": "db"
+              },
+              {
+                "from": "db",
+                "label": "commit: 40 lines in the log",
+                "kind": "note"
+              },
+              {
+                "from": "cr",
+                "label": "anything after line 8,210?",
+                "to": "db"
+              },
+              {
+                "from": "db",
+                "label": "lines 8,211 to 8,250",
+                "to": "cr",
+                "kind": "reply"
+              },
+              {
+                "from": "cr",
+                "label": "set 40 prices",
+                "to": "se",
+                "kind": "async"
+              },
+              {
+                "from": "cr",
+                "label": "my place is now 8,250",
+                "kind": "note"
+              }
+            ]
+          },
+          "start": 1
+        },
+        {
+          "type": "code",
+          "lang": "json",
+          "code": "{\"table\": \"books\", \"op\": \"update\",\n \"before\": {\"id\": 812, \"price\": 16},\n \"after\":  {\"id\": 812, \"price\": 15}}",
+          "caption_md": "One of the forty, as such a reader hands it on. Made up, in the usual shape."
+        },
+        {
+          "type": "prose",
+          "md": "Taking changes from the database's log like this is called **change data capture**, **CDC** for short. No program that writes prices has to change, and none can forget, because the log is written by the database itself. In PostgreSQL the reader's saved place is called a *replication slot*; at work a tool such as Debezium usually does the reading."
+        }
+      ],
+      "introduces": [
+        "change data capture"
+      ]
+    },
+    {
+      "id": "s-rows-not-reasons",
+      "title": "It says what changed, not why",
+      "md": "So why keep the outbox at all? Look at what each one tells the listener.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Two ways to tell search",
+          "columns": [
+            "",
+            "Outbox",
+            "Reading the log"
+          ],
+          "rows": [
+            [
+              "Who writes the message",
+              "your program, on purpose",
+              "the database, for every change"
+            ],
+            [
+              "It says",
+              "*order 5121 cancelled: out of stock*",
+              "*orders row 5121: status is now cancelled*"
+            ],
+            [
+              "A change by hand",
+              "missed",
+              "caught"
+            ],
+            [
+              "Listeners depend on",
+              "the fields you chose",
+              "your tables' columns"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "A log line knows that a status changed. It does not know whether the reader cancelled or the warehouse did, unless a column says so. And the columns are now read by someone else: rename `price` to `price_cents` for your own good reasons, and search stops understanding. It is the promise from *Publish/subscribe: one event, many consumers*, made by your table without anyone deciding to make it."
+        },
+        {
+          "type": "prose",
+          "md": "So use the log to keep **copies of data** in step, and an outbox to announce **things that happened** and need their reason. The two also combine: write events to the outbox table, and let the log reader carry that one table to the queue. Then nothing polls the table, and you still choose the words."
+        }
+      ]
+    },
+    {
+      "id": "s-the-first-copy",
+      "title": "A new index needs the old rows too",
+      "md": "Search is rebuilt with a new index, empty. The log does not go back to the first book Bookbay ever sold: the database throws old lines away. So the new index needs **two things**: a copy of every book as it is now, and then every change from a known point on.\n\nCopying a million books takes a while, and prices change while you copy.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-snapshot-order",
+        "form": "pick",
+        "prompt_md": "Which order of work leaves no change out?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Copy all the books, then read the log from when the copy ends",
+              "why_md": "A price that changes during the copy, after its book was copied, is in neither."
+            },
+            {
+              "id": "b",
+              "md": "Note the log's place, copy the books, then read on from that place",
+              "why_md": "Yes. Changes made during the copy are read again afterwards, and setting a price twice is harmless.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "Read the log while copying, and throw those changes away",
+              "why_md": "What was thrown away is exactly what the copy may have missed."
+            },
+            {
+              "id": "d",
+              "md": "Copy the books twice over, then read the log from when that ends",
+              "why_md": "The second copy has its own gap: whatever changes while it runs."
+            }
+          ]
+        }
+      },
+      "after_md": "**Note the place first.** Some changes then arrive twice, once in the copy and once from the log, which is why the reader's work must be **safe to repeat**: *set the price to 15*, never *take 1 off the price* (*Idempotency and safe retries*). The same covers a reader that crashes and starts again from its last saved place: such tools deliver each change **at least once**. \n\n*Doesn't an old change, read again after the copy, put the old price back?* For a moment it does. The newer change comes right behind it and puts it right, because one row's changes arrive in the order they were made."
+    },
+    {
+      "id": "s-the-reader-stops",
+      "title": "Friday evening, the reader stops",
+      "md": "The change reader crashes on Friday at 18:00, and nobody is on duty for it. The shop works. Search grows old quietly.\n\nSomething else grows. The database will not throw away log lines that the reader has not had. They stay on its disk until it asks for them.\n\nBookbay makes **600 writes a second**, about **1 KB** of log each. The disk has **100 GB** free.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-disk-full",
+        "form": "number",
+        "prompt_md": "About how many hours after 18:00 on Friday is the disk full? Count 1 GB as 1,000,000 KB.",
+        "spec": {
+          "typed": true,
+          "answer": 46,
+          "unit": "hours",
+          "rel_tolerance": 0.03,
+          "common_wrong": [
+            {
+              "value": 167,
+              "why_md": "That is thousands of seconds. Turn seconds into hours."
+            },
+            {
+              "value": 2778,
+              "why_md": "That is minutes. Divide once more by 60."
+            },
+            {
+              "value": 28,
+              "why_md": "Check the rate first: 600 writes of 1 KB each, every second."
+            }
+          ]
+        },
+        "explain_md": "600 KB a second is 0.6 MB a second. 100,000 MB ÷ 0.6 is about 167,000 s, or 46 hours."
+      },
+      "after_md": "**About 46 hours: Sunday, late afternoon.** A database with a full disk can't write, so **the shop stops taking orders because a search updater died**. PostgreSQL says it plainly of replication slots: they prevent removal of what they need *even when there is no connection using them*. So watch two things, how far behind the reader is and how much disk is free, and decide in advance the most you will keep. Past that limit you let the log go, and the reader must start again with a full copy."
+    },
+    {
+      "id": "s-three-copies",
+      "title": "Which keeper for which copy?",
+      "md": "You now have three ways to keep a second place right: **rebuild it on a clock**, as the ten best sellers were in *Denormalization and materialized views*; send an **event** through an **outbox**; or **read the log**. The simplest that meets the need is the right one.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-keepers",
+        "form": "sort",
+        "prompt_md": "How should each of these hear of changes?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "clock",
+              "label": "Rebuild on a clock"
+            },
+            {
+              "id": "outbox",
+              "label": "Event through an outbox"
+            },
+            {
+              "id": "log",
+              "label": "Read the log"
+            }
+          ],
+          "items": [
+            {
+              "id": "i1",
+              "md": "A morning report of yesterday's sales.",
+              "bucket": "clock",
+              "why_md": "A day old is what was asked. One nightly run does it."
+            },
+            {
+              "id": "i2",
+              "md": "Search: a new price within seconds. Staff sometimes fix prices by hand.",
+              "bucket": "log",
+              "why_md": "Hand fixes rule out an outbox, and seconds rule out a nightly run."
+            },
+            {
+              "id": "i3",
+              "md": "The warehouse must stop a cancelled order, and know who cancelled it.",
+              "bucket": "outbox",
+              "why_md": "Who and why are the program's knowledge. A changed row may not hold them."
+            },
+            {
+              "id": "i4",
+              "md": "Recommendations want their own copy of a million books, at most a minute old.",
+              "bucket": "log",
+              "why_md": "All the rows, soon: the log gives exactly that."
+            },
+            {
+              "id": "i5",
+              "md": "A thank-you mail for a reader's first order.",
+              "bucket": "outbox",
+              "why_md": "*First order* is a meaning the program knows and a row does not say."
+            },
+            {
+              "id": "i6",
+              "md": "The ten best sellers, at most an hour old.",
+              "bucket": "clock",
+              "why_md": "Recounting every half hour keeps that promise, with nothing that follows each sale."
+            }
+          ]
+        }
+      },
+      "after_md": "Every one of these is a copy made from the record, and every one needs somebody to keep it. Next comes *CQRS and event sourcing*, the names people give to all this copying, and a reader whose gift card says $4 when it should say $9."
+    }
+  ],
+  "recap": {
+    "ask": "A second system must hear of every change in your database. What can go wrong with 'write, then tell it'?",
+    "points": [
+      "Two writes can come apart; an outbox row in the same transaction cures that for changes your program makes.",
+      "Reading the log catches every committed change, reports rows rather than reasons, and can repeat.",
+      "A new copy needs: note the place, copy, read on. A stopped reader fills the database's disk."
+    ],
+    "pitfall": "Believing the outbox sees changes that no program of yours made."
+  },
+  "deeper": [
+    {
+      "title": "Deletes",
+      "md": "A deleted row appears in the log as a delete, so the copy can remove it too. A nightly rebuild gets this for free; a copy fed by 'the rows changed since yesterday' never hears of deletions at all."
+    },
+    {
+      "title": "Asking by timestamp",
+      "md": "A cheap cousin of reading the log: every minute, ask for rows whose `updated_at` is newer than last time. It misses deletions and intermediate values, and a change made by hand that doesn't touch `updated_at`. Often good enough for a report."
+    },
+    {
+      "title": "The queue in between",
+      "md": "The log reader usually puts changes onto a stream, and search, the cache cleaner and reports each read it at their own pace, as in *Event streaming, partitions and consumer groups*. Key each change by its row, so one row's changes stay in order."
+    },
+    {
+      "title": "The cache is a copy too",
+      "md": "The same reader can delete cached book records when rows change, including changes made by hand, which the program's own delete would miss."
+    }
+  ],
+  "exit_ticket": [
+    "sd-change-data-capture/exit-1",
+    "sd-change-data-capture/exit-2",
+    "sd-change-data-capture/exit-3"
+  ],
+  "depth_threads": [],
+  "anticipated_doubts": [
+    {
+      "id": "d-cdc-retry",
+      "beat": "b-lesson",
+      "question": "Why not just retry the second write until it works?",
+      "match": [
+        "retry",
+        "try again",
+        "why not retry"
+      ],
+      "answer_md": "A retry lives in the program's memory. If the program stops, nothing is left that says the second write is still owed.",
+      "deeper_md": "The outbox row keeps that fact in the database, where it survives a stop.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "In memory or on disk",
+        "md": "A retry loop forgets when the program dies. A row in the outbox is still there after the restart.",
+        "verify": {
+          "id": "q-br-retry-lost",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-dual-write-problem"
+          ],
+          "prompt_md": "The program crashes while retrying a call to search. What is left?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Nothing that says it is owed",
+              "correct": true,
+              "why_md": "Right: the retry was only in memory."
+            },
+            {
+              "id": "b",
+              "md": "A row in the database asking to be sent",
+              "correct": false,
+              "why_md": "Only an outbox would leave such a row."
+            },
+            {
+              "id": "c",
+              "md": "A queued retry that runs after the restart",
+              "correct": false,
+              "why_md": "Nothing was stored to queue."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-cdc-vs-outbox",
+      "beat": "b-lesson",
+      "question": "Does reading the log replace the outbox?",
+      "match": [
+        "replace outbox",
+        "outbox or cdc",
+        "do we still need"
+      ],
+      "answer_md": "Not for messages that need a reason. The log gives changed rows; an outbox message can say what happened and why.",
+      "deeper_md": "The two combine: write events to the outbox table and let the log reader carry that table.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Rows or events",
+        "md": "The log says an order's status is now cancelled. An outbox event can say it was cancelled because it was out of stock.",
+        "verify": {
+          "id": "q-br-reason",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-cdc-reads-log",
+            "kc-transactional-outbox"
+          ],
+          "prompt_md": "A team must be told why an order was cancelled. What should send it?",
+          "options": [
+            {
+              "id": "a",
+              "md": "An event the program writes",
+              "correct": true,
+              "why_md": "Right: only the program knows why."
+            },
+            {
+              "id": "b",
+              "md": "The database log, since every change is in it",
+              "correct": false,
+              "why_md": "The log holds rows, not reasons."
+            },
+            {
+              "id": "c",
+              "md": "A nightly copy of the orders table",
+              "correct": false,
+              "why_md": "A copy of rows holds no reason either."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-cdc-reader-down",
+      "beat": "b-lesson",
+      "question": "If the change reader stops, are changes lost?",
+      "match": [
+        "reader stops",
+        "changes lost",
+        "reader down"
+      ],
+      "answer_md": "Not while the database keeps its log for the reader. It holds the lines until the reader asks, which fills the disk.",
+      "deeper_md": "Set a limit on how much to keep, and rebuild the copy past it.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "A weekend without the reader",
+        "md": "At 0.6 MB a second the log grows about 2 GB an hour, so a 100 GB disk lasts about two days.",
+        "verify": {
+          "id": "q-br-stopped",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-cdc-reads-log"
+          ],
+          "prompt_md": "The change reader is stopped for a day. What does the database do with the log?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Keeps what it has not had",
+              "correct": true,
+              "why_md": "Right: and the disk fills."
+            },
+            {
+              "id": "b",
+              "md": "Throws the old lines away as it would for anyone",
+              "correct": false,
+              "why_md": "It holds them for this reader's saved place."
+            },
+            {
+              "id": "c",
+              "md": "Writes the changes to search itself",
+              "correct": false,
+              "why_md": "The database sends nothing to search."
+            }
+          ]
+        }
+      }
+    }
+  ],
   "problem_ideas": [
-    "Trace a crash between 'UPDATE price' and 'publish PriceChanged': what does the search index show?",
-    "Design keeping an Elasticsearch-style search index in sync with an orders table using CDC",
-    "Use CDC to invalidate cache entries: what does it fix that application-side invalidation misses?",
-    "The outbox relay publishes a row then crashes before marking it sent: what does the consumer see?",
-    "CDC emits 30,000 row changes/s from a 6-table schema: which partition key keeps per-row order?",
-    "Interviewer: 'why not just publish from the app after commit?'"
+    "Stop a program between two writes and say what each system then holds",
+    "Find which changes an outbox never hears of",
+    "Say why a count kept from a log comes out wrong after a crash",
+    "Order the copy and the log so that no change is left out",
+    "Find how long a disk lasts when the change reader stops",
+    "Choose between a nightly rebuild, an outbox and the log for a given copy"
   ],
   "sources": [
     {
@@ -59,5 +750,626 @@
       "entry": "asynchronous-communication/change-data-capture-cdc"
     }
   ],
-  "status": "stub"
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "sd-u19-build-sd-change-data-capture",
+    "note": "Rebuilt as a screen lesson from the adopted design and the build notes. The first-pass lesson is retired."
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Change data capture and the outbox pattern",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Change data capture and the outbox pattern",
+          "kcs": [
+            "kc-dual-write-problem",
+            "kc-transactional-outbox",
+            "kc-cdc-reads-log"
+          ],
+          "est_minutes": 14,
+          "blocks": [
+            {
+              "id": "blk-sd-change-data-capture-recall-01",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-outbox",
+                "form": "pick",
+                "prompt_md": "In *Message queues and load leveling*, why was the job written in the same transaction as the order?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "So the queue service would answer the checkout faster",
+                      "why_md": "Nothing here is about speed."
+                    },
+                    {
+                      "id": "b",
+                      "md": "So there could never be one without the other",
+                      "why_md": "Yes. One transaction: both or neither.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "So the job would be sent exactly one time",
+                      "why_md": "It can still be sent twice. It cannot be lost."
+                    }
+                  ]
+                },
+                "explain_md": "One transaction saves the order and its job together, so neither exists without the other."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-follower",
+                "form": "pick",
+                "prompt_md": "In *Replication and leader-follower setups*, how does a follower that was off for an hour catch up?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "It asks the leader for the list of changes after its place",
+                      "why_md": "Yes. It keeps its place in the leader's list.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "It copies the whole database from the leader once again, to be sure",
+                      "why_md": "Not needed while the leader still has the list."
+                    },
+                    {
+                      "id": "c",
+                      "md": "The programs send it the writes that it missed",
+                      "why_md": "Programs write to the leader only."
+                    }
+                  ]
+                },
+                "explain_md": "A follower keeps its place in the leader's list of changes and asks for what comes after it."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-two-writes-once-more-01",
+              "block": {
+                "type": "prose",
+                "title": "The search box shows last week's price",
+                "md": "A reader searches Bookbay for *The Glass Orchard*. The result says **$18**. The book's own page says **$15**, and has said so since last week. (Bookbay and every figure here are invented.)\n\nThe search box is answered by a separate search service, with its own copy of the titles and prices, filed by words. So when a price changes, two places must hear of it."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-two-writes-once-more-11",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "database.set_price(book_id, 15)    # 1\nsearch.set_price(book_id, 15)      # 2"
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-two-writes-once-more-12",
+              "block": {
+                "type": "prose",
+                "md": "You know what is wrong here: a stop between the two lines leaves the database at $15 and search at $18 **for ever**, and swapping them can leave search showing a price that was never saved. No transaction covers two places."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-two-writes-once-more-13",
+              "block": {
+                "type": "prose",
+                "md": "You know the cure too, from *Message queues and load leveling*: the **transactional outbox**, or outbox for short. The price change and a row saying *price of this book is now 15* are saved in one transaction. A relay reads the row, tells search, and deletes it only when search has confirmed. A stop at any moment leaves either nothing, or a row still waiting to be sent."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-two-writes-once-more-14",
+              "block": {
+                "type": "diagram",
+                "id": "dg-outbox-again",
+                "kind": "architecture",
+                "title": "One transaction, then a relay",
+                "alt": "The program writes the price and an outbox row in one transaction. A relay reads the outbox row and tells the search service.",
+                "spec": {
+                  "direction": "LR",
+                  "nodes": [
+                    {
+                      "id": "pg",
+                      "type": "service",
+                      "label": "Price program"
+                    },
+                    {
+                      "id": "bk",
+                      "type": "db",
+                      "label": "books row"
+                    },
+                    {
+                      "id": "ob",
+                      "type": "db",
+                      "label": "outbox row"
+                    },
+                    {
+                      "id": "rl",
+                      "type": "service",
+                      "label": "Relay"
+                    },
+                    {
+                      "id": "se",
+                      "type": "service",
+                      "label": "Search"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "pg",
+                      "to": "bk",
+                      "label": "write"
+                    },
+                    {
+                      "from": "pg",
+                      "to": "ob",
+                      "label": "write"
+                    },
+                    {
+                      "from": "rl",
+                      "to": "ob",
+                      "label": "read"
+                    },
+                    {
+                      "from": "rl",
+                      "to": "se",
+                      "label": "set price"
+                    }
+                  ],
+                  "zones": [
+                    {
+                      "label": "one transaction",
+                      "nodes": [
+                        "bk",
+                        "ob"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-two-writes-once-more-15",
+              "block": {
+                "type": "prose",
+                "md": "Bookbay builds this, and every price the program changes now reaches search."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-forty-prices-01",
+              "block": {
+                "type": "prose",
+                "title": "Forty prices, fixed by hand",
+                "md": "On Tuesday a publisher rings: forty of their books are priced a dollar too high. A colleague fixes them in one line, typed into the database console. The book pages show the new prices at once, or when their cached copies end."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-forty-prices-11",
+              "block": {
+                "type": "code",
+                "lang": "sql",
+                "code": "UPDATE books SET price = price - 1\nWHERE publisher = 'Larkspur';      -- 40 rows"
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-forty-prices-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-hand-fix",
+                "form": "pick",
+                "prompt_md": "The outbox and its relay are running as built. What will search show for those forty books on Wednesday?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The new prices, as the relay picks up every row that was changed",
+                      "why_md": "The relay reads the outbox table only. It never looks at books."
+                    },
+                    {
+                      "id": "b",
+                      "md": "The new prices, though an hour or so later than usual",
+                      "why_md": "Nothing is queued to arrive late. There is no row to send."
+                    },
+                    {
+                      "id": "c",
+                      "md": "The old prices, as nothing wrote an outbox row for them",
+                      "why_md": "Yes. The outbox is filled by the price program. The console never ran that program.",
+                      "correct": true
+                    },
+                    {
+                      "id": "d",
+                      "md": "Errors, as the database now disagrees with the index",
+                      "why_md": "Neither side compares them. Each just answers with what it has."
+                    }
+                  ]
+                },
+                "explain_md": "Ask who writes the outbox rows: the price program does, in its own transaction. The console runs no program of yours."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-forty-prices-04",
+              "block": {
+                "type": "prose",
+                "md": "**The old prices, until somebody notices.** An outbox holds what a program remembered to write down. A change made any other way, by hand, by an older script, by another team's job, tells nobody.\n\n*Couldn't the database write the outbox row itself?* It can: a **trigger** is a rule inside the database that runs on every change to a table, however the change was made. For one or two tables that is a fair cure. You pay with extra work inside every write, and a rule to keep for each table. There is another way, which uses something the database writes anyway."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-read-the-list-01",
+              "block": {
+                "type": "prose",
+                "title": "Read the list the database already writes",
+                "md": "Every committed change is already written, in order, in the database's **log**. It is how a follower stays right (*Replication and leader-follower setups*): it keeps its place in the list and asks for what comes next.\n\nSo let another program ask the same way. It is not a database and keeps no copy of the tables. It reads each change and passes it on. **Press Next** to follow the colleague's one line."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-read-the-list-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-cdc",
+                "kind": "sequence",
+                "title": "The console's change reaches search",
+                "alt": "A colleague sends an update to the database. The database commits it and writes it to its log. A change reader, keeping its place in the log, asks for what is new, receives the forty changes and tells the search service.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "co",
+                      "label": "Colleague",
+                      "type": "client"
+                    },
+                    {
+                      "id": "db",
+                      "label": "Database",
+                      "type": "db"
+                    },
+                    {
+                      "id": "cr",
+                      "label": "Change reader",
+                      "type": "service"
+                    },
+                    {
+                      "id": "se",
+                      "label": "Search",
+                      "type": "service"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "co",
+                      "label": "UPDATE, 40 rows",
+                      "to": "db"
+                    },
+                    {
+                      "from": "db",
+                      "label": "commit: 40 lines in the log",
+                      "kind": "note"
+                    },
+                    {
+                      "from": "cr",
+                      "label": "anything after line 8,210?",
+                      "to": "db"
+                    },
+                    {
+                      "from": "db",
+                      "label": "lines 8,211 to 8,250",
+                      "to": "cr",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "cr",
+                      "label": "set 40 prices",
+                      "to": "se",
+                      "kind": "async"
+                    },
+                    {
+                      "from": "cr",
+                      "label": "my place is now 8,250",
+                      "kind": "note"
+                    }
+                  ]
+                },
+                "start": 1
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-read-the-list-12",
+              "block": {
+                "type": "code",
+                "lang": "json",
+                "code": "{\"table\": \"books\", \"op\": \"update\",\n \"before\": {\"id\": 812, \"price\": 16},\n \"after\":  {\"id\": 812, \"price\": 15}}",
+                "caption_md": "One of the forty, as such a reader hands it on. Made up, in the usual shape."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-read-the-list-13",
+              "block": {
+                "type": "prose",
+                "md": "Taking changes from the database's log like this is called **change data capture**, **CDC** for short. No program that writes prices has to change, and none can forget, because the log is written by the database itself. In PostgreSQL the reader's saved place is called a *replication slot*; at work a tool such as Debezium usually does the reading."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-rows-not-reasons-01",
+              "block": {
+                "type": "prose",
+                "title": "It says what changed, not why",
+                "md": "So why keep the outbox at all? Look at what each one tells the listener."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-rows-not-reasons-11",
+              "block": {
+                "type": "compare",
+                "title": "Two ways to tell search",
+                "columns": [
+                  "",
+                  "Outbox",
+                  "Reading the log"
+                ],
+                "rows": [
+                  [
+                    "Who writes the message",
+                    "your program, on purpose",
+                    "the database, for every change"
+                  ],
+                  [
+                    "It says",
+                    "*order 5121 cancelled: out of stock*",
+                    "*orders row 5121: status is now cancelled*"
+                  ],
+                  [
+                    "A change by hand",
+                    "missed",
+                    "caught"
+                  ],
+                  [
+                    "Listeners depend on",
+                    "the fields you chose",
+                    "your tables' columns"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-rows-not-reasons-12",
+              "block": {
+                "type": "prose",
+                "md": "A log line knows that a status changed. It does not know whether the reader cancelled or the warehouse did, unless a column says so. And the columns are now read by someone else: rename `price` to `price_cents` for your own good reasons, and search stops understanding. It is the promise from *Publish/subscribe: one event, many consumers*, made by your table without anyone deciding to make it."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-rows-not-reasons-13",
+              "block": {
+                "type": "prose",
+                "md": "So use the log to keep **copies of data** in step, and an outbox to announce **things that happened** and need their reason. The two also combine: write events to the outbox table, and let the log reader carry that one table to the queue. Then nothing polls the table, and you still choose the words."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-the-first-copy-01",
+              "block": {
+                "type": "prose",
+                "title": "A new index needs the old rows too",
+                "md": "Search is rebuilt with a new index, empty. The log does not go back to the first book Bookbay ever sold: the database throws old lines away. So the new index needs **two things**: a copy of every book as it is now, and then every change from a known point on.\n\nCopying a million books takes a while, and prices change while you copy."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-the-first-copy-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-snapshot-order",
+                "form": "pick",
+                "prompt_md": "Which order of work leaves no change out?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Copy all the books, then read the log from when the copy ends",
+                      "why_md": "A price that changes during the copy, after its book was copied, is in neither."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Note the log's place, copy the books, then read on from that place",
+                      "why_md": "Yes. Changes made during the copy are read again afterwards, and setting a price twice is harmless.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Read the log while copying, and throw those changes away",
+                      "why_md": "What was thrown away is exactly what the copy may have missed."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Copy the books twice over, then read the log from when that ends",
+                      "why_md": "The second copy has its own gap: whatever changes while it runs."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-the-first-copy-04",
+              "block": {
+                "type": "prose",
+                "md": "**Note the place first.** Some changes then arrive twice, once in the copy and once from the log, which is why the reader's work must be **safe to repeat**: *set the price to 15*, never *take 1 off the price* (*Idempotency and safe retries*). The same covers a reader that crashes and starts again from its last saved place: such tools deliver each change **at least once**. \n\n*Doesn't an old change, read again after the copy, put the old price back?* For a moment it does. The newer change comes right behind it and puts it right, because one row's changes arrive in the order they were made."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-the-reader-stops-01",
+              "block": {
+                "type": "prose",
+                "title": "Friday evening, the reader stops",
+                "md": "The change reader crashes on Friday at 18:00, and nobody is on duty for it. The shop works. Search grows old quietly.\n\nSomething else grows. The database will not throw away log lines that the reader has not had. They stay on its disk until it asks for them.\n\nBookbay makes **600 writes a second**, about **1 KB** of log each. The disk has **100 GB** free."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-the-reader-stops-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-disk-full",
+                "form": "number",
+                "prompt_md": "About how many hours after 18:00 on Friday is the disk full? Count 1 GB as 1,000,000 KB.",
+                "spec": {
+                  "typed": true,
+                  "answer": 46,
+                  "unit": "hours",
+                  "rel_tolerance": 0.03,
+                  "common_wrong": [
+                    {
+                      "value": 167,
+                      "why_md": "That is thousands of seconds. Turn seconds into hours."
+                    },
+                    {
+                      "value": 2778,
+                      "why_md": "That is minutes. Divide once more by 60."
+                    },
+                    {
+                      "value": 28,
+                      "why_md": "Check the rate first: 600 writes of 1 KB each, every second."
+                    }
+                  ]
+                },
+                "explain_md": "600 KB a second is 0.6 MB a second. 100,000 MB ÷ 0.6 is about 167,000 s, or 46 hours."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-the-reader-stops-04",
+              "block": {
+                "type": "prose",
+                "md": "**About 46 hours: Sunday, late afternoon.** A database with a full disk can't write, so **the shop stops taking orders because a search updater died**. PostgreSQL says it plainly of replication slots: they prevent removal of what they need *even when there is no connection using them*. So watch two things, how far behind the reader is and how much disk is free, and decide in advance the most you will keep. Past that limit you let the log go, and the reader must start again with a full copy."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-three-copies-01",
+              "block": {
+                "type": "prose",
+                "title": "Which keeper for which copy?",
+                "md": "You now have three ways to keep a second place right: **rebuild it on a clock**, as the ten best sellers were in *Denormalization and materialized views*; send an **event** through an **outbox**; or **read the log**. The simplest that meets the need is the right one."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-three-copies-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-keepers",
+                "form": "sort",
+                "prompt_md": "How should each of these hear of changes?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "clock",
+                      "label": "Rebuild on a clock"
+                    },
+                    {
+                      "id": "outbox",
+                      "label": "Event through an outbox"
+                    },
+                    {
+                      "id": "log",
+                      "label": "Read the log"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "i1",
+                      "md": "A morning report of yesterday's sales.",
+                      "bucket": "clock",
+                      "why_md": "A day old is what was asked. One nightly run does it."
+                    },
+                    {
+                      "id": "i2",
+                      "md": "Search: a new price within seconds. Staff sometimes fix prices by hand.",
+                      "bucket": "log",
+                      "why_md": "Hand fixes rule out an outbox, and seconds rule out a nightly run."
+                    },
+                    {
+                      "id": "i3",
+                      "md": "The warehouse must stop a cancelled order, and know who cancelled it.",
+                      "bucket": "outbox",
+                      "why_md": "Who and why are the program's knowledge. A changed row may not hold them."
+                    },
+                    {
+                      "id": "i4",
+                      "md": "Recommendations want their own copy of a million books, at most a minute old.",
+                      "bucket": "log",
+                      "why_md": "All the rows, soon: the log gives exactly that."
+                    },
+                    {
+                      "id": "i5",
+                      "md": "A thank-you mail for a reader's first order.",
+                      "bucket": "outbox",
+                      "why_md": "*First order* is a meaning the program knows and a row does not say."
+                    },
+                    {
+                      "id": "i6",
+                      "md": "The ten best sellers, at most an hour old.",
+                      "bucket": "clock",
+                      "why_md": "Recounting every half hour keeps that promise, with nothing that follows each sale."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-three-copies-04",
+              "block": {
+                "type": "prose",
+                "md": "Every one of these is a copy made from the record, and every one needs somebody to keep it. Next comes *CQRS and event sourcing*, the names people give to all this copying, and a reader whose gift card says $4 when it should say $9."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A second system must hear of every change in your database. What can go wrong with 'write, then tell it'?",
+                "points": [
+                  "Two writes can come apart; an outbox row in the same transaction cures that for changes your program makes.",
+                  "Reading the log catches every committed change, reports rows rather than reasons, and can repeat.",
+                  "A new copy needs: note the place, copy, read on. A stopped reader fills the database's disk."
+                ],
+                "pitfall": "Believing the outbox sees changes that no program of yours made."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Deletes",
+                "md": "A deleted row appears in the log as a delete, so the copy can remove it too. A nightly rebuild gets this for free; a copy fed by 'the rows changed since yesterday' never hears of deletions at all."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Asking by timestamp",
+                "md": "A cheap cousin of reading the log: every minute, ask for rows whose `updated_at` is newer than last time. It misses deletions and intermediate values, and a change made by hand that doesn't touch `updated_at`. Often good enough for a report."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The queue in between",
+                "md": "The log reader usually puts changes onto a stream, and search, the cache cleaner and reports each read it at their own pace, as in *Event streaming, partitions and consumer groups*. Key each change by its row, so one row's changes stay in order."
+              }
+            },
+            {
+              "id": "blk-sd-change-data-capture-deeper4-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The cache is a copy too",
+                "md": "The same reader can delete cached book records when rows change, including changes made by hand, which the program's own delete would miss."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
