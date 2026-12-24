@@ -1,39 +1,827 @@
 {
   "schema": "adhy.topic/2",
   "id": "sd-dead-letter-queues",
-  "version": 1,
+  "version": 2,
   "title": "Dead-letter queues and poison messages",
   "size": "standard",
-  "est_min": 20,
+  "est_min": 21,
   "kcs": [
     {
       "id": "kc-poison-message",
-      "version": 1,
-      "statement": "A poison message fails processing every time, so under at-least-once delivery it is redelivered forever, wasting consumer capacity and, in an ordered queue or partition, blocking everything behind it."
+      "version": 2,
+      "statement": "A poison message fails every time it is tried. Under at-least-once delivery it comes back for ever, taking workers, and in a line that keeps order it holds up everything behind it. Trying again cures bad luck, not a bad message."
     },
     {
       "id": "kc-dlq-max-attempts",
-      "version": 1,
-      "statement": "After a maximum number of delivery attempts the message is moved to a dead-letter queue, which needs alerting and a redrive path so engineers can inspect, fix and replay the messages."
+      "version": 2,
+      "statement": "Count each taking of a job, and after a limit move it to a dead-letter queue. When nearly every job fails, the trouble is outside them: stop taking. The pile needs an owner, and sending a job back is one more, late, delivery."
     }
   ],
   "mode_hint": "quiz",
+  "mode": "prediction",
   "requires": [
-    "sd-delivery-guarantees"
+    "sd-delivery-guarantees",
+    "sd-message-queues",
+    "sd-idempotency-keys"
   ],
   "suggests": [
     "sd-idempotency"
   ],
   "confusable_with": [],
   "introduces": [
-    "dead-letter queue",
     "poison message",
-    "max delivery attempts"
+    "dead-letter queue",
+    "max delivery attempts",
+    "redrive"
   ],
   "uses": [
     "message queue",
     "at-least-once delivery",
     "retries"
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-retry-fixes-all",
+      "statement": "A job that fails will work if it is tried often enough.",
+      "tags": [
+        "kc-poison-message"
+      ]
+    },
+    {
+      "id": "mc-queue-gives-up",
+      "statement": "A queue drops a job by itself after a few failures.",
+      "tags": [
+        "kc-poison-message",
+        "kc-dlq-max-attempts"
+      ]
+    },
+    {
+      "id": "mc-count-on-error",
+      "statement": "Counting failures in the error handler catches every failed try.",
+      "tags": [
+        "kc-dlq-max-attempts"
+      ]
+    },
+    {
+      "id": "mc-limit-is-enough",
+      "statement": "A dead-letter limit is safe for every kind of failure, outages included.",
+      "tags": [
+        "kc-dlq-max-attempts"
+      ]
+    },
+    {
+      "id": "mc-dlq-is-end",
+      "statement": "A job in the dead-letter queue needs nothing more.",
+      "tags": [
+        "kc-dlq-max-attempts"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "poison message",
+      "md": "A message that fails every time it is tried."
+    },
+    {
+      "term": "dead-letter queue",
+      "md": "Where a message goes after its tries are used up, to be looked at by a person."
+    },
+    {
+      "term": "max delivery attempts",
+      "md": "How many times a message may be handed out before it is moved aside."
+    },
+    {
+      "term": "redrive",
+      "md": "Sending messages from a dead-letter queue back to the queue to be tried again."
+    }
+  ],
+  "format": "protocol-stepper",
+  "visual_fit": {
+    "kind": "sequence",
+    "why": "The harm is in the order of events: one row taken, a worker killed, the lease running out, the row taken again. A stepped sequence shows that loop, which a box-and-arrow picture cannot."
+  },
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-lease",
+      "form": "pick",
+      "prompt_md": "In *Message queues and load leveling*, a worker takes a job, which is hidden for 30 seconds, and dies before saying done. What happens to the job?",
+      "spec": {
+        "options": [
+          {
+            "md": "It is gone, since a worker had taken it",
+            "why_md": "Taking hides a row. Only done deletes it.",
+            "id": "a"
+          },
+          {
+            "md": "It becomes free when the 30 seconds end",
+            "why_md": "Yes. The time runs out by itself, and the next worker to ask can take it.",
+            "correct": true,
+            "id": "b"
+          },
+          {
+            "md": "It waits until that same worker is back",
+            "why_md": "No row is tied to one worker. Any worker may take it once it is free.",
+            "id": "c"
+          }
+        ]
+      },
+      "explain_md": "A job is hidden, not deleted, until it is done."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-seven-oclock",
+      "title": "A mail job from seven o'clock",
+      "md": "Monday, 09:00. Bookbay kept the table `jobs` from *Message queues and load leveling* for its mail. Eight workers each take the oldest free row, which hides it for 30 seconds, send the mail and delete the row. A mail takes 0.8 seconds, so eight workers can send 10 a second, and 8 arrive. (Bookbay and every figure here are supposed.)\n\nOne row has been there since 07:00: the confirmation for order 6342. The buyer's name has an unusual character in it, and the library that draws the mail can't cope. It doesn't return an error. It **kills the whole worker program**. A killed worker is started again at once, but needs about a minute to be ready, because it has fonts and templates to load.\n\nAt 09:00 the dashboard shows: **oldest job waiting** 2 hours; **errors logged by the mail program** none; **worker restarts since 07:00** many; **mails arriving** 8 a second.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-one-row",
+        "form": "pick",
+        "prompt_md": "What has this one row been doing to the mail queue since 07:00?",
+        "spec": {
+          "options": [
+            {
+              "md": "Nothing more: one buyer lacks a mail, and the others go out on time",
+              "why_md": "That is what you would hope. Count how often the row comes back, and how long each worker it kills is away.",
+              "id": "a"
+            },
+            {
+              "md": "Making every reader's mail later and later as the hours pass",
+              "why_md": "Yes. One row has slowed the whole queue.",
+              "correct": true,
+              "id": "b"
+            },
+            {
+              "md": "Stopping all mail, because all eight workers are now down",
+              "why_md": "Only one worker at a time can hold the row. But look how long a killed one is away.",
+              "id": "c"
+            },
+            {
+              "md": "Nothing by now, since the queue gave up after a few tries",
+              "why_md": "Nothing in our table counts tries, so nothing gives up.",
+              "id": "d"
+            }
+          ]
+        },
+        "explain_md": "Count how often the row is taken, and what each taking costs."
+      },
+      "guess": true,
+      "after_md": "**Everybody's mail is late.** By 09:00 about 3,600 mails are waiting, and a new one waits 8 minutes. The row has been taken 240 times. What is strange is that every part of the system did exactly what you were told it does."
+    },
+    {
+      "id": "s-every-part",
+      "title": "Every part did its job",
+      "md": "Here is row 6342's morning. **Step through it**, and at each step ask which of the queue's rules is at work.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-dlq-loop",
+          "kind": "sequence",
+          "title": "One row, one worker after another",
+          "alt": "A sequence between the jobs table and three workers. Worker A takes the oldest row and is killed. The row is hidden, so worker B gets a newer job. After 30 seconds the row is free and oldest, so worker C takes it and is killed too.",
+          "spec": {
+            "participants": [
+              {
+                "id": "a",
+                "label": "Worker A"
+              },
+              {
+                "id": "b",
+                "label": "Worker B"
+              },
+              {
+                "id": "c",
+                "label": "Worker C"
+              },
+              {
+                "id": "t",
+                "label": "Jobs table"
+              }
+            ],
+            "messages": [
+              {
+                "from": "a",
+                "label": "take the oldest row",
+                "to": "t"
+              },
+              {
+                "from": "a",
+                "label": "drawing 6342: A killed",
+                "kind": "note"
+              },
+              {
+                "from": "b",
+                "label": "any free job?",
+                "to": "t"
+              },
+              {
+                "from": "t",
+                "label": "a newer job",
+                "to": "b"
+              },
+              {
+                "from": "t",
+                "label": "30 s later: 6342 free",
+                "kind": "note"
+              },
+              {
+                "from": "c",
+                "label": "take the oldest row",
+                "to": "t"
+              },
+              {
+                "from": "t",
+                "label": "row 6342 again",
+                "to": "c"
+              },
+              {
+                "from": "c",
+                "label": "drawing 6342: C killed",
+                "kind": "note"
+              }
+            ]
+          },
+          "start": 1
+        },
+        {
+          "type": "prose",
+          "md": "Each rule you met is sensible. A taken job is **hidden, not deleted**, so a dead worker's job is not lost. The **lease runs out by itself**, so nobody has to notice the death. The **oldest job goes first**, so that none waits for ever. A dead worker is **started again**, so that you don't run short.\n\nTogether they hand a job that kills its worker to a fresh worker every 30 seconds, without end. **Nothing in them counts.**"
+        }
+      ]
+    },
+    {
+      "id": "s-everybody-late",
+      "title": "Why is everybody's mail late?",
+      "md": "One row, one worker at a time: how can that slow 8 mails a second? Add up what each crash costs.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Why the whole line slows",
+          "columns": [
+            "What happens",
+            "How much"
+          ],
+          "rows": [
+            [
+              "One worker killed",
+              "every 30 s"
+            ],
+            [
+              "Each is away for",
+              "60 s"
+            ],
+            [
+              "So, restarting at any moment",
+              "2 of the 8"
+            ],
+            [
+              "The other 6 send",
+              "6 ÷ 0.8 = 7.5 a second"
+            ],
+            [
+              "Arriving",
+              "8 a second"
+            ],
+            [
+              "The line grows by",
+              "1,800 an hour"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Those are the numbers that opened *Back pressure: when the queue keeps growing*, reached this time without anyone switching a worker off.\n\n*Can't I add two more workers?* The line would keep up again, and perhaps nobody would look for weeks. The row would still be there, that buyer would still have no mail, and a second row like it would put you back.\n\n*Can't the worker catch the error?* Not this one: a killed program runs no more lines. And where a program can catch an error, trying again meets the same name, the same library and the same failure. **Trying again is the cure for bad luck. It is no cure for a bad message.**"
+        }
+      ]
+    },
+    {
+      "id": "s-where-to-count",
+      "title": "Where can the tries be counted?",
+      "md": "So a job needs a limit: after some number of tries, stop. A colleague adds a column, `tries`, and changes the worker like this.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "python",
+          "code": "job = take_oldest_free_job()      # hides it for 30 s\nif job.tries >= 5:\n    set_aside(job)\nelse:\n    try:\n        send_mail(job)            # 6342 kills it here\n        delete(job)\n    except Exception:\n        job.tries = job.tries + 1\n        save(job)",
+          "caption_md": "The colleague's worker (to read, not to run)"
+        },
+        {
+          "type": "prose",
+          "md": "It goes live at 09:05. An hour later row 6342 has been taken 120 more times, and its `tries` is still 0."
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-where-count",
+        "form": "pick",
+        "prompt_md": "Where must the count go up, so that this job gets counted?",
+        "spec": {
+          "options": [
+            {
+              "md": "At the taking of the job, before any work",
+              "why_md": "Yes. That has always happened by the time the worker dies.",
+              "correct": true,
+              "id": "a"
+            },
+            {
+              "md": "In an `except` that catches every error",
+              "why_md": "No `except` runs in a program that has been killed, however wide it is.",
+              "id": "b"
+            },
+            {
+              "md": "In the restarted worker, for its last job",
+              "why_md": "The new program starts empty. It doesn't know what the dead one held.",
+              "id": "c"
+            },
+            {
+              "md": "When the lease ends and the row is free",
+              "why_md": "Nothing runs at that moment. `free_at` is only a time that the next worker compares with.",
+              "id": "d"
+            }
+          ]
+        },
+        "explain_md": "Only what happens before the crash can be relied on."
+      },
+      "after_md": "**Count at the taking.** It is the one thing that certainly happens before the crash, so the worker that takes a row adds 1 in the same statement that hides it:\n\n```sql\nUPDATE jobs\nSET free_at = now() + interval '30 seconds',\n    tries = tries + 1\nWHERE id = 6342 AND free_at <= now();\n```\n\nThis counts **tries**, not failures. A worker stopped by a new release while holding a healthy job uses up one of that job's tries too. Remember that when you choose the limit."
+    },
+    {
+      "id": "s-set-aside",
+      "title": "The sixth time, set it aside",
+      "introduces": [
+        "poison message",
+        "dead-letter queue"
+      ],
+      "md": "Now there is something to limit, and at 10:05 the mended worker goes live. Bookbay's rule: **a row may be tried 5 times. The worker that takes it a sixth time does not run it.** It moves the row to a second table, `dead_jobs`, in one transaction, and takes the next job. It never draws the mail, so this worker is in no danger.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "`dead_jobs` at 10:08",
+          "columns": [
+            "job",
+            "tries",
+            "last error",
+            "moved"
+          ],
+          "rows": [
+            [
+              "confirmation, order 6342",
+              "6",
+              "none: the worker was killed",
+              "10:07:30"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "No worker is restarting now. All eight send again, 10 a second against 8, and the line drains in about three quarters of an hour.\n\nA place like `dead_jobs` is a **dead-letter queue** (a *DLQ*), here simply a second table. The job that sent you here is a **poison message**: one that fails every time it is tried.\n\nAn error that the code *can* catch is written into `last error` by the `except`. The row stays hidden until its lease ends, comes back, and is counted again like any other. A killed worker writes nothing, and that blank is a clue of its own: look in the machine's log.\n\nIf somebody is watching the job, as a reader watches **Download all my orders** in *Task queues and background jobs*, the same transaction writes **failed** on the row they see. Otherwise their page says *running* for ever."
+        }
+      ]
+    },
+    {
+      "id": "s-why-five",
+      "title": "Why five?",
+      "introduces": [
+        "max delivery attempts"
+      ],
+      "md": "Why not set a job aside at its first failure? Or be generous and allow 500? Each choice is paid for by a different job.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Three limits, two kinds of job",
+          "columns": [
+            "Limit",
+            "A send that fails once, by chance",
+            "Row 6342"
+          ],
+          "rows": [
+            [
+              "1",
+              "set aside, though the next try would work",
+              "kills 1 worker"
+            ],
+            [
+              "5",
+              "gets 4 more chances",
+              "kills 5 workers, then leaves"
+            ],
+            [
+              "500",
+              "gets 499 more chances",
+              "kills workers for over 4 hours"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Too low, and bad luck looks like a bad message: with a limit of 1, every release would throw the jobs that the workers were holding into the pile. Too high, and one bad job goes on taking workers, 500 tries at 30 seconds apart being 4 hours and 10 minutes.\n\nBookbay takes 5. It is a choice, not a law: lower where each try is costly or does harm, higher where failures usually pass.\n\nOthers have chosen limits too. Queue services call this the **max delivery attempts**, and count the deliveries for you. Amazon's SQS names it `maxReceiveCount`: how many times a message may be received before it is moved to a dead-letter queue. RabbitMQ's quorum queues stop at 20 unless you say otherwise, and then **drop** the message if you have named no dead-letter place.\n\nBut look at what 5 tries, 30 seconds apart, amount to. A job that keeps failing is out of the line after **two and a half minutes**."
+        }
+      ]
+    },
+    {
+      "id": "s-company-down",
+      "title": "The mail company goes down",
+      "md": "Tuesday. At 10:00 the mail company stops answering, and at 11:00 it is back. In between, every call fails at once with *connection refused*. Nothing is wrong with any job.\n\n8 mails a second go on arriving, 28,800 in the hour. The workers keep to the rule: 5 tries, then aside.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-outage",
+        "form": "pick",
+        "prompt_md": "At 11:00 the company is back. Where are most of that hour's mails?",
+        "spec": {
+          "options": [
+            {
+              "md": "Still in `jobs`, and they go out now the company is back",
+              "why_md": "They would be, if nothing had a limit. Each mail has been trying all hour.",
+              "id": "a"
+            },
+            {
+              "md": "In `dead_jobs`, where no worker will ever send them",
+              "why_md": "Yes. Two and a half minutes of trouble is enough to condemn a good mail.",
+              "correct": true,
+              "id": "b"
+            },
+            {
+              "md": "Sent late: a later try found the company back",
+              "why_md": "A later try is exactly what the limit took from them.",
+              "id": "c"
+            }
+          ]
+        },
+        "explain_md": "Each mail is tried 5 times, 30 seconds apart."
+      },
+      "guess": true,
+      "after_md": "**In the pile: 27,840 of the 28,800.** Each good mail was tried at 0, 30, 60, 90 and 120 seconds, failed five times for a reason that had nothing to do with it, and was set aside. Only the mails of the last two minutes still had a try left when the company came back.\n\nThe workers did as they were told. A limit counts tries, and it can't tell whose fault the failures were. Real teams have filled a pile with good work in just this way."
+    },
+    {
+      "id": "s-two-troubles",
+      "title": "Two troubles, two cures",
+      "md": "Row 6342 and Tuesday's outage look alike from inside one job: it failed, again. They need opposite cures.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Which trouble is it?",
+          "columns": [
+            "",
+            "A bad message",
+            "Bad luck"
+          ],
+          "rows": [
+            [
+              "What you see",
+              "one job fails, thousands succeed",
+              "nearly every job fails"
+            ],
+            [
+              "Trying again",
+              "fails the same way",
+              "works, later"
+            ],
+            [
+              "So",
+              "take that job out of the line",
+              "leave jobs in the line and wait"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "So the workers must watch the whole line, not only the job in their hands. When nearly every send is failing, they **stop taking jobs**, and one of them tries a single job every half minute. The mails wait in `jobs`, which a queue is good at (a few may still use up their tries on those single attempts, and can be sent back), and when a try succeeds, everybody starts again. Longer gaps between the tries of one job help with short troubles too. How a program decides that a service is down, and how long it waits, belongs to the unit *Resilience patterns between services*.\n\n*Can't the error tell the two apart?* Often it helps. *No such mailbox* is about this job, and *connection refused* is about the service. A worker may set aside at once a job whose error says that its data is wrong. But a killed worker gives no error at all. And a mistake in your own new code can make **every** job fail, which looks like bad luck and is not: waiting will cure nothing, so somebody has to be told. Stopping is still the safe first move, because it loses no job."
+        }
+      ]
+    },
+    {
+      "id": "s-ordered-line",
+      "title": "In a line that keeps order",
+      "md": "With eight workers on a queue, the other jobs can at least go round the bad one. In a line that keeps its order they can't. Take a partition of the order log in *Event streaming, partitions and consumer groups*: the team's reader keeps one number, its place, and line 41 fails every time.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "One partition, one reader",
+          "columns": [
+            "Line",
+            "Event",
+            "The reader"
+          ],
+          "rows": [
+            [
+              "40",
+              "order 5120 placed",
+              "done"
+            ],
+            [
+              "41",
+              "order 5125 placed, with a field it can't read",
+              "fails, again"
+            ],
+            [
+              "42",
+              "order 5128 placed",
+              "waiting"
+            ],
+            [
+              "43",
+              "order 5125 cancelled",
+              "waiting"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "The place can't say *42 done, 41 not*. So the reader tries line 41 for ever and everything behind it waits, including order 5128, which has nothing wrong with it.\n\nThe cure is the same, with one more step: after a few tries, **copy line 41 to a dead-letter place, and move the place on**. This time it costs something. The cancellation of order 5125 is now handled before the order was ever placed: order is broken for that one order.\n\nWhether that is acceptable depends on what the reader does. A service that suggests books can skip a line and hardly notice. A program that keeps a ledger of money may do better to stop and wake somebody. Amazon says the same of its ordered (FIFO) queues: don't give one a dead-letter queue if you must not break the exact order."
+        }
+      ]
+    },
+    {
+      "id": "s-open-the-pile",
+      "title": "Somebody has to open the pile",
+      "introduces": [
+        "redrive"
+      ],
+      "md": "Setting a job aside keeps the line moving. It sends no mail. A pile that nobody reads is only a slower way to lose work, so give it an **owner** and an **alarm**: anything at all in `dead_jobs` tells the team whose code it is. On Wednesday they open it: nearly 28,000 rows. They sort them by last error and look at one of each kind. Here are the four, each with its job and its last error.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-pile",
+        "form": "sort",
+        "prompt_md": "What should the team do with each job?",
+        "spec": {
+          "buckets": [
+            {
+              "id": "asis",
+              "label": "Send it back as it is"
+            },
+            {
+              "id": "mend",
+              "label": "Mend something first, then send it back"
+            },
+            {
+              "id": "drop",
+              "label": "Drop it, and write down why"
+            }
+          ],
+          "items": [
+            {
+              "id": "i1",
+              "md": "**Confirmation, order 6342.** No error written; the machine's log shows the worker killed while drawing the name.",
+              "bucket": "mend",
+              "why_md": "Unchanged code would meet the same name and be killed again."
+            },
+            {
+              "id": "i2",
+              "md": "**Confirmation, order 6410.** No delivery date: the order was cancelled at 07:12.",
+              "bucket": "drop",
+              "why_md": "Nobody wants this mail any more, and no number of tries will give it a delivery date."
+            },
+            {
+              "id": "i3",
+              "md": "**Receipt, order 6515.** Connection refused, during Tuesday's outage.",
+              "bucket": "asis",
+              "why_md": "Nothing is wrong with it, and the trouble is over."
+            },
+            {
+              "id": "i4",
+              "md": "**Receipt, order 7007.** No such mailbox: `kim@exmaple.test`.",
+              "bucket": "mend",
+              "why_md": "The same address gets the same answer. Correct it with the buyer first."
+            }
+          ]
+        },
+        "explain_md": "The error says whether the trouble is in the job, in the code, or has passed."
+      },
+      "after_md": "**Look first, then act.** Sending a job back (a *redrive*) means putting the row into `jobs` again with `tries` at 0. Dropping is right when the work is no longer wanted, but record who dropped it and why, or in a month nobody can say whether that buyer was owed something. And when the last error is one your code should have handled, mending the code saves the next hundred jobs, not only this one."
+    },
+    {
+      "id": "s-send-it-back",
+      "title": "Sending it back, six days late",
+      "md": "Last Monday some jobs were set aside and then forgotten. It is Sunday now. Sending a job back is one more delivery of an old job, so all you know about repeats applies, and some of what protected you may have run out.\n\n*Idempotency keys and idempotent consumers* left one rule: keep your notes longer than anything can still try again. Bookbay keeps its notes of finished work for 7 days. The card company, as in that lesson, forgets its keys after 24 hours.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-send-back",
+        "form": "pick",
+        "prompt_md": "Which of these can go back into the queue just as it is?",
+        "spec": {
+          "options": [
+            {
+              "md": "Charge 299 for order 7101, with the key `charge:7101`",
+              "why_md": "The company forgot that key days ago. If the first try charged, this one charges again. Ask the company first.",
+              "id": "a"
+            },
+            {
+              "md": "Send *your parcel leaves today* for order 7102",
+              "why_md": "It was true last Monday. A job can grow false while it waits.",
+              "id": "b"
+            },
+            {
+              "md": "Add 10 points for order 7103, noted done in the same commit",
+              "why_md": "Yes. If it ran on Monday, the note is still there and nothing happens. If not, the points arrive late.",
+              "correct": true,
+              "id": "c"
+            },
+            {
+              "md": "Set order 7104 to *shipped*, whatever its status is now",
+              "why_md": "The parcel may have come back since. An old write must say which status it may change.",
+              "id": "d"
+            }
+          ]
+        },
+        "explain_md": "Ask whether the work is still wanted, still true, and still guarded."
+      },
+      "after_md": "**A job ages while it waits.** Before you send a pile back, ask of each kind of job: is the work still wanted, is it still true, and is the guard against a repeat still there? Then send back a few, watch them succeed, and then the rest at a rate the queue can take. The outage's 27,840 mails, for one, would go back into a queue that finishes 10 a second while 8 arrive: at the spare 2 a second they need nearly four hours.\n\nBookbay's pile is a table, which keeps its rows. A queue service may not. In SQS's standard queues a message's age still counts from when it was first sent, even after it has moved. With the usual 4 days, one that spent a day in the first queue has 3 left in the pile. **Keep the pile's messages longer than the first queue's.**"
+    },
+    {
+      "id": "s-who-owes",
+      "title": "Who still owes it?",
+      "md": "When these two units began, a reader's thank-you page waited for the mail company. Now it says thank you first, and from that moment something has to remember what is still owed.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "What can go wrong after *thank you*",
+          "columns": [
+            "If",
+            "What holds"
+          ],
+          "rows": [
+            [
+              "the mail company is slow",
+              "answer first, and write the work down as a job"
+            ],
+            [
+              "a worker dies",
+              "the job is hidden, not deleted, until it is done"
+            ],
+            [
+              "jobs arrive faster than they finish",
+              "enough workers, a limit, and an honest no"
+            ],
+            [
+              "a job runs twice",
+              "a note made with the work, or a key the other side keeps"
+            ],
+            [
+              "a job fails every time",
+              "a count, a pile, and somebody who reads it"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "In any design with a queue, ask: **who still owes this, what happens if they do it twice, and what happens if it never succeeds?**"
+        }
+      ]
+    }
+  ],
+  "recap": {
+    "ask": "A job fails every time it is tried. What stops it from coming back for ever, and what happens to it then?",
+    "points": [
+      "Count each taking, not each failure: a killed worker reports nothing.",
+      "One job fails: set it aside in a dead-letter queue after a limit. Nearly all fail: stop taking and wait.",
+      "Give the pile an owner and an alarm. Mend, send back or drop, and check that an old job is still safe."
+    ],
+    "pitfall": "Treating the dead-letter queue as the end of the story."
+  },
+  "deeper": [
+    {
+      "title": "Not every queue hands out the oldest first",
+      "md": "SQS's standard queues do not keep a strict order. Its guide says that where the limit is above 3, a message received 3 or more times without being deleted is moved to the back of the queue. That keeps a bad message from the front, but it still comes back until the limit moves it out."
+    },
+    {
+      "title": "Workers that take several jobs at once",
+      "md": "To save trips, a worker may take 10 jobs in one go. If one of them kills it, the other nine come back too, and their tries go up with no fault of their own. RabbitMQ's manual warns of this for its quorum queues. Smaller batches, or a higher limit, soften it."
+    },
+    {
+      "title": "Watch the age",
+      "md": "The age of the oldest job was the dashboard's warning on Monday, as *Back pressure: when the queue keeps growing* said it would be. Alarm on it, and alarm on a pile that is not empty."
+    }
+  ],
+  "exit_ticket": [
+    "sd-dead-letter-queues/exit-1",
+    "sd-dead-letter-queues/exit-2"
+  ],
+  "depth_threads": [],
+  "anticipated_doubts": [
+    {
+      "id": "d-dlq-why-not-retry",
+      "beat": "b-lesson",
+      "question": "Why not keep retrying until it works?",
+      "match": [
+        "keep trying",
+        "retry forever",
+        "why give up",
+        "try again"
+      ],
+      "answer_md": "Trying again helps when the trouble passes. A job with broken data meets the same data and the same code every time, so it only takes workers.",
+      "deeper_md": "So count the tries, set the job aside after a few, and let a person mend the cause before it goes back.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Bad luck or a bad message",
+        "md": "Bad luck passes by itself. A bad message never does.",
+        "verify": {
+          "id": "q-br-dlq-why-not-retry",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-poison-message"
+          ],
+          "prompt_md": "A mail fails because the address has a typo. What will the tenth try do?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Probably work, as ten tries is a lot",
+              "correct": false,
+              "why_md": "The address is just as wrong on the tenth."
+            },
+            {
+              "id": "b",
+              "md": "Fail the same way as the first",
+              "correct": true,
+              "why_md": "Right. Nothing has changed."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-dlq-outage",
+      "beat": "b-lesson",
+      "question": "Does a limit of tries hurt when a service is down?",
+      "match": [
+        "outage",
+        "service down",
+        "everything fails",
+        "pile filling"
+      ],
+      "answer_md": "Yes. With every call failing, good jobs use up their tries and are set aside. When nearly all jobs fail, stop taking them and wait.",
+      "deeper_md": "Waiting longer between tries helps short troubles, and a later unit shows how a program notices that a service is down.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Two troubles",
+        "md": "One job failing among many is about the job. All jobs failing is about something outside them.",
+        "verify": {
+          "id": "q-br-dlq-outage",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-dlq-max-attempts"
+          ],
+          "prompt_md": "Every job has failed since 10:00 with connection refused. What should the workers do?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Use up the limit so the line stays short",
+              "correct": false,
+              "why_md": "Good jobs would fill the pile."
+            },
+            {
+              "id": "b",
+              "md": "Stop taking jobs and try one now and then",
+              "correct": true,
+              "why_md": "Right. The jobs are kept and no tries are wasted."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-dlq-what-in-pile",
+      "beat": "b-lesson",
+      "question": "What do I do with the jobs that are set aside?",
+      "match": [
+        "dead letter",
+        "set aside",
+        "redrive",
+        "replay",
+        "what next"
+      ],
+      "answer_md": "Read the error. Mend the code or data and send it back, send it back unchanged if the trouble has passed, or drop it and record why.",
+      "deeper_md": "Sending back is one more, late delivery, so check that the job is still wanted, still true and still guarded against a repeat.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "A pile has an owner",
+        "md": "Someone is told when a job arrives there, and someone decides.",
+        "verify": {
+          "id": "q-br-dlq-what-in-pile",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-dlq-max-attempts"
+          ],
+          "prompt_md": "A job says a buyer's order was cancelled. What becomes of it?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Send it back until it works",
+              "correct": false,
+              "why_md": "It will never work, and nobody wants it."
+            },
+            {
+              "id": "b",
+              "md": "Drop it and write down why",
+              "correct": true,
+              "why_md": "Right. Nobody wants it now."
+            }
+          ]
+        }
+      }
+    }
   ],
   "problem_ideas": [
     "A malformed JSON message is at the head of a FIFO queue: describe the system's behaviour with and without a DLQ",
@@ -53,5 +841,738 @@
       "entry": "features-2/poison-pill-messages"
     }
   ],
-  "status": "stub"
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "sd-u17-build-sd-dead-letter-queues",
+    "note": "Built as a screen lesson from design.md and the lead's build notes (1 to 7)."
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Dead-letter queues and poison messages",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Dead-letter queues and poison messages",
+          "kcs": [
+            "kc-poison-message",
+            "kc-dlq-max-attempts"
+          ],
+          "est_minutes": 18,
+          "blocks": [
+            {
+              "id": "blk-sd-dead-letter-queues-recall-01",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-lease",
+                "form": "pick",
+                "prompt_md": "In *Message queues and load leveling*, a worker takes a job, which is hidden for 30 seconds, and dies before saying done. What happens to the job?",
+                "spec": {
+                  "options": [
+                    {
+                      "md": "It is gone, since a worker had taken it",
+                      "why_md": "Taking hides a row. Only done deletes it.",
+                      "id": "a"
+                    },
+                    {
+                      "md": "It becomes free when the 30 seconds end",
+                      "why_md": "Yes. The time runs out by itself, and the next worker to ask can take it.",
+                      "correct": true,
+                      "id": "b"
+                    },
+                    {
+                      "md": "It waits until that same worker is back",
+                      "why_md": "No row is tied to one worker. Any worker may take it once it is free.",
+                      "id": "c"
+                    }
+                  ]
+                },
+                "explain_md": "A job is hidden, not deleted, until it is done."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-seven-oclock-01",
+              "block": {
+                "type": "prose",
+                "title": "A mail job from seven o'clock",
+                "md": "Monday, 09:00. Bookbay kept the table `jobs` from *Message queues and load leveling* for its mail. Eight workers each take the oldest free row, which hides it for 30 seconds, send the mail and delete the row. A mail takes 0.8 seconds, so eight workers can send 10 a second, and 8 arrive. (Bookbay and every figure here are supposed.)\n\nOne row has been there since 07:00: the confirmation for order 6342. The buyer's name has an unusual character in it, and the library that draws the mail can't cope. It doesn't return an error. It **kills the whole worker program**. A killed worker is started again at once, but needs about a minute to be ready, because it has fonts and templates to load.\n\nAt 09:00 the dashboard shows: **oldest job waiting** 2 hours; **errors logged by the mail program** none; **worker restarts since 07:00** many; **mails arriving** 8 a second."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-seven-oclock-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-one-row",
+                "form": "pick",
+                "prompt_md": "What has this one row been doing to the mail queue since 07:00?",
+                "spec": {
+                  "options": [
+                    {
+                      "md": "Nothing more: one buyer lacks a mail, and the others go out on time",
+                      "why_md": "That is what you would hope. Count how often the row comes back, and how long each worker it kills is away.",
+                      "id": "a"
+                    },
+                    {
+                      "md": "Making every reader's mail later and later as the hours pass",
+                      "why_md": "Yes. One row has slowed the whole queue.",
+                      "correct": true,
+                      "id": "b"
+                    },
+                    {
+                      "md": "Stopping all mail, because all eight workers are now down",
+                      "why_md": "Only one worker at a time can hold the row. But look how long a killed one is away.",
+                      "id": "c"
+                    },
+                    {
+                      "md": "Nothing by now, since the queue gave up after a few tries",
+                      "why_md": "Nothing in our table counts tries, so nothing gives up.",
+                      "id": "d"
+                    }
+                  ]
+                },
+                "explain_md": "Count how often the row is taken, and what each taking costs."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-seven-oclock-04",
+              "block": {
+                "type": "prose",
+                "md": "**Everybody's mail is late.** By 09:00 about 3,600 mails are waiting, and a new one waits 8 minutes. The row has been taken 240 times. What is strange is that every part of the system did exactly what you were told it does."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-every-part-01",
+              "block": {
+                "type": "prose",
+                "title": "Every part did its job",
+                "md": "Here is row 6342's morning. **Step through it**, and at each step ask which of the queue's rules is at work."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-every-part-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-dlq-loop",
+                "kind": "sequence",
+                "title": "One row, one worker after another",
+                "alt": "A sequence between the jobs table and three workers. Worker A takes the oldest row and is killed. The row is hidden, so worker B gets a newer job. After 30 seconds the row is free and oldest, so worker C takes it and is killed too.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "a",
+                      "label": "Worker A"
+                    },
+                    {
+                      "id": "b",
+                      "label": "Worker B"
+                    },
+                    {
+                      "id": "c",
+                      "label": "Worker C"
+                    },
+                    {
+                      "id": "t",
+                      "label": "Jobs table"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "a",
+                      "label": "take the oldest row",
+                      "to": "t"
+                    },
+                    {
+                      "from": "a",
+                      "label": "drawing 6342: A killed",
+                      "kind": "note"
+                    },
+                    {
+                      "from": "b",
+                      "label": "any free job?",
+                      "to": "t"
+                    },
+                    {
+                      "from": "t",
+                      "label": "a newer job",
+                      "to": "b"
+                    },
+                    {
+                      "from": "t",
+                      "label": "30 s later: 6342 free",
+                      "kind": "note"
+                    },
+                    {
+                      "from": "c",
+                      "label": "take the oldest row",
+                      "to": "t"
+                    },
+                    {
+                      "from": "t",
+                      "label": "row 6342 again",
+                      "to": "c"
+                    },
+                    {
+                      "from": "c",
+                      "label": "drawing 6342: C killed",
+                      "kind": "note"
+                    }
+                  ]
+                },
+                "start": 1
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-every-part-12",
+              "block": {
+                "type": "prose",
+                "md": "Each rule you met is sensible. A taken job is **hidden, not deleted**, so a dead worker's job is not lost. The **lease runs out by itself**, so nobody has to notice the death. The **oldest job goes first**, so that none waits for ever. A dead worker is **started again**, so that you don't run short.\n\nTogether they hand a job that kills its worker to a fresh worker every 30 seconds, without end. **Nothing in them counts.**"
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-everybody-late-01",
+              "block": {
+                "type": "prose",
+                "title": "Why is everybody's mail late?",
+                "md": "One row, one worker at a time: how can that slow 8 mails a second? Add up what each crash costs."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-everybody-late-11",
+              "block": {
+                "type": "compare",
+                "title": "Why the whole line slows",
+                "columns": [
+                  "What happens",
+                  "How much"
+                ],
+                "rows": [
+                  [
+                    "One worker killed",
+                    "every 30 s"
+                  ],
+                  [
+                    "Each is away for",
+                    "60 s"
+                  ],
+                  [
+                    "So, restarting at any moment",
+                    "2 of the 8"
+                  ],
+                  [
+                    "The other 6 send",
+                    "6 ÷ 0.8 = 7.5 a second"
+                  ],
+                  [
+                    "Arriving",
+                    "8 a second"
+                  ],
+                  [
+                    "The line grows by",
+                    "1,800 an hour"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-everybody-late-12",
+              "block": {
+                "type": "prose",
+                "md": "Those are the numbers that opened *Back pressure: when the queue keeps growing*, reached this time without anyone switching a worker off.\n\n*Can't I add two more workers?* The line would keep up again, and perhaps nobody would look for weeks. The row would still be there, that buyer would still have no mail, and a second row like it would put you back.\n\n*Can't the worker catch the error?* Not this one: a killed program runs no more lines. And where a program can catch an error, trying again meets the same name, the same library and the same failure. **Trying again is the cure for bad luck. It is no cure for a bad message.**"
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-where-to-count-01",
+              "block": {
+                "type": "prose",
+                "title": "Where can the tries be counted?",
+                "md": "So a job needs a limit: after some number of tries, stop. A colleague adds a column, `tries`, and changes the worker like this."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-where-to-count-11",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "job = take_oldest_free_job()      # hides it for 30 s\nif job.tries >= 5:\n    set_aside(job)\nelse:\n    try:\n        send_mail(job)            # 6342 kills it here\n        delete(job)\n    except Exception:\n        job.tries = job.tries + 1\n        save(job)",
+                "caption_md": "The colleague's worker (to read, not to run)"
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-where-to-count-12",
+              "block": {
+                "type": "prose",
+                "md": "It goes live at 09:05. An hour later row 6342 has been taken 120 more times, and its `tries` is still 0."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-where-to-count-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-where-count",
+                "form": "pick",
+                "prompt_md": "Where must the count go up, so that this job gets counted?",
+                "spec": {
+                  "options": [
+                    {
+                      "md": "At the taking of the job, before any work",
+                      "why_md": "Yes. That has always happened by the time the worker dies.",
+                      "correct": true,
+                      "id": "a"
+                    },
+                    {
+                      "md": "In an `except` that catches every error",
+                      "why_md": "No `except` runs in a program that has been killed, however wide it is.",
+                      "id": "b"
+                    },
+                    {
+                      "md": "In the restarted worker, for its last job",
+                      "why_md": "The new program starts empty. It doesn't know what the dead one held.",
+                      "id": "c"
+                    },
+                    {
+                      "md": "When the lease ends and the row is free",
+                      "why_md": "Nothing runs at that moment. `free_at` is only a time that the next worker compares with.",
+                      "id": "d"
+                    }
+                  ]
+                },
+                "explain_md": "Only what happens before the crash can be relied on."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-where-to-count-04",
+              "block": {
+                "type": "prose",
+                "md": "**Count at the taking.** It is the one thing that certainly happens before the crash, so the worker that takes a row adds 1 in the same statement that hides it:\n\n```sql\nUPDATE jobs\nSET free_at = now() + interval '30 seconds',\n    tries = tries + 1\nWHERE id = 6342 AND free_at <= now();\n```\n\nThis counts **tries**, not failures. A worker stopped by a new release while holding a healthy job uses up one of that job's tries too. Remember that when you choose the limit."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-set-aside-01",
+              "block": {
+                "type": "prose",
+                "title": "The sixth time, set it aside",
+                "md": "Now there is something to limit, and at 10:05 the mended worker goes live. Bookbay's rule: **a row may be tried 5 times. The worker that takes it a sixth time does not run it.** It moves the row to a second table, `dead_jobs`, in one transaction, and takes the next job. It never draws the mail, so this worker is in no danger."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-set-aside-11",
+              "block": {
+                "type": "compare",
+                "title": "`dead_jobs` at 10:08",
+                "columns": [
+                  "job",
+                  "tries",
+                  "last error",
+                  "moved"
+                ],
+                "rows": [
+                  [
+                    "confirmation, order 6342",
+                    "6",
+                    "none: the worker was killed",
+                    "10:07:30"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-set-aside-12",
+              "block": {
+                "type": "prose",
+                "md": "No worker is restarting now. All eight send again, 10 a second against 8, and the line drains in about three quarters of an hour.\n\nA place like `dead_jobs` is a **dead-letter queue** (a *DLQ*), here simply a second table. The job that sent you here is a **poison message**: one that fails every time it is tried.\n\nAn error that the code *can* catch is written into `last error` by the `except`. The row stays hidden until its lease ends, comes back, and is counted again like any other. A killed worker writes nothing, and that blank is a clue of its own: look in the machine's log.\n\nIf somebody is watching the job, as a reader watches **Download all my orders** in *Task queues and background jobs*, the same transaction writes **failed** on the row they see. Otherwise their page says *running* for ever."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-why-five-01",
+              "block": {
+                "type": "prose",
+                "title": "Why five?",
+                "md": "Why not set a job aside at its first failure? Or be generous and allow 500? Each choice is paid for by a different job."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-why-five-11",
+              "block": {
+                "type": "compare",
+                "title": "Three limits, two kinds of job",
+                "columns": [
+                  "Limit",
+                  "A send that fails once, by chance",
+                  "Row 6342"
+                ],
+                "rows": [
+                  [
+                    "1",
+                    "set aside, though the next try would work",
+                    "kills 1 worker"
+                  ],
+                  [
+                    "5",
+                    "gets 4 more chances",
+                    "kills 5 workers, then leaves"
+                  ],
+                  [
+                    "500",
+                    "gets 499 more chances",
+                    "kills workers for over 4 hours"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-why-five-12",
+              "block": {
+                "type": "prose",
+                "md": "Too low, and bad luck looks like a bad message: with a limit of 1, every release would throw the jobs that the workers were holding into the pile. Too high, and one bad job goes on taking workers, 500 tries at 30 seconds apart being 4 hours and 10 minutes.\n\nBookbay takes 5. It is a choice, not a law: lower where each try is costly or does harm, higher where failures usually pass.\n\nOthers have chosen limits too. Queue services call this the **max delivery attempts**, and count the deliveries for you. Amazon's SQS names it `maxReceiveCount`: how many times a message may be received before it is moved to a dead-letter queue. RabbitMQ's quorum queues stop at 20 unless you say otherwise, and then **drop** the message if you have named no dead-letter place.\n\nBut look at what 5 tries, 30 seconds apart, amount to. A job that keeps failing is out of the line after **two and a half minutes**."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-company-down-01",
+              "block": {
+                "type": "prose",
+                "title": "The mail company goes down",
+                "md": "Tuesday. At 10:00 the mail company stops answering, and at 11:00 it is back. In between, every call fails at once with *connection refused*. Nothing is wrong with any job.\n\n8 mails a second go on arriving, 28,800 in the hour. The workers keep to the rule: 5 tries, then aside."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-company-down-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-outage",
+                "form": "pick",
+                "prompt_md": "At 11:00 the company is back. Where are most of that hour's mails?",
+                "spec": {
+                  "options": [
+                    {
+                      "md": "Still in `jobs`, and they go out now the company is back",
+                      "why_md": "They would be, if nothing had a limit. Each mail has been trying all hour.",
+                      "id": "a"
+                    },
+                    {
+                      "md": "In `dead_jobs`, where no worker will ever send them",
+                      "why_md": "Yes. Two and a half minutes of trouble is enough to condemn a good mail.",
+                      "correct": true,
+                      "id": "b"
+                    },
+                    {
+                      "md": "Sent late: a later try found the company back",
+                      "why_md": "A later try is exactly what the limit took from them.",
+                      "id": "c"
+                    }
+                  ]
+                },
+                "explain_md": "Each mail is tried 5 times, 30 seconds apart."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-company-down-04",
+              "block": {
+                "type": "prose",
+                "md": "**In the pile: 27,840 of the 28,800.** Each good mail was tried at 0, 30, 60, 90 and 120 seconds, failed five times for a reason that had nothing to do with it, and was set aside. Only the mails of the last two minutes still had a try left when the company came back.\n\nThe workers did as they were told. A limit counts tries, and it can't tell whose fault the failures were. Real teams have filled a pile with good work in just this way."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-two-troubles-01",
+              "block": {
+                "type": "prose",
+                "title": "Two troubles, two cures",
+                "md": "Row 6342 and Tuesday's outage look alike from inside one job: it failed, again. They need opposite cures."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-two-troubles-11",
+              "block": {
+                "type": "compare",
+                "title": "Which trouble is it?",
+                "columns": [
+                  "",
+                  "A bad message",
+                  "Bad luck"
+                ],
+                "rows": [
+                  [
+                    "What you see",
+                    "one job fails, thousands succeed",
+                    "nearly every job fails"
+                  ],
+                  [
+                    "Trying again",
+                    "fails the same way",
+                    "works, later"
+                  ],
+                  [
+                    "So",
+                    "take that job out of the line",
+                    "leave jobs in the line and wait"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-two-troubles-12",
+              "block": {
+                "type": "prose",
+                "md": "So the workers must watch the whole line, not only the job in their hands. When nearly every send is failing, they **stop taking jobs**, and one of them tries a single job every half minute. The mails wait in `jobs`, which a queue is good at (a few may still use up their tries on those single attempts, and can be sent back), and when a try succeeds, everybody starts again. Longer gaps between the tries of one job help with short troubles too. How a program decides that a service is down, and how long it waits, belongs to the unit *Resilience patterns between services*.\n\n*Can't the error tell the two apart?* Often it helps. *No such mailbox* is about this job, and *connection refused* is about the service. A worker may set aside at once a job whose error says that its data is wrong. But a killed worker gives no error at all. And a mistake in your own new code can make **every** job fail, which looks like bad luck and is not: waiting will cure nothing, so somebody has to be told. Stopping is still the safe first move, because it loses no job."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-ordered-line-01",
+              "block": {
+                "type": "prose",
+                "title": "In a line that keeps order",
+                "md": "With eight workers on a queue, the other jobs can at least go round the bad one. In a line that keeps its order they can't. Take a partition of the order log in *Event streaming, partitions and consumer groups*: the team's reader keeps one number, its place, and line 41 fails every time."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-ordered-line-11",
+              "block": {
+                "type": "compare",
+                "title": "One partition, one reader",
+                "columns": [
+                  "Line",
+                  "Event",
+                  "The reader"
+                ],
+                "rows": [
+                  [
+                    "40",
+                    "order 5120 placed",
+                    "done"
+                  ],
+                  [
+                    "41",
+                    "order 5125 placed, with a field it can't read",
+                    "fails, again"
+                  ],
+                  [
+                    "42",
+                    "order 5128 placed",
+                    "waiting"
+                  ],
+                  [
+                    "43",
+                    "order 5125 cancelled",
+                    "waiting"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-ordered-line-12",
+              "block": {
+                "type": "prose",
+                "md": "The place can't say *42 done, 41 not*. So the reader tries line 41 for ever and everything behind it waits, including order 5128, which has nothing wrong with it.\n\nThe cure is the same, with one more step: after a few tries, **copy line 41 to a dead-letter place, and move the place on**. This time it costs something. The cancellation of order 5125 is now handled before the order was ever placed: order is broken for that one order.\n\nWhether that is acceptable depends on what the reader does. A service that suggests books can skip a line and hardly notice. A program that keeps a ledger of money may do better to stop and wake somebody. Amazon says the same of its ordered (FIFO) queues: don't give one a dead-letter queue if you must not break the exact order."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-open-the-pile-01",
+              "block": {
+                "type": "prose",
+                "title": "Somebody has to open the pile",
+                "md": "Setting a job aside keeps the line moving. It sends no mail. A pile that nobody reads is only a slower way to lose work, so give it an **owner** and an **alarm**: anything at all in `dead_jobs` tells the team whose code it is. On Wednesday they open it: nearly 28,000 rows. They sort them by last error and look at one of each kind. Here are the four, each with its job and its last error."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-open-the-pile-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-pile",
+                "form": "sort",
+                "prompt_md": "What should the team do with each job?",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "asis",
+                      "label": "Send it back as it is"
+                    },
+                    {
+                      "id": "mend",
+                      "label": "Mend something first, then send it back"
+                    },
+                    {
+                      "id": "drop",
+                      "label": "Drop it, and write down why"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "i1",
+                      "md": "**Confirmation, order 6342.** No error written; the machine's log shows the worker killed while drawing the name.",
+                      "bucket": "mend",
+                      "why_md": "Unchanged code would meet the same name and be killed again."
+                    },
+                    {
+                      "id": "i2",
+                      "md": "**Confirmation, order 6410.** No delivery date: the order was cancelled at 07:12.",
+                      "bucket": "drop",
+                      "why_md": "Nobody wants this mail any more, and no number of tries will give it a delivery date."
+                    },
+                    {
+                      "id": "i3",
+                      "md": "**Receipt, order 6515.** Connection refused, during Tuesday's outage.",
+                      "bucket": "asis",
+                      "why_md": "Nothing is wrong with it, and the trouble is over."
+                    },
+                    {
+                      "id": "i4",
+                      "md": "**Receipt, order 7007.** No such mailbox: `kim@exmaple.test`.",
+                      "bucket": "mend",
+                      "why_md": "The same address gets the same answer. Correct it with the buyer first."
+                    }
+                  ]
+                },
+                "explain_md": "The error says whether the trouble is in the job, in the code, or has passed."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-open-the-pile-04",
+              "block": {
+                "type": "prose",
+                "md": "**Look first, then act.** Sending a job back (a *redrive*) means putting the row into `jobs` again with `tries` at 0. Dropping is right when the work is no longer wanted, but record who dropped it and why, or in a month nobody can say whether that buyer was owed something. And when the last error is one your code should have handled, mending the code saves the next hundred jobs, not only this one."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-send-it-back-01",
+              "block": {
+                "type": "prose",
+                "title": "Sending it back, six days late",
+                "md": "Last Monday some jobs were set aside and then forgotten. It is Sunday now. Sending a job back is one more delivery of an old job, so all you know about repeats applies, and some of what protected you may have run out.\n\n*Idempotency keys and idempotent consumers* left one rule: keep your notes longer than anything can still try again. Bookbay keeps its notes of finished work for 7 days. The card company, as in that lesson, forgets its keys after 24 hours."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-send-it-back-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-send-back",
+                "form": "pick",
+                "prompt_md": "Which of these can go back into the queue just as it is?",
+                "spec": {
+                  "options": [
+                    {
+                      "md": "Charge 299 for order 7101, with the key `charge:7101`",
+                      "why_md": "The company forgot that key days ago. If the first try charged, this one charges again. Ask the company first.",
+                      "id": "a"
+                    },
+                    {
+                      "md": "Send *your parcel leaves today* for order 7102",
+                      "why_md": "It was true last Monday. A job can grow false while it waits.",
+                      "id": "b"
+                    },
+                    {
+                      "md": "Add 10 points for order 7103, noted done in the same commit",
+                      "why_md": "Yes. If it ran on Monday, the note is still there and nothing happens. If not, the points arrive late.",
+                      "correct": true,
+                      "id": "c"
+                    },
+                    {
+                      "md": "Set order 7104 to *shipped*, whatever its status is now",
+                      "why_md": "The parcel may have come back since. An old write must say which status it may change.",
+                      "id": "d"
+                    }
+                  ]
+                },
+                "explain_md": "Ask whether the work is still wanted, still true, and still guarded."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-send-it-back-04",
+              "block": {
+                "type": "prose",
+                "md": "**A job ages while it waits.** Before you send a pile back, ask of each kind of job: is the work still wanted, is it still true, and is the guard against a repeat still there? Then send back a few, watch them succeed, and then the rest at a rate the queue can take. The outage's 27,840 mails, for one, would go back into a queue that finishes 10 a second while 8 arrive: at the spare 2 a second they need nearly four hours.\n\nBookbay's pile is a table, which keeps its rows. A queue service may not. In SQS's standard queues a message's age still counts from when it was first sent, even after it has moved. With the usual 4 days, one that spent a day in the first queue has 3 left in the pile. **Keep the pile's messages longer than the first queue's.**"
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-who-owes-01",
+              "block": {
+                "type": "prose",
+                "title": "Who still owes it?",
+                "md": "When these two units began, a reader's thank-you page waited for the mail company. Now it says thank you first, and from that moment something has to remember what is still owed."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-who-owes-11",
+              "block": {
+                "type": "compare",
+                "title": "What can go wrong after *thank you*",
+                "columns": [
+                  "If",
+                  "What holds"
+                ],
+                "rows": [
+                  [
+                    "the mail company is slow",
+                    "answer first, and write the work down as a job"
+                  ],
+                  [
+                    "a worker dies",
+                    "the job is hidden, not deleted, until it is done"
+                  ],
+                  [
+                    "jobs arrive faster than they finish",
+                    "enough workers, a limit, and an honest no"
+                  ],
+                  [
+                    "a job runs twice",
+                    "a note made with the work, or a key the other side keeps"
+                  ],
+                  [
+                    "a job fails every time",
+                    "a count, a pile, and somebody who reads it"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-who-owes-12",
+              "block": {
+                "type": "prose",
+                "md": "In any design with a queue, ask: **who still owes this, what happens if they do it twice, and what happens if it never succeeds?**"
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A job fails every time it is tried. What stops it from coming back for ever, and what happens to it then?",
+                "points": [
+                  "Count each taking, not each failure: a killed worker reports nothing.",
+                  "One job fails: set it aside in a dead-letter queue after a limit. Nearly all fail: stop taking and wait.",
+                  "Give the pile an owner and an alarm. Mend, send back or drop, and check that an old job is still safe."
+                ],
+                "pitfall": "Treating the dead-letter queue as the end of the story."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Not every queue hands out the oldest first",
+                "md": "SQS's standard queues do not keep a strict order. Its guide says that where the limit is above 3, a message received 3 or more times without being deleted is moved to the back of the queue. That keeps a bad message from the front, but it still comes back until the limit moves it out."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Workers that take several jobs at once",
+                "md": "To save trips, a worker may take 10 jobs in one go. If one of them kills it, the other nine come back too, and their tries go up with no fault of their own. RabbitMQ's manual warns of this for its quorum queues. Smaller batches, or a higher limit, soften it."
+              }
+            },
+            {
+              "id": "blk-sd-dead-letter-queues-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Watch the age",
+                "md": "The age of the oldest job was the dashboard's warning on Monday, as *Back pressure: when the queue keeps growing* said it would be. Alarm on it, and alarm on a pile that is not empty."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

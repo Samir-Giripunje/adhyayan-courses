@@ -1,336 +1,436 @@
 {
-  "hook": {
-    "md": "A phone app buys a book by sending `POST /orders`. After 2 seconds no reply has come, so the request has timed out. The app could send it again. Did the first request reach the server, and is sending it again safe?",
-    "guess": {
+  "schema": "adhy.topic/2",
+  "id": "sd-idempotency",
+  "version": 2,
+  "title": "Idempotency and safe retries",
+  "size": "standard",
+  "est_min": 17,
+  "kcs": [
+    {
+      "id": "kc-idempotent-definition",
+      "version": 2,
+      "statement": "An operation is idempotent when running it twice leaves what running it once left. 'Set the status to shipped' is; 'add 10 points' is not. Say what the state should be, or give the thing done a unique row."
+    },
+    {
+      "id": "kc-retry-needs-idempotency",
+      "version": 2,
+      "statement": "A repeat can come late, after newer changes, so act only from the expected state or only with a newer version. A value worked out from an old read can overwrite another's work. What leaves your database (a mail, a charge) cannot be rewritten to be safe."
+    }
+  ],
+  "mode_hint": "prediction",
+  "mode": "prediction",
+  "requires": [
+    "sd-http"
+  ],
+  "suggests": [
+    "sd-delivery-guarantees"
+  ],
+  "confusable_with": [
+    "sd-delivery-guarantees",
+    "sd-idempotency-keys"
+  ],
+  "introduces": [
+    "idempotency",
+    "retries"
+  ],
+  "uses": [
+    "http method",
+    "at-least-once delivery",
+    "version"
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-idem-write-value",
+      "statement": "Writing a value instead of adding to it is always safe.",
+      "tags": [
+        "kc-idempotent-definition"
+      ]
+    },
+    {
+      "id": "mc-idem-look-first",
+      "statement": "Looking for a row before inserting it is enough to stop a second one.",
+      "tags": [
+        "kc-idempotent-definition"
+      ]
+    },
+    {
+      "id": "mc-idem-late",
+      "statement": "An idempotent write is safe however late it runs.",
+      "tags": [
+        "kc-retry-needs-idempotency"
+      ]
+    },
+    {
+      "id": "mc-idem-flag-outside",
+      "statement": "Noting in your database that a mail is sent makes sending it safe to repeat.",
+      "tags": [
+        "kc-retry-needs-idempotency"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "idempotency",
+      "md": "Running it twice leaves what running it once left, as with an HTTP request."
+    },
+    {
+      "term": "retries",
+      "md": "Doing something again because no answer came, or the last attempt failed."
+    }
+  ],
+  "format": "before-pain-after",
+  "recall": [
+    {
       "type": "turn",
-      "id": "tn-guess-timeout",
+      "id": "tn-recall-idem",
       "form": "pick",
-      "prompt_md": "After the timeout, what can the app know about the first request?",
+      "prompt_md": "In *HTTP: requests, status codes and the lost reply*, what does it mean that a request is idempotent?",
       "spec": {
         "options": [
           {
-            "id": "a",
-            "md": "It failed, so sending again is safe",
-            "why_md": "That would mean no reply proves no order was made. The server may have saved the order and the reply may be lost.",
-            "misconception": "mc-timeout-means-failed"
-          },
-          {
-            "id": "b",
-            "md": "It succeeded, so the app should not send again",
-            "why_md": "That would mean silence proves success. The request may never have arrived.",
-            "misconception": "mc-timeout-means-failed"
-          },
-          {
-            "id": "c",
-            "md": "Nothing: the server may or may not have applied it",
+            "md": "Sending it twice has the same effect as once",
+            "why_md": "Yes. The same effect, though the reply may differ.",
             "correct": true,
-            "why_md": "Right. A timeout is only silence, and silence fits both a lost request and a lost reply."
+            "id": "a"
+          },
+          {
+            "md": "Sending it twice gets the same reply both times",
+            "why_md": "A second delete may say *not found*. The effect is what counts.",
+            "id": "b"
+          },
+          {
+            "md": "It can never be lost on the way to the server",
+            "why_md": "Any request can be lost. This is about what a repeat does.",
+            "id": "c"
           }
         ]
       },
-      "explain_md": "The app only sees that no reply arrived. The request may have been lost on the way, or the server may have saved the order and the reply was lost. Both look the same."
+      "explain_md": "The same effect, not the same reply."
     }
-  },
-  "answer": "**Idempotency** means applying an operation many times has the same effect as applying it once. **Retries**, the repeat attempts a client makes after a timeout, are safe for idempotent operations and risky for the rest.",
-  "flow": [
+  ],
+  "screens": [
     {
-      "id": "s-set-versus-add",
-      "kind": "example",
-      "title": "Setting a balance repeats safely; adding does not",
-      "md": "An account holds 50. Run each operation once, then three times.",
-      "block": {
-        "type": "compare",
-        "title": "Same operation, repeated",
-        "columns": [
-          "Operation",
-          "After 1 run",
-          "After 3 runs",
-          "Idempotent?"
-        ],
-        "rows": [
-          [
-            "Set balance to 100",
-            "100",
-            "100",
-            "Yes"
-          ],
-          [
-            "Add 10 to balance",
-            "60",
-            "80",
-            "No"
-          ]
-        ]
-      }
-    },
-    {
-      "id": "s-timeout-hides-outcome",
-      "kind": "explain",
-      "title": "A timeout hides what the server did",
-      "md": "Follow one request.\n\n1. The phone sends `POST /orders`.\n2. The server saves the order.\n3. The reply is lost, and the phone's 2-second timer ends.\n\nThe phone sees the same silence as when the request itself was lost. So it cannot tell whether the server applied it.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-timeout-lost-reply",
-        "kind": "sequence",
-        "title": "A lost reply",
-        "alt": "The phone sends POST /orders. The server saves the order and sends a reply, but the reply is lost. The phone's 2-second timer ends with no answer, so it cannot tell that the order was saved.",
-        "spec": {
-          "participants": [
-            {
-              "id": "p",
-              "label": "Phone"
-            },
-            {
-              "id": "s",
-              "label": "Server"
-            }
-          ],
-          "messages": [
-            {
-              "from": "p",
-              "to": "s",
-              "label": "POST /orders",
-              "step": 1
-            },
-            {
-              "from": "s",
-              "kind": "note",
-              "label": "Order saved",
-              "step": 2
-            },
-            {
-              "from": "s",
-              "to": "p",
-              "kind": "reply",
-              "label": "201 Created (lost)",
-              "step": 3
-            },
-            {
-              "from": "p",
-              "kind": "note",
-              "label": "Timer ends after 2 s",
-              "step": 3
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "s-retry-only-if-idempotent",
-      "beside": "s-timeout-hides-outcome",
-      "kind": "explain",
-      "title": "Retry only what repeats safely",
-      "md": "After a timeout, a retry sends the request again. If the first one was applied, a retry of an idempotent operation changes nothing more. By HTTP's rules, `GET`, `PUT` and `DELETE` are idempotent and `POST` is not: a retried `POST /orders` can create a second order.",
-      "block": {
-        "type": "callout",
-        "kind": "tip",
-        "title": "DELETE and the 404",
-        "md": "Deleting item 42 twice may give 200, then 404. The replies differ, but the server ends in the same state: item 42 is gone. That is still idempotent."
-      }
-    },
-    {
-      "id": "s-sort-operations",
-      "kind": "try",
-      "title": "Sort the operations",
-      "md": "Decide whether repeating each operation changes the outcome beyond the first run.",
+      "id": "s-run-twice",
+      "title": "Run each job twice",
+      "md": "A worker keeps its job until the work is done, so any job can run twice. Before you build anything to prevent that, look at what each job actually says. (Bookbay, its readers and every figure here are invented.)\n\n**Run each of these twice in your head.** The `parcels` table gives every new row its own number and has no other rule. Nia is reader 7.",
       "turn": {
         "type": "turn",
-        "id": "tn-sort-idempotent",
+        "id": "tn-sort-lines",
         "form": "sort",
-        "prompt_md": "Is each operation idempotent?",
+        "prompt_md": "Does a second run change anything that the first had not?",
         "spec": {
           "buckets": [
             {
-              "id": "yes",
-              "label": "Idempotent"
+              "id": "same",
+              "label": "Twice leaves what once left"
             },
             {
-              "id": "no",
-              "label": "Not idempotent"
+              "id": "more",
+              "label": "A second run does something more"
             }
           ],
           "items": [
             {
-              "id": "a",
-              "md": "Set a user's profile photo to photo_9",
-              "bucket": "yes",
-              "why_md": "Running it again leaves the photo set to photo_9."
+              "id": "i1",
+              "md": "`UPDATE points SET total = total + 10 WHERE reader = 7`",
+              "bucket": "more",
+              "why_md": "Each run adds 10 to whatever is there."
             },
             {
-              "id": "b",
-              "md": "Append a message to a chat",
-              "bucket": "no",
-              "why_md": "Each run adds another message."
+              "id": "i2",
+              "md": "`UPDATE orders SET status = 'shipped' WHERE order_id = 5120`",
+              "bucket": "same",
+              "why_md": "The second run writes *shipped* over *shipped*."
             },
             {
-              "id": "c",
-              "md": "Add 10 credits to a balance",
-              "bucket": "no",
-              "why_md": "Each run adds another 10, so repeats keep changing the balance."
+              "id": "i3",
+              "md": "`INSERT INTO parcels (order_id) VALUES (5120)`",
+              "bucket": "more",
+              "why_md": "Each run makes a new row, so the warehouse packs two parcels."
             },
             {
-              "id": "d",
-              "md": "Delete the file report.pdf",
-              "bucket": "yes",
-              "why_md": "After the first run the file is gone; more runs leave it gone."
+              "id": "i4",
+              "md": "Set Nia's delivery address to the one written in the job",
+              "bucket": "same",
+              "why_md": "The same address written twice is the same address."
             },
             {
-              "id": "e",
-              "md": "Transfer 50 from account A to account B",
-              "bucket": "no",
-              "why_md": "Each run moves another 50."
+              "id": "i5",
+              "md": "Send Nia the mail *your parcel has left*",
+              "bucket": "more",
+              "why_md": "Each run sends a mail."
+            }
+          ]
+        }
+      },
+      "after_md": "The two that are safe are **idempotent**, the word from *HTTP: requests, status codes and the lost reply*: a second run leaves what the first left. Look at how they are written. They say **what should be true**: the status is shipped; the address is this one. The other three say **do something more**: add, insert, send. Most of this lesson is turning the second kind into the first, and it costs a few words, not new machinery.",
+      "introduces": [
+        "idempotency",
+        "retries"
+      ]
+    },
+    {
+      "id": "s-set-total",
+      "title": "Don't add. Write the total?",
+      "md": "Take the points first. The obvious mend is to stop saying *add 10*. The worker reads Nia's total, 100, works out 110, and writes `SET total = 110`. Run that twice and it is 110 both times.\n\nNow Nia has **two** orders, 5120 and 5121, worth 10 points each. Two workers take one job each, and both read her total before either has written.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-two-orders",
+        "form": "pick",
+        "prompt_md": "What is Nia's total when both workers have finished?",
+        "spec": {
+          "options": [
+            {
+              "md": "100",
+              "why_md": "Both workers do write. What number is in each one's line?",
+              "id": "a"
             },
             {
-              "id": "f",
-              "md": "Set an order's status to shipped",
-              "bucket": "yes",
-              "why_md": "The status is shipped after one run and after ten."
+              "md": "110",
+              "why_md": "Yes. Each read 100 and wrote 110, the second over the first.",
+              "correct": true,
+              "id": "b"
+            },
+            {
+              "md": "120",
+              "why_md": "That is what she is owed. But what did each worker read, and what does it then write?",
+              "id": "c"
+            },
+            {
+              "md": "130",
+              "why_md": "Neither worker adds to what the other wrote. Each writes a number worked out earlier.",
+              "id": "d"
             }
           ]
         },
-        "explain_md": "Operations that set a final value or remove something repeat safely. Operations that add to or append onto existing state do not."
-      }
+        "explain_md": "One order's points are gone."
+      },
+      "guess": true,
+      "after_md": "**110.** The line *is* idempotent, and still wrong, because the 110 came from a number read a moment before. It is the same trouble as two buyers and the last copy in *Relational databases, ACID and transactions*: read, decide, save, with a gap in the middle. So *write the value* is safe only when the value doesn't depend on what was there, like an address. A total does."
+    },
+    {
+      "id": "s-one-row",
+      "title": "Write down which order it was",
+      "md": "What should be true, then? Not a total. This: **order 5120 has given its 10 points.** Write that down as a fact of its own, one row for each order, and work the total out from the rows.\n\n`order_id` is declared unique, so a second row for the same order is refused, and `DO NOTHING` says: when that happens, carry on.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "sql",
+          "code": "INSERT INTO point_awards (order_id, reader, points)\nVALUES (5120, 7, 10)\nON CONFLICT (order_id) DO NOTHING;"
+        },
+        {
+          "type": "compare",
+          "title": "Nia's rows after both jobs have run, each of them twice",
+          "columns": [
+            "order_id",
+            "reader",
+            "points"
+          ],
+          "rows": [
+            [
+              "5077 (last month)",
+              "7",
+              "100"
+            ],
+            [
+              "5120",
+              "7",
+              "10"
+            ],
+            [
+              "5121",
+              "7",
+              "10"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Her total is the sum, **120**. Each job can run any number of times, in any order, beside the other.\n\n*Couldn't the worker just look for the row first?* Two copies of one job can both look, both find nothing, and both insert. The **unique constraint** is checked as the row goes in, so the database lets exactly one of them in, as with the two copies of one Buy in *HTTP: requests, status codes and the lost reply*."
+        },
+        {
+          "type": "prose",
+          "md": "The same cure mends the parcel line: make `order_id` unique in `parcels`, and insert with the same `ON CONFLICT (order_id) DO NOTHING`. The row's own number would not do, since every insert gets a fresh one. **Make unique the name of the thing that must happen once.**"
+        }
+      ]
+    },
+    {
+      "id": "s-late",
+      "title": "A repeat that comes late",
+      "md": "`SET status = 'shipped'` passed the test: twice is like once. Now let the second run come **late**.\n\nOn Monday the job *mark order 5120 shipped* runs, and its done is lost. Before the queue hands the job out again, the parcel comes back undelivered, and the shop sets the order to `returned`. Then the old job runs once more.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-late",
+        "form": "pick",
+        "prompt_md": "What does the order's status say now?",
+        "spec": {
+          "options": [
+            {
+              "md": "`returned`, as the job had already run",
+              "why_md": "The job's line does not know whether it has run. What does it write?",
+              "id": "a"
+            },
+            {
+              "md": "`shipped`, over the newer value",
+              "why_md": "Yes. The line writes *shipped* whatever is there.",
+              "correct": true,
+              "id": "b"
+            },
+            {
+              "md": "`returned`: the database refuses the old job",
+              "why_md": "Nothing in the line or the table gives a reason to refuse.",
+              "id": "c"
+            }
+          ]
+        },
+        "explain_md": "An unconditional write takes no notice of what has happened since."
+      },
+      "guess": true,
+      "after_md": "**`shipped`.** Being idempotent only promises that the same job twice *in a row* leaves what one run left. It says nothing about a job that comes back after something else has changed. So say **from which state** the job may act:\n\n```sql\nUPDATE orders SET status = 'shipped'\nWHERE order_id = 5120 AND status = 'paid';\n```\n\nOn time, the order is `paid` and the line changes it. Late, it finds `returned`, and changes no row."
+    },
+    {
+      "id": "s-version",
+      "title": "An address has no next state",
+      "md": "An order moves from `paid` to `shipped` to `returned`, so a job can name the state it expects. An address can change any number of times, to anything.\n\nNia changes hers twice in a minute, first to *12 Mill Lane* and then to *4 Quay Street*. Each change makes a job that updates the warehouse's copy. The first job is held up and arrives **last**.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-version",
+        "form": "pick",
+        "prompt_md": "What must each job carry, so that the warehouse ends with *4 Quay Street* whichever arrives last?",
+        "spec": {
+          "options": [
+            {
+              "md": "A change number, applied only if it is higher",
+              "why_md": "Yes. The older change is refused, however late it comes.",
+              "correct": true,
+              "id": "a"
+            },
+            {
+              "md": "The time at which the worker runs the job",
+              "why_md": "The late job runs last, so it would carry the newest time.",
+              "id": "b"
+            },
+            {
+              "md": "The address before, to change only from it",
+              "why_md": "If the second job came first, the copy holds neither, and the change is dropped.",
+              "id": "c"
+            },
+            {
+              "md": "A mark saying this job has not yet run",
+              "why_md": "Neither job has run before. Both are new, and one is old news.",
+              "id": "d"
+            }
+          ]
+        }
+      },
+      "after_md": "A **version**, as in *Quorum reads and writes*: a number that goes up with each change, given by the shop's database when the change is made, not by the worker that carries it.\n\n```sql\nUPDATE warehouse_address\nSET address = '4 Quay Street', version = 3\nWHERE reader = 7 AND version < 3;\n```\n\nSend the same save again, with the same version, and a copy that has it is not changed. An older one, `version = 2`, finds `3 < 2` false and changes nothing."
+    },
+    {
+      "id": "s-mail",
+      "title": "The line you can't rewrite",
+      "md": "One line of the first screen is left: *send Nia the parcel mail*. You have tools now, and you can use them on your own database, say a `mails` table with one row for each order and `order_id` unique. But after that comes a call to the mail company, which is not in your database. So the worker has two steps to take, the row and the call, and it can die between them. Here is every way to order them.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Two steps, on two machines",
+          "columns": [
+            "The worker",
+            "Dies",
+            "What Nia gets"
+          ],
+          "rows": [
+            [
+              "adds the row, then sends if the row was new",
+              "after the row",
+              "**no mail**: the row says sent, so no later run sends it"
+            ],
+            [
+              "sends, then adds the row",
+              "after sending",
+              "**two mails**: there is no row, so the next run sends again"
+            ],
+            [
+              "looks for a row, sends if there is none, then adds it",
+              "after sending",
+              "**two mails**: looking first leaves the same gap"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "No order of the steps gives her exactly one. The call leaves your database, and no line of SQL reaches it.\n\nYou can make what you say about **your own data** safe to repeat: a value, a state, a unique row, a version. A mail or a charge leaves it. There the other side has to remember, or you choose which mistake to risk. That is the next lesson."
+        }
+      ]
+    },
+    {
+      "id": "s-your-turn",
+      "title": "Your turn: two jobs",
+      "md": "Two more of Bookbay's jobs. Write what each should say, so that a second run, even a late one, does no harm. Notes in SQL or plain words are fine.\n\n1. *Take one copy of book 812 from stock for order 5120.*\n2. *Cancel order 5120, unless it has already been shipped.*",
+      "turn": {
+        "type": "turn",
+        "id": "tn-rewrite",
+        "form": "open",
+        "prompt_md": "Rewrite both jobs.",
+        "spec": {
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "Job 1 records something for order 5120 that can exist only once, such as a unique reservation"
+            },
+            {
+              "id": "r2",
+              "md": "Job 1 takes the copy only when that record is new, in one transaction with it"
+            },
+            {
+              "id": "r3",
+              "md": "Job 2 names the states it may cancel from, so a shipped order is left alone"
+            },
+            {
+              "id": "r4",
+              "md": "A second or late run of each changes nothing"
+            }
+          ],
+          "model_md": "**Job 1:** add a row to `reservations` with `order_id` unique; only if it went in, take one from `copies_left`, and commit both together. A second run adds no row and takes nothing. **Job 2:** `UPDATE orders SET status = 'cancelled' WHERE order_id = 5120 AND status IN ('pending', 'paid')`. A shipped order does not match, and a second run finds *cancelled* and changes nothing.",
+          "pushback": {
+            "md": "A colleague writes `SET copies_left = copies_left - 1 WHERE book_id = 812 AND copies_left >= 1`. Is job 1 now safe to repeat?",
+            "model_md": "No. The condition stops the stock going below zero. It does not know that order 5120 has already had its copy, so a second run takes another one."
+          }
+        }
+      },
+      "after_md": "For the charge and the mail, something has to remember. *Idempotency keys and idempotent consumers* builds that, starting from a handler that looks careful and isn't."
     }
   ],
   "recap": {
-    "ask": "A request times out. Why can the client not simply assume it failed?",
+    "ask": "A job may run twice, and late. How do you write it so that no harm follows?",
     "points": [
-      "Idempotent: N runs have the same effect as one run.",
-      "A timeout does not say whether the server applied the request.",
-      "Retry idempotent operations; by HTTP rules GET, PUT and DELETE qualify and POST does not."
+      "Say what should be true, not what to add. For things counted, give each one a unique row.",
+      "Change only from the expected state, or only for a newer version, so that a late copy does nothing.",
+      "A mail or a charge leaves your database, and no rewording there makes it safe."
     ],
-    "pitfall": "Do not retry a POST after a timeout and assume it is safe. The first attempt may have worked."
+    "pitfall": "Writing a value worked out from an old read and calling it idempotent."
   },
   "deeper": [
     {
-      "title": "Same effect does not mean same reply",
-      "md": "Idempotent describes the effect on the server's state, not the reply. The second DELETE of an item may return 404 where the first returned 200, and it is still idempotent, because the state afterwards is the same. HTTP also describes what a method is meant to do. A server that does not follow those rules can break it: a badly written GET that changes data is not idempotent in practice."
+      "title": "A running total",
+      "md": "A total may be kept for speed beside the rows. Change it in the same transaction as the insert, and only when a row really went in."
     },
     {
-      "title": "Making a POST safe to retry",
-      "md": "POST is not idempotent by definition, yet clients still need to retry it. The usual fix is to give each request a unique key so the server can recognise a repeat and answer without doing the work twice. That idea, an idempotency key, has its own lesson. In an interview, say the three possible server states after a timeout, ask will it work later and could a duplicate harm, then name the key as the fix."
+      "title": "Delete, and replace",
+      "md": "Deleting by id is safe to repeat: the second run finds nothing to delete. Replacing a whole record is too. Both become unsafe when late: a late delete removes something made again under the same id. So don't reuse ids."
+    },
+    {
+      "title": "Who gives the version",
+      "md": "The version must come from the one place where the changes are put in order, here the shop's database: add 1 to the row's version in the same statement as the change. Workers' clocks can disagree, and a late job would carry a late time."
     }
   ],
   "visual_fit": {
-    "kind": "sequence",
-    "why": "A lost reply is about order in time: the server acts before the reply goes missing, and a sequence shows that."
+    "kind": "compare",
+    "why": "The point is what the data holds after one run, two runs and a late run, which rows show."
   },
-  "glossary": [
-    {
-      "term": "idempotency",
-      "md": "The property of an operation whose repeated runs have the same effect as one run. Setting a balance to 100 has it; adding 10 does not."
-    },
-    {
-      "term": "retries",
-      "md": "Repeat attempts a client makes when it gets no reply, usually after a timeout. They are safe when the operation is idempotent."
-    }
-  ],
-  "misconceptions": [
-    {
-      "id": "mc-timeout-means-failed",
-      "statement": "If a request times out, the server did not apply it, so sending it again is safe.",
-      "tags": [
-        "kc-retry-needs-idempotency"
-      ]
-    },
-    {
-      "id": "mc-retry-always-safe",
-      "statement": "Retrying any request after a timeout is safe.",
-      "tags": [
-        "kc-retry-needs-idempotency"
-      ]
-    },
-    {
-      "id": "mc-404-not-idempotent",
-      "statement": "A DELETE that returns 404 on the second call is not idempotent.",
-      "tags": [
-        "kc-idempotent-definition"
-      ]
-    }
-  ],
-  "anticipated_doubts": [
-    {
-      "id": "d-delete-404",
-      "beat": "b-lesson",
-      "question": "If the second DELETE returns 404, is DELETE still idempotent?",
-      "match": [
-        "delete 404",
-        "404 on the second",
-        "second delete",
-        "delete idempotent"
-      ],
-      "answer_md": "Yes. Idempotent is about the effect on the server, not the reply. After one DELETE or ten, item 42 is gone, so the state is the same.",
-      "deeper_md": "A different reply is allowed. What matters is that repeating it does no further harm.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "Reply versus effect",
-        "md": "First `DELETE /items/42`: item removed, reply 200. Second: nothing left to remove, reply 404. The replies differ; the state afterwards is identical: no item 42.",
-        "verify": {
-          "id": "q-br-delete-404",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-idempotent-definition"
-          ],
-          "prompt_md": "A client sends `DELETE /items/42` twice. The first reply is 200 and the second is 404. Is the operation idempotent?",
-          "options": [
-            {
-              "id": "a",
-              "md": "Yes, the state afterwards is the same either way",
-              "correct": true,
-              "why_md": "Right. Idempotency is about the effect, and item 42 is gone after either run."
-            },
-            {
-              "id": "b",
-              "md": "No, because the two replies differ",
-              "correct": false,
-              "why_md": "That would make idempotency depend on the reply. It depends on the effect on the server."
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "d-why-not-always-retry",
-      "beat": "b-lesson",
-      "question": "Why not just retry every timed-out request?",
-      "match": [
-        "always retry",
-        "retry every",
-        "why not retry",
-        "retry post"
-      ],
-      "answer_md": "The first attempt may have worked. Retrying a non-idempotent request, such as a POST that creates an order, can repeat its effect, for example a second order.",
-      "deeper_md": "Retrying idempotent operations is safe because a repeat changes nothing more.",
-      "bridge": {
-        "kind": "worked-example",
-        "title": "A retried add",
-        "md": "A balance is 50. The app sends add 10. The server applies it (60), but the reply is lost. The app retries, and the balance becomes 70, not the 60 intended.",
-        "verify": {
-          "id": "q-br-retry-add",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-retry-needs-idempotency"
-          ],
-          "prompt_md": "A balance is 50. An add-10 request is applied, its reply is lost, and the client retries. What is the balance?",
-          "options": [
-            {
-              "id": "a",
-              "md": "70",
-              "correct": true,
-              "why_md": "Right. Both the first attempt and the retry were applied."
-            },
-            {
-              "id": "b",
-              "md": "60",
-              "correct": false,
-              "why_md": "That ignores the retry, which was also applied."
-            }
-          ]
-        }
-      }
-    }
+  "exit_ticket": [
+    "sd-idempotency/exit-1",
+    "sd-idempotency/exit-2",
+    "sd-idempotency/exit-3"
   ],
   "depth_threads": [
     {
@@ -348,50 +448,107 @@
       "status": "stub"
     }
   ],
-  "schema": "adhy.topic/2",
-  "id": "sd-idempotency",
-  "version": 1,
-  "title": "Idempotency and safe retries",
-  "size": "standard",
-  "est_min": 20,
-  "kcs": [
+  "anticipated_doubts": [
     {
-      "id": "kc-idempotent-definition",
-      "version": 1,
-      "statement": "An operation is idempotent when applying it N times has the same effect as applying it once: 'set balance to 100' is idempotent, 'add 10 to balance' is not."
+      "id": "d-idem-transaction",
+      "beat": "b-lesson",
+      "question": "Doesn't a transaction make a job safe to repeat?",
+      "match": [
+        "transaction",
+        "begin",
+        "commit"
+      ],
+      "answer_md": "No. A transaction makes one run all or nothing. Running it again is a second transaction, and it adds again unless something in the data says this order is done.",
+      "deeper_md": "All or nothing is about one run; once or twice is about two.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "One run, two runs",
+        "md": "A transaction that adds 10 and commits, run twice, adds 20.",
+        "verify": {
+          "id": "q-br-idem-transaction",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-idempotent-definition"
+          ],
+          "prompt_md": "A job adds 1 to a counter inside a transaction. It runs twice. What is added?",
+          "options": [
+            {
+              "id": "a",
+              "md": "1, as a transaction runs once only",
+              "correct": false,
+              "why_md": "A transaction does not remember earlier ones."
+            },
+            {
+              "id": "b",
+              "md": "2",
+              "correct": true,
+              "why_md": "Right: two runs, two commits."
+            },
+            {
+              "id": "c",
+              "md": "0, as the second undoes the first",
+              "correct": false,
+              "why_md": "Nothing undoes a committed change."
+            }
+          ]
+        }
+      }
     },
     {
-      "id": "kc-retry-needs-idempotency",
-      "version": 1,
-      "statement": "Retries after a timeout are safe only for idempotent operations, because a timeout does not tell the client whether the server applied the request; by HTTP semantics GET, PUT and DELETE are idempotent and POST is not."
+      "id": "d-idem-unique-or-flag",
+      "beat": "b-lesson",
+      "question": "Why not a column saying done, instead of a new table?",
+      "match": [
+        "flag",
+        "done column",
+        "boolean"
+      ],
+      "answer_md": "A column on the order works when the thing happens once per order, if you change it only from not done, in one statement with the work. A row with a unique key works also where one order has many such things.",
+      "deeper_md": "Either way, the check and the change must be one step.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Check and change together",
+        "md": "UPDATE orders SET packed = 1 WHERE order_id = 5120 AND packed = 0 changes one row once and none after.",
+        "verify": {
+          "id": "q-br-idem-unique-or-flag",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-retry-needs-idempotency"
+          ],
+          "prompt_md": "Which makes a repeat of `set packed` harmless?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Reading the flag, then changing it in a later step",
+              "correct": false,
+              "why_md": "Two copies can both read the old value."
+            },
+            {
+              "id": "b",
+              "md": "Changing only when not yet packed",
+              "correct": true,
+              "why_md": "Right: a second run finds no row to change."
+            },
+            {
+              "id": "c",
+              "md": "Running it in a slower worker",
+              "correct": false,
+              "why_md": "Speed does not stop a repeat."
+            }
+          ]
+        }
+      }
     }
   ],
-  "mode_hint": "quiz",
-  "requires": [
-    "sd-http"
-  ],
-  "suggests": [
-    "sd-delivery-guarantees"
-  ],
-  "confusable_with": [
-    "sd-delivery-guarantees",
-    "sd-idempotency-keys"
-  ],
-  "introduces": [
-    "idempotency",
-    "retries"
-  ],
-  "uses": [
-    "http method",
-    "at-least-once delivery"
-  ],
   "problem_ideas": [
-    "Label ten operations idempotent or not: increment like count, set profile photo, append message, delete file, transfer money…",
-    "Rewrite 'add 10 credits' so it becomes idempotent",
-    "A client times out on POST /orders after 2 s: list the three possible server states",
-    "Is DELETE /items/42 returning 404 on the second call still idempotent? Explain",
-    "Failure story: a mobile app's automatic retry created duplicate bookings—what was missing?",
-    "Turn 'increment view counter' into an idempotent consumer of view events"
+    "Rewrite a set of worker jobs so that a second run changes nothing",
+    "Say which jobs are unsafe only when the repeat comes late, and mend them",
+    "Say which job cannot be made safe by rewriting it, and why",
+    "Choose what must be unique so that an order gets one parcel, one seat or one certificate",
+    "Apply address changes that arrive out of order, using a version",
+    "Find why a total written from an old read loses another worker's change"
   ],
   "sources": [
     {
@@ -411,16 +568,11 @@
       "entry": "api-fundamentals/idempotency"
     }
   ],
-  "mode": "quiz",
-  "exit_ticket": [
-    "sd-idempotency/exit-1",
-    "sd-idempotency/exit-2",
-    "sd-idempotency/exit-3"
-  ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-idempotency"
+    "origin": "static",
+    "job": "sd-u17-build-sd-idempotency",
+    "note": "Rebuilt as a screen lesson from design.md and the lead's build message."
   },
   "parts": [
     {
@@ -434,242 +586,413 @@
             "kc-idempotent-definition",
             "kc-retry-needs-idempotency"
           ],
-          "est_minutes": 17,
+          "est_minutes": 14,
           "blocks": [
             {
-              "id": "blk-sd-idempotency-hook-01",
-              "block": {
-                "type": "prose",
-                "md": "A phone app buys a book by sending `POST /orders`. After 2 seconds no reply has come, so the request has timed out. The app could send it again. Did the first request reach the server, and is sending it again safe?"
-              }
-            },
-            {
-              "id": "blk-sd-idempotency-hook-02",
+              "id": "blk-sd-idempotency-recall-01",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-timeout",
+                "id": "tn-recall-idem",
                 "form": "pick",
-                "prompt_md": "After the timeout, what can the app know about the first request?",
+                "prompt_md": "In *HTTP: requests, status codes and the lost reply*, what does it mean that a request is idempotent?",
                 "spec": {
                   "options": [
                     {
-                      "id": "a",
-                      "md": "It failed, so sending again is safe",
-                      "why_md": "That would mean no reply proves no order was made. The server may have saved the order and the reply may be lost.",
-                      "misconception": "mc-timeout-means-failed"
-                    },
-                    {
-                      "id": "b",
-                      "md": "It succeeded, so the app should not send again",
-                      "why_md": "That would mean silence proves success. The request may never have arrived.",
-                      "misconception": "mc-timeout-means-failed"
-                    },
-                    {
-                      "id": "c",
-                      "md": "Nothing: the server may or may not have applied it",
+                      "md": "Sending it twice has the same effect as once",
+                      "why_md": "Yes. The same effect, though the reply may differ.",
                       "correct": true,
-                      "why_md": "Right. A timeout is only silence, and silence fits both a lost request and a lost reply."
+                      "id": "a"
+                    },
+                    {
+                      "md": "Sending it twice gets the same reply both times",
+                      "why_md": "A second delete may say *not found*. The effect is what counts.",
+                      "id": "b"
+                    },
+                    {
+                      "md": "It can never be lost on the way to the server",
+                      "why_md": "Any request can be lost. This is about what a repeat does.",
+                      "id": "c"
                     }
                   ]
                 },
-                "explain_md": "The app only sees that no reply arrived. The request may have been lost on the way, or the server may have saved the order and the reply was lost. Both look the same."
+                "explain_md": "The same effect, not the same reply."
               }
             },
             {
-              "id": "blk-sd-idempotency-hook-03",
+              "id": "blk-sd-idempotency-run-twice-01",
               "block": {
                 "type": "prose",
-                "md": "**Idempotency** means applying an operation many times has the same effect as applying it once. **Retries**, the repeat attempts a client makes after a timeout, are safe for idempotent operations and risky for the rest."
+                "title": "Run each job twice",
+                "md": "A worker keeps its job until the work is done, so any job can run twice. Before you build anything to prevent that, look at what each job actually says. (Bookbay, its readers and every figure here are invented.)\n\n**Run each of these twice in your head.** The `parcels` table gives every new row its own number and has no other rule. Nia is reader 7."
               }
             },
             {
-              "id": "blk-sd-idempotency-set-versus-add-01",
+              "id": "blk-sd-idempotency-run-twice-03",
               "block": {
-                "type": "prose",
-                "title": "Setting a balance repeats safely; adding does not",
-                "md": "An account holds 50. Run each operation once, then three times."
-              }
-            },
-            {
-              "id": "blk-sd-idempotency-set-versus-add-02",
-              "block": {
-                "type": "compare",
-                "title": "Same operation, repeated",
-                "columns": [
-                  "Operation",
-                  "After 1 run",
-                  "After 3 runs",
-                  "Idempotent?"
-                ],
-                "rows": [
-                  [
-                    "Set balance to 100",
-                    "100",
-                    "100",
-                    "Yes"
-                  ],
-                  [
-                    "Add 10 to balance",
-                    "60",
-                    "80",
-                    "No"
-                  ]
-                ]
-              }
-            },
-            {
-              "id": "blk-sd-idempotency-timeout-hides-outcome-01",
-              "block": {
-                "type": "prose",
-                "title": "A timeout hides what the server did",
-                "md": "Follow one request.\n\n1. The phone sends `POST /orders`.\n2. The server saves the order.\n3. The reply is lost, and the phone's 2-second timer ends.\n\nThe phone sees the same silence as when the request itself was lost. So it cannot tell whether the server applied it."
-              }
-            },
-            {
-              "id": "blk-sd-idempotency-timeout-hides-outcome-02",
-              "block": {
-                "type": "diagram",
-                "id": "dg-timeout-lost-reply",
-                "kind": "sequence",
-                "title": "A lost reply",
-                "alt": "The phone sends POST /orders. The server saves the order and sends a reply, but the reply is lost. The phone's 2-second timer ends with no answer, so it cannot tell that the order was saved.",
+                "type": "turn",
+                "id": "tn-sort-lines",
+                "form": "sort",
+                "prompt_md": "Does a second run change anything that the first had not?",
                 "spec": {
-                  "participants": [
+                  "buckets": [
                     {
-                      "id": "p",
-                      "label": "Phone"
+                      "id": "same",
+                      "label": "Twice leaves what once left"
                     },
                     {
-                      "id": "s",
-                      "label": "Server"
+                      "id": "more",
+                      "label": "A second run does something more"
                     }
                   ],
-                  "messages": [
+                  "items": [
                     {
-                      "from": "p",
-                      "to": "s",
-                      "label": "POST /orders",
-                      "step": 1
+                      "id": "i1",
+                      "md": "`UPDATE points SET total = total + 10 WHERE reader = 7`",
+                      "bucket": "more",
+                      "why_md": "Each run adds 10 to whatever is there."
                     },
                     {
-                      "from": "s",
-                      "kind": "note",
-                      "label": "Order saved",
-                      "step": 2
+                      "id": "i2",
+                      "md": "`UPDATE orders SET status = 'shipped' WHERE order_id = 5120`",
+                      "bucket": "same",
+                      "why_md": "The second run writes *shipped* over *shipped*."
                     },
                     {
-                      "from": "s",
-                      "to": "p",
-                      "kind": "reply",
-                      "label": "201 Created (lost)",
-                      "step": 3
+                      "id": "i3",
+                      "md": "`INSERT INTO parcels (order_id) VALUES (5120)`",
+                      "bucket": "more",
+                      "why_md": "Each run makes a new row, so the warehouse packs two parcels."
                     },
                     {
-                      "from": "p",
-                      "kind": "note",
-                      "label": "Timer ends after 2 s",
-                      "step": 3
+                      "id": "i4",
+                      "md": "Set Nia's delivery address to the one written in the job",
+                      "bucket": "same",
+                      "why_md": "The same address written twice is the same address."
+                    },
+                    {
+                      "id": "i5",
+                      "md": "Send Nia the mail *your parcel has left*",
+                      "bucket": "more",
+                      "why_md": "Each run sends a mail."
                     }
                   ]
                 }
               }
             },
             {
-              "id": "blk-sd-idempotency-retry-only-if-idempotent-01",
+              "id": "blk-sd-idempotency-run-twice-04",
               "block": {
                 "type": "prose",
-                "title": "Retry only what repeats safely",
-                "md": "After a timeout, a retry sends the request again. If the first one was applied, a retry of an idempotent operation changes nothing more. By HTTP's rules, `GET`, `PUT` and `DELETE` are idempotent and `POST` is not: a retried `POST /orders` can create a second order."
+                "md": "The two that are safe are **idempotent**, the word from *HTTP: requests, status codes and the lost reply*: a second run leaves what the first left. Look at how they are written. They say **what should be true**: the status is shipped; the address is this one. The other three say **do something more**: add, insert, send. Most of this lesson is turning the second kind into the first, and it costs a few words, not new machinery."
               }
             },
             {
-              "id": "blk-sd-idempotency-retry-only-if-idempotent-02",
-              "block": {
-                "type": "callout",
-                "kind": "tip",
-                "title": "DELETE and the 404",
-                "md": "Deleting item 42 twice may give 200, then 404. The replies differ, but the server ends in the same state: item 42 is gone. That is still idempotent."
-              }
-            },
-            {
-              "id": "blk-sd-idempotency-sort-operations-01",
+              "id": "blk-sd-idempotency-set-total-01",
               "block": {
                 "type": "prose",
-                "title": "Sort the operations",
-                "md": "Decide whether repeating each operation changes the outcome beyond the first run."
+                "title": "Don't add. Write the total?",
+                "md": "Take the points first. The obvious mend is to stop saying *add 10*. The worker reads Nia's total, 100, works out 110, and writes `SET total = 110`. Run that twice and it is 110 both times.\n\nNow Nia has **two** orders, 5120 and 5121, worth 10 points each. Two workers take one job each, and both read her total before either has written."
               }
             },
             {
-              "id": "blk-sd-idempotency-sort-operations-03",
+              "id": "blk-sd-idempotency-set-total-03",
               "block": {
                 "type": "turn",
-                "id": "tn-sort-idempotent",
-                "form": "sort",
-                "prompt_md": "Is each operation idempotent?",
+                "id": "tn-two-orders",
+                "form": "pick",
+                "prompt_md": "What is Nia's total when both workers have finished?",
                 "spec": {
-                  "buckets": [
+                  "options": [
                     {
-                      "id": "yes",
-                      "label": "Idempotent"
+                      "md": "100",
+                      "why_md": "Both workers do write. What number is in each one's line?",
+                      "id": "a"
                     },
                     {
-                      "id": "no",
-                      "label": "Not idempotent"
-                    }
-                  ],
-                  "items": [
-                    {
-                      "id": "a",
-                      "md": "Set a user's profile photo to photo_9",
-                      "bucket": "yes",
-                      "why_md": "Running it again leaves the photo set to photo_9."
+                      "md": "110",
+                      "why_md": "Yes. Each read 100 and wrote 110, the second over the first.",
+                      "correct": true,
+                      "id": "b"
                     },
                     {
-                      "id": "b",
-                      "md": "Append a message to a chat",
-                      "bucket": "no",
-                      "why_md": "Each run adds another message."
+                      "md": "120",
+                      "why_md": "That is what she is owed. But what did each worker read, and what does it then write?",
+                      "id": "c"
                     },
                     {
-                      "id": "c",
-                      "md": "Add 10 credits to a balance",
-                      "bucket": "no",
-                      "why_md": "Each run adds another 10, so repeats keep changing the balance."
-                    },
-                    {
-                      "id": "d",
-                      "md": "Delete the file report.pdf",
-                      "bucket": "yes",
-                      "why_md": "After the first run the file is gone; more runs leave it gone."
-                    },
-                    {
-                      "id": "e",
-                      "md": "Transfer 50 from account A to account B",
-                      "bucket": "no",
-                      "why_md": "Each run moves another 50."
-                    },
-                    {
-                      "id": "f",
-                      "md": "Set an order's status to shipped",
-                      "bucket": "yes",
-                      "why_md": "The status is shipped after one run and after ten."
+                      "md": "130",
+                      "why_md": "Neither worker adds to what the other wrote. Each writes a number worked out earlier.",
+                      "id": "d"
                     }
                   ]
                 },
-                "explain_md": "Operations that set a final value or remove something repeat safely. Operations that add to or append onto existing state do not."
+                "explain_md": "One order's points are gone."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-set-total-04",
+              "block": {
+                "type": "prose",
+                "md": "**110.** The line *is* idempotent, and still wrong, because the 110 came from a number read a moment before. It is the same trouble as two buyers and the last copy in *Relational databases, ACID and transactions*: read, decide, save, with a gap in the middle. So *write the value* is safe only when the value doesn't depend on what was there, like an address. A total does."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-one-row-01",
+              "block": {
+                "type": "prose",
+                "title": "Write down which order it was",
+                "md": "What should be true, then? Not a total. This: **order 5120 has given its 10 points.** Write that down as a fact of its own, one row for each order, and work the total out from the rows.\n\n`order_id` is declared unique, so a second row for the same order is refused, and `DO NOTHING` says: when that happens, carry on."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-one-row-11",
+              "block": {
+                "type": "code",
+                "lang": "sql",
+                "code": "INSERT INTO point_awards (order_id, reader, points)\nVALUES (5120, 7, 10)\nON CONFLICT (order_id) DO NOTHING;"
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-one-row-12",
+              "block": {
+                "type": "compare",
+                "title": "Nia's rows after both jobs have run, each of them twice",
+                "columns": [
+                  "order_id",
+                  "reader",
+                  "points"
+                ],
+                "rows": [
+                  [
+                    "5077 (last month)",
+                    "7",
+                    "100"
+                  ],
+                  [
+                    "5120",
+                    "7",
+                    "10"
+                  ],
+                  [
+                    "5121",
+                    "7",
+                    "10"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-one-row-13",
+              "block": {
+                "type": "prose",
+                "md": "Her total is the sum, **120**. Each job can run any number of times, in any order, beside the other.\n\n*Couldn't the worker just look for the row first?* Two copies of one job can both look, both find nothing, and both insert. The **unique constraint** is checked as the row goes in, so the database lets exactly one of them in, as with the two copies of one Buy in *HTTP: requests, status codes and the lost reply*."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-one-row-14",
+              "block": {
+                "type": "prose",
+                "md": "The same cure mends the parcel line: make `order_id` unique in `parcels`, and insert with the same `ON CONFLICT (order_id) DO NOTHING`. The row's own number would not do, since every insert gets a fresh one. **Make unique the name of the thing that must happen once.**"
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-late-01",
+              "block": {
+                "type": "prose",
+                "title": "A repeat that comes late",
+                "md": "`SET status = 'shipped'` passed the test: twice is like once. Now let the second run come **late**.\n\nOn Monday the job *mark order 5120 shipped* runs, and its done is lost. Before the queue hands the job out again, the parcel comes back undelivered, and the shop sets the order to `returned`. Then the old job runs once more."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-late-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-late",
+                "form": "pick",
+                "prompt_md": "What does the order's status say now?",
+                "spec": {
+                  "options": [
+                    {
+                      "md": "`returned`, as the job had already run",
+                      "why_md": "The job's line does not know whether it has run. What does it write?",
+                      "id": "a"
+                    },
+                    {
+                      "md": "`shipped`, over the newer value",
+                      "why_md": "Yes. The line writes *shipped* whatever is there.",
+                      "correct": true,
+                      "id": "b"
+                    },
+                    {
+                      "md": "`returned`: the database refuses the old job",
+                      "why_md": "Nothing in the line or the table gives a reason to refuse.",
+                      "id": "c"
+                    }
+                  ]
+                },
+                "explain_md": "An unconditional write takes no notice of what has happened since."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-late-04",
+              "block": {
+                "type": "prose",
+                "md": "**`shipped`.** Being idempotent only promises that the same job twice *in a row* leaves what one run left. It says nothing about a job that comes back after something else has changed. So say **from which state** the job may act:\n\n```sql\nUPDATE orders SET status = 'shipped'\nWHERE order_id = 5120 AND status = 'paid';\n```\n\nOn time, the order is `paid` and the line changes it. Late, it finds `returned`, and changes no row."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-version-01",
+              "block": {
+                "type": "prose",
+                "title": "An address has no next state",
+                "md": "An order moves from `paid` to `shipped` to `returned`, so a job can name the state it expects. An address can change any number of times, to anything.\n\nNia changes hers twice in a minute, first to *12 Mill Lane* and then to *4 Quay Street*. Each change makes a job that updates the warehouse's copy. The first job is held up and arrives **last**."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-version-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-version",
+                "form": "pick",
+                "prompt_md": "What must each job carry, so that the warehouse ends with *4 Quay Street* whichever arrives last?",
+                "spec": {
+                  "options": [
+                    {
+                      "md": "A change number, applied only if it is higher",
+                      "why_md": "Yes. The older change is refused, however late it comes.",
+                      "correct": true,
+                      "id": "a"
+                    },
+                    {
+                      "md": "The time at which the worker runs the job",
+                      "why_md": "The late job runs last, so it would carry the newest time.",
+                      "id": "b"
+                    },
+                    {
+                      "md": "The address before, to change only from it",
+                      "why_md": "If the second job came first, the copy holds neither, and the change is dropped.",
+                      "id": "c"
+                    },
+                    {
+                      "md": "A mark saying this job has not yet run",
+                      "why_md": "Neither job has run before. Both are new, and one is old news.",
+                      "id": "d"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-version-04",
+              "block": {
+                "type": "prose",
+                "md": "A **version**, as in *Quorum reads and writes*: a number that goes up with each change, given by the shop's database when the change is made, not by the worker that carries it.\n\n```sql\nUPDATE warehouse_address\nSET address = '4 Quay Street', version = 3\nWHERE reader = 7 AND version < 3;\n```\n\nSend the same save again, with the same version, and a copy that has it is not changed. An older one, `version = 2`, finds `3 < 2` false and changes nothing."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-mail-01",
+              "block": {
+                "type": "prose",
+                "title": "The line you can't rewrite",
+                "md": "One line of the first screen is left: *send Nia the parcel mail*. You have tools now, and you can use them on your own database, say a `mails` table with one row for each order and `order_id` unique. But after that comes a call to the mail company, which is not in your database. So the worker has two steps to take, the row and the call, and it can die between them. Here is every way to order them."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-mail-11",
+              "block": {
+                "type": "compare",
+                "title": "Two steps, on two machines",
+                "columns": [
+                  "The worker",
+                  "Dies",
+                  "What Nia gets"
+                ],
+                "rows": [
+                  [
+                    "adds the row, then sends if the row was new",
+                    "after the row",
+                    "**no mail**: the row says sent, so no later run sends it"
+                  ],
+                  [
+                    "sends, then adds the row",
+                    "after sending",
+                    "**two mails**: there is no row, so the next run sends again"
+                  ],
+                  [
+                    "looks for a row, sends if there is none, then adds it",
+                    "after sending",
+                    "**two mails**: looking first leaves the same gap"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-mail-12",
+              "block": {
+                "type": "prose",
+                "md": "No order of the steps gives her exactly one. The call leaves your database, and no line of SQL reaches it.\n\nYou can make what you say about **your own data** safe to repeat: a value, a state, a unique row, a version. A mail or a charge leaves it. There the other side has to remember, or you choose which mistake to risk. That is the next lesson."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-your-turn-01",
+              "block": {
+                "type": "prose",
+                "title": "Your turn: two jobs",
+                "md": "Two more of Bookbay's jobs. Write what each should say, so that a second run, even a late one, does no harm. Notes in SQL or plain words are fine.\n\n1. *Take one copy of book 812 from stock for order 5120.*\n2. *Cancel order 5120, unless it has already been shipped.*"
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-your-turn-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-rewrite",
+                "form": "open",
+                "prompt_md": "Rewrite both jobs.",
+                "spec": {
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "Job 1 records something for order 5120 that can exist only once, such as a unique reservation"
+                    },
+                    {
+                      "id": "r2",
+                      "md": "Job 1 takes the copy only when that record is new, in one transaction with it"
+                    },
+                    {
+                      "id": "r3",
+                      "md": "Job 2 names the states it may cancel from, so a shipped order is left alone"
+                    },
+                    {
+                      "id": "r4",
+                      "md": "A second or late run of each changes nothing"
+                    }
+                  ],
+                  "model_md": "**Job 1:** add a row to `reservations` with `order_id` unique; only if it went in, take one from `copies_left`, and commit both together. A second run adds no row and takes nothing. **Job 2:** `UPDATE orders SET status = 'cancelled' WHERE order_id = 5120 AND status IN ('pending', 'paid')`. A shipped order does not match, and a second run finds *cancelled* and changes nothing.",
+                  "pushback": {
+                    "md": "A colleague writes `SET copies_left = copies_left - 1 WHERE book_id = 812 AND copies_left >= 1`. Is job 1 now safe to repeat?",
+                    "model_md": "No. The condition stops the stock going below zero. It does not know that order 5120 has already had its copy, so a second run takes another one."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-your-turn-04",
+              "block": {
+                "type": "prose",
+                "md": "For the charge and the mail, something has to remember. *Idempotency keys and idempotent consumers* builds that, starting from a handler that looks careful and isn't."
               }
             },
             {
               "id": "blk-sd-idempotency-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "A request times out. Why can the client not simply assume it failed?",
+                "ask": "A job may run twice, and late. How do you write it so that no harm follows?",
                 "points": [
-                  "Idempotent: N runs have the same effect as one run.",
-                  "A timeout does not say whether the server applied the request.",
-                  "Retry idempotent operations; by HTTP rules GET, PUT and DELETE qualify and POST does not."
+                  "Say what should be true, not what to add. For things counted, give each one a unique row.",
+                  "Change only from the expected state, or only for a newer version, so that a late copy does nothing.",
+                  "A mail or a charge leaves your database, and no rewording there makes it safe."
                 ],
-                "pitfall": "Do not retry a POST after a timeout and assume it is safe. The first attempt may have worked."
+                "pitfall": "Writing a value worked out from an old read and calling it idempotent."
               }
             },
             {
@@ -677,8 +1000,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Same effect does not mean same reply",
-                "md": "Idempotent describes the effect on the server's state, not the reply. The second DELETE of an item may return 404 where the first returned 200, and it is still idempotent, because the state afterwards is the same. HTTP also describes what a method is meant to do. A server that does not follow those rules can break it: a badly written GET that changes data is not idempotent in practice."
+                "title": "A running total",
+                "md": "A total may be kept for speed beside the rows. Change it in the same transaction as the insert, and only when a row really went in."
               }
             },
             {
@@ -686,8 +1009,17 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Making a POST safe to retry",
-                "md": "POST is not idempotent by definition, yet clients still need to retry it. The usual fix is to give each request a unique key so the server can recognise a repeat and answer without doing the work twice. That idea, an idempotency key, has its own lesson. In an interview, say the three possible server states after a timeout, ask will it work later and could a duplicate harm, then name the key as the fix."
+                "title": "Delete, and replace",
+                "md": "Deleting by id is safe to repeat: the second run finds nothing to delete. Replacing a whole record is too. Both become unsafe when late: a late delete removes something made again under the same id. So don't reuse ids."
+              }
+            },
+            {
+              "id": "blk-sd-idempotency-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Who gives the version",
+                "md": "The version must come from the one place where the changes are put in order, here the shop's database: add 1 to the row's version in the same statement as the change. Workers' clocks can disagree, and a late job would carry a late time."
               }
             }
           ]
