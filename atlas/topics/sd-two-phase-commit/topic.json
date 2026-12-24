@@ -1,28 +1,29 @@
 {
   "schema": "adhy.topic/2",
   "id": "sd-two-phase-commit",
-  "version": 1,
+  "version": 2,
   "title": "Distributed transactions and two-phase commit",
   "size": "standard",
-  "est_min": 25,
+  "est_min": 18,
   "kcs": [
     {
       "id": "kc-2pc-phases",
-      "version": 1,
-      "statement": "In two-phase commit a coordinator first asks every participant to prepare (each votes yes only after durably recording its changes and holding locks), then sends commit if all voted yes and abort otherwise."
+      "version": 2,
+      "statement": "In two-phase commit a coordinator first asks every participant to prepare, and each says yes only after it has saved enough to commit later whatever happens. If all say yes the coordinator records its decision and tells them to commit, and otherwise to roll back."
     },
     {
       "id": "kc-2pc-blocking",
-      "version": 1,
-      "statement": "Two-phase commit is blocking: if the coordinator fails after participants voted yes, they keep holding locks and cannot decide on their own until it recovers."
+      "version": 2,
+      "statement": "A participant that has said yes may neither commit nor roll back on its own, so if the coordinator is lost it waits, holding the rows, until it learns the decision."
     },
     {
       "id": "kc-2pc-when",
-      "version": 1,
-      "statement": "Two-phase commit gives atomicity across stores at the cost of latency and availability, so it suits a few tightly coupled databases, not long-running business flows across services."
+      "version": 2,
+      "statement": "Two-phase commit gives all-or-nothing across databases at the price of two rounds of messages, with rows held in between, and of needing every side up, so it suits databases you run yourself, not other companies' services."
     }
   ],
   "mode_hint": "quiz",
+  "mode": "quiz",
   "requires": [
     "sd-relational-acid"
   ],
@@ -33,15 +34,666 @@
     "sd-sagas"
   ],
   "introduces": [
-    "two-phase commit",
     "distributed transaction",
-    "coordinator"
+    "coordinator",
+    "two-phase commit"
   ],
   "uses": [
     "transaction",
     "acid",
     "microservices",
     "single point of failure"
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-2pc-commit-both",
+      "statement": "Sending commit to two databases at the same time gives all or nothing.",
+      "tags": [
+        "kc-2pc-phases"
+      ]
+    },
+    {
+      "id": "mc-2pc-timeout-decides",
+      "statement": "A participant that hears nothing may roll back after a timeout.",
+      "tags": [
+        "kc-2pc-blocking"
+      ]
+    },
+    {
+      "id": "mc-2pc-any-service",
+      "statement": "Two-phase commit can include any company's service.",
+      "tags": [
+        "kc-2pc-when"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "distributed transaction",
+      "md": "One change spread over several databases, meant to happen on all of them or on none."
+    },
+    {
+      "term": "coordinator",
+      "md": "The program that asks every participant and then decides."
+    },
+    {
+      "term": "participant",
+      "md": "A database that takes part and answers yes or no."
+    },
+    {
+      "term": "two-phase commit",
+      "md": "Prepare, and only when all say yes, commit."
+    }
+  ],
+  "format": "clear-explanation",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-two-steps",
+      "form": "pick",
+      "prompt_md": "In *Choosing a shard key and avoiding hot shards*, a gift card and its sale lived on two shards. How did the till finish the sale?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "With one transaction that covered both shards",
+            "why_md": "That is what no transaction there could do."
+          },
+          {
+            "id": "b",
+            "md": "In two steps under one sale number, safe to repeat",
+            "why_md": "Yes. A second try finds the number and takes nothing twice.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "By copying every card onto every one of the shards",
+            "why_md": "Copies would let two shops spend one card."
+          }
+        ]
+      },
+      "explain_md": "Two steps, one number, safe to repeat."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-unique",
+      "form": "pick",
+      "prompt_md": "A row in a database is changed by a transaction that has not committed yet. What happens to another change to that row?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "It waits until the first one has ended",
+            "why_md": "Yes. The row is held until commit or rollback.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "It goes through and overwrites the first",
+            "why_md": "Then the first change could be lost unnoticed."
+          },
+          {
+            "id": "c",
+            "md": "It makes the first transaction roll back",
+            "why_md": "The newcomer doesn't get to cancel the earlier one."
+          }
+        ]
+      },
+      "explain_md": "Changed rows are held until the transaction ends."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-between-the-steps",
+      "title": "Money taken, no sale yet",
+      "introduces": [
+        "distributed transaction"
+      ],
+      "md": "At a till in one of Tallyhouse's shops, sale 81 is paid with a gift card. The card lives on one shard, the sale on another. The till has finished the first of its two steps and not yet the second. Look at both shards at this very moment. (Tallyhouse and every figure here are invented.)",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Halfway through sale 81",
+          "columns": [
+            "Shard",
+            "What it holds now"
+          ],
+          "rows": [
+            [
+              "The card's shard",
+              "the card: **200** taken, noted *sale 81*"
+            ],
+            [
+              "The shop's shard",
+              "no sale 81"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "For that moment the money has left the card and nothing shows where it went. The till finishes the job by trying the second step again, as you saw in *Choosing a shard key and avoiding hot shards*, and nothing is lost in the end.\n\nThat lesson also said there is another honest choice: a database that commits across shards for you, **at the price of more waiting**. What we want from it is the old promise, both or neither, spread over two machines: a **distributed transaction**. This lesson is how that works and what the waiting is."
+        }
+      ]
+    },
+    {
+      "id": "s-commit-both",
+      "title": "Why not tell both to commit?",
+      "md": "The first idea most people have is this. Do the changes on both shards but don't commit yet. Then send *commit* to both, at once. Either both commit or neither, surely?",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-commit-both",
+          "kind": "sequence",
+          "title": "Commit sent to both shards",
+          "alt": "The till sends commit to the card's shard, which answers done, and to the shop's shard, which answers that it can't.",
+          "spec": {
+            "participants": [
+              {
+                "id": "t",
+                "label": "Till's program"
+              },
+              {
+                "id": "c",
+                "label": "Card's shard"
+              },
+              {
+                "id": "s",
+                "label": "Shop's shard"
+              }
+            ],
+            "messages": [
+              {
+                "from": "t",
+                "to": "c",
+                "label": "commit"
+              },
+              {
+                "from": "t",
+                "to": "s",
+                "label": "commit"
+              },
+              {
+                "from": "c",
+                "to": "t",
+                "label": "done",
+                "kind": "reply"
+              },
+              {
+                "from": "s",
+                "to": "t",
+                "label": "I can't",
+                "kind": "reply"
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "A database can fail at the very moment of commit: its disk is full, a rule that is checked at the end is broken, or the machine loses power before the message arrives. Here the card's shard has committed, and **a commit can't be taken back**. The shop's shard has not. You have half a sale again, only now you have no sale number trick to finish it with.\n\nSending the two messages closer together makes the gap smaller. It doesn't close it. What is missing is a way to know, **before anyone commits**, that everyone is able to."
+        }
+      ]
+    },
+    {
+      "id": "s-ask-first",
+      "title": "Ask first, then commit",
+      "introduces": [
+        "coordinator",
+        "two-phase commit"
+      ],
+      "md": "So the work gets a manager, the **coordinator**. It is a program, often part of the database itself, that asks every shard before it tells anyone to commit. Step through sale 81 when all goes well. The picture asks one shard after the other so that you can follow it; a real coordinator asks all at once.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-two-phases",
+          "kind": "sequence",
+          "title": "Two rounds for one sale",
+          "alt": "The coordinator asks the card's shard and then the shop's shard to prepare, and each says yes. The coordinator writes down commit, then tells each to commit, and each says done.",
+          "spec": {
+            "participants": [
+              {
+                "id": "co",
+                "label": "Coordinator"
+              },
+              {
+                "id": "c",
+                "label": "Card's shard"
+              },
+              {
+                "id": "s",
+                "label": "Shop's shard"
+              }
+            ],
+            "messages": [
+              {
+                "from": "co",
+                "to": "c",
+                "label": "prepare: take 200"
+              },
+              {
+                "from": "c",
+                "to": "co",
+                "label": "yes, ready",
+                "kind": "reply"
+              },
+              {
+                "from": "co",
+                "to": "s",
+                "label": "prepare: save sale"
+              },
+              {
+                "from": "s",
+                "to": "co",
+                "label": "yes, ready",
+                "kind": "reply"
+              },
+              {
+                "from": "co",
+                "label": "writes down: commit",
+                "kind": "note"
+              },
+              {
+                "from": "co",
+                "to": "c",
+                "label": "commit"
+              },
+              {
+                "from": "c",
+                "to": "co",
+                "label": "done",
+                "kind": "reply"
+              },
+              {
+                "from": "co",
+                "to": "s",
+                "label": "commit"
+              },
+              {
+                "from": "s",
+                "to": "co",
+                "label": "done",
+                "kind": "reply"
+              }
+            ]
+          },
+          "start": 1
+        },
+        {
+          "type": "prose",
+          "md": "Each database that takes part is a **participant**, here the two shards.\n\nThe first round is **prepare**. Each shard does its changes, writes them to disk, holds the rows, and then says *yes*. That *yes* is a serious promise: **whatever happens to me now, even a restart, I can commit this if you say so.** A shard that can't promise says *no*, and then the coordinator tells everyone to roll back.\n\nOnly when every answer is *yes* does the coordinator decide. It writes its decision to its own disk **first**, and then sends the second round, **commit**. A shard that hears *commit* finishes and lets the rows go.\n\nTwo rounds, so the name: **two-phase commit**, or **2PC**. Because nothing commits until everyone has promised, a *no* or a lost shard during the first round costs nothing but the sale."
+        }
+      ]
+    },
+    {
+      "id": "s-stop-the-coordinator",
+      "title": "Now stop the coordinator",
+      "md": "So far the coordinator stayed alive. Take it away. **Move the crash to each place and, before the answer shows, say what the two shards are left holding.**",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-coordinator-dies",
+          "kind": "sequence",
+          "title": "The coordinator dies",
+          "alt": "The same two rounds, with the two done replies left out. A crash of the coordinator can be put at four places: before it asks anyone, after both shards said yes, after it wrote its decision down, and after it told only the card's shard.",
+          "spec": {
+            "participants": [
+              {
+                "id": "co",
+                "label": "Coordinator"
+              },
+              {
+                "id": "c",
+                "label": "Card's shard"
+              },
+              {
+                "id": "s",
+                "label": "Shop's shard"
+              }
+            ],
+            "messages": [
+              {
+                "from": "co",
+                "to": "c",
+                "label": "prepare: take 200"
+              },
+              {
+                "from": "c",
+                "to": "co",
+                "label": "yes, ready",
+                "kind": "reply"
+              },
+              {
+                "from": "co",
+                "to": "s",
+                "label": "prepare: save sale"
+              },
+              {
+                "from": "s",
+                "to": "co",
+                "label": "yes, ready",
+                "kind": "reply"
+              },
+              {
+                "from": "co",
+                "label": "writes down: commit",
+                "kind": "note"
+              },
+              {
+                "from": "co",
+                "to": "c",
+                "label": "commit"
+              },
+              {
+                "from": "co",
+                "to": "s",
+                "label": "commit"
+              }
+            ],
+            "faults": {
+              "outcomes": [
+                "nothing held",
+                "both wait",
+                "one waits"
+              ],
+              "predict": true,
+              "points": [
+                {
+                  "id": "start",
+                  "kind": "crash",
+                  "after": 0,
+                  "at": "co",
+                  "label": "Dies before asking anyone",
+                  "outcome": "nothing held",
+                  "skip": [
+                    1,
+                    2,
+                    3,
+                    4,
+                    5,
+                    6,
+                    7
+                  ],
+                  "md": "No shard was asked, so none promised anything. The till gets no answer and can try again. Nothing is held."
+                },
+                {
+                  "id": "voted",
+                  "kind": "crash",
+                  "after": 4,
+                  "at": "co",
+                  "label": "Dies after both said yes",
+                  "outcome": "both wait",
+                  "skip": [
+                    5,
+                    6,
+                    7
+                  ],
+                  "md": "Both promised, and neither has heard a decision. Both keep their rows held and wait."
+                },
+                {
+                  "id": "decided",
+                  "kind": "crash",
+                  "after": 5,
+                  "at": "co",
+                  "label": "Dies after writing its decision",
+                  "outcome": "both wait",
+                  "skip": [
+                    6,
+                    7
+                  ],
+                  "md": "The decision is *commit*, on the coordinator's disk, and neither shard has it. Both still wait. From the shards' side this looks exactly like a crash just after their yes."
+                },
+                {
+                  "id": "half",
+                  "kind": "crash",
+                  "after": 6,
+                  "at": "co",
+                  "label": "Dies after telling one shard",
+                  "outcome": "one waits",
+                  "skip": [
+                    7
+                  ],
+                  "md": "The card's shard commits and lets its rows go. The shop's shard promised, heard nothing and is still waiting."
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "s-cant-decide",
+      "title": "Why the shard can't decide for itself",
+      "md": "Look at the shop's shard after it said *yes*. It has waited a minute. The till's customer is at the counter. Why can't it decide on its own? It has two moves, and each one can be wrong.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The shop's shard, after its yes, hearing nothing",
+          "columns": [
+            "Its move",
+            "It is wrong if"
+          ],
+          "rows": [
+            [
+              "Commit on its own",
+              "some other shard said *no*, so the coordinator ordered a rollback"
+            ],
+            [
+              "Roll back on its own",
+              "the coordinator wrote *commit* and already told another shard"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "It can't tell which of these happened, because both look the same from here: **silence**. So it waits, holding its rows, and every other change to those rows waits behind it. This is why two-phase commit is called **blocking**.\n\n*Why not ask the coordinator again?* That is just what it does. But a crashed or unreachable coordinator answers nothing, and until it is back nobody is sure of the decision.\n\n*Why not ask the other shard?* Sometimes that helps. If the other shard already committed, commit too; if it was never asked or said no, roll back. But if it is also sitting on a *yes*, it knows no more than you do.\n\n*Why not give up after a timeout?* A timeout measures only how long you waited. When the coordinator restarts, it reads its disk: if it finds *commit*, it sends it again; if it finds no decision, it orders a rollback. A shard that had guessed could contradict either. If that disk is lost for good, a person has to decide, and may get it wrong."
+        }
+      ]
+    },
+    {
+      "id": "s-the-price",
+      "title": "What the waiting costs",
+      "md": "Even when nothing breaks, a sale takes two round trips: *prepare* and *yes*, then *commit* and *done*. A shard holds its rows for a shorter time, from the *prepare* it receives until the *commit* arrives, which is about one of those two. Both depend on how far apart the machines are (a round trip inside a datacenter takes about 0.5 ms, across an ocean about 150 ms, as in *Latency numbers every engineer should know*).",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "What one commit costs",
+          "columns": [
+            "The shards are",
+            "The sale takes about",
+            "The rows are held about"
+          ],
+          "rows": [
+            [
+              "in one datacenter",
+              "1 ms",
+              "0.5 ms"
+            ],
+            [
+              "across an ocean",
+              "300 ms",
+              "**150 ms**"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Half a millisecond hardly shows. A sixth of a second is long for a busy row, such as the stock count of a popular book: at most six or seven sales of that book can go through in a second, and the others queue behind.\n\nEvery side must also be **up**. If the card's shard and the shop's shard each work 99.9% of the time, a commit that needs both works about **99.80%** of the time, as in *Availability: what a chain of parts can promise*. And the coordinator is one more part that must be there."
+        }
+      ]
+    },
+    {
+      "id": "s-who-does-it",
+      "title": "Who does this for you",
+      "md": "You will almost never write a coordinator. Databases that spread your data over several shards often do this inside, and such a database can keep the coordinator's decision on several machines, so that one dead box doesn't leave shards waiting (how copies agree is *Consensus in one idea: Raft and coordination services*).",
+      "blocks": [
+        {
+          "type": "prose",
+          "md": "PostgreSQL can act as a participant with a command called `PREPARE TRANSACTION`. Its manual says it is meant for *\"an external transaction manager\"*, not for your application, and warns that *\"it is unwise to leave transactions in the prepared state for a long time\"*. You now know why: the rows stay held.\n\nAcross other companies it stops altogether. A card company or a courier offers you no *prepare*, and you can't make their databases promise you anything. So, roughly: across **your own** shards, sometimes; across **other people's** services, no. There you need another way, which is *Sagas and compensating transactions*."
+        }
+      ]
+    },
+    {
+      "id": "s-choose-for-sale-81",
+      "title": "Sale 81: which way would you take?",
+      "md": "Back to the gift card. Cards can be spent in any of the shops, sales are filed by shop, and a shop may be across an ocean from the shard with the card. There are three ways.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Three ways for a gift card sale",
+          "columns": [
+            "Way",
+            "What it asks"
+          ],
+          "rows": [
+            [
+              "Keep the card and the sale on one shard",
+              "file sales by something that follows the card"
+            ],
+            [
+              "Two-phase commit",
+              "a coordinator, and both shards up"
+            ],
+            [
+              "The till's two steps",
+              "one sale number, and a program that finishes the job"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-card-and-sale",
+        "form": "open",
+        "prompt_md": "Which would you take for sale 81, and what does each one you reject leave open?",
+        "spec": {
+          "lines": 6,
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "Says one shard would need another key, so many sales or head office suffer"
+            },
+            {
+              "id": "r2",
+              "md": "Says two-phase commit holds rows while it waits, and can block"
+            },
+            {
+              "id": "r3",
+              "md": "Says the two steps leave a moment with the money gone and no sale"
+            },
+            {
+              "id": "r4",
+              "md": "Chooses, and gives a reason that fits a till: slow is a queue of customers"
+            }
+          ],
+          "model_md": "I'd keep the two steps. Filing sales by card would break the key I chose for the shop's day, and a card can be used anywhere. Two-phase commit closes the gap but holds the card and the sale rows while messages cross, and a lost coordinator leaves them held. With two steps the money is gone for a moment with no sale, so the till must finish the job and I'd watch for steps that never finish. For money in one datacenter I'd accept two-phase commit if the database offered it for me.",
+          "pushback": {
+            "md": "\"Then why does anyone use two-phase commit at all?\"",
+            "model_md": "Where the shards belong to one database that runs the coordinator itself and copies its decision, the wait is short, and the program writes one ordinary transaction. That saves every team from writing the finishing and repeating logic."
+          }
+        }
+      }
+    }
+  ],
+  "recap": {
+    "ask": "Why can't a shard that said yes decide by itself when the coordinator goes quiet?",
+    "points": [
+      "Prepare first: each participant saves its changes and promises; only then does the coordinator decide and say commit.",
+      "After a yes, silence hides which way the decision went, so the participant waits with rows held.",
+      "It costs two round trips, with rows held for about one, and needs every side up. It can't reach other companies' services."
+    ],
+    "pitfall": "Thinking a timeout tells a waiting shard what was decided."
+  },
+  "deeper": [
+    {
+      "title": "Why the decision is written first",
+      "md": "A coordinator that sent *commit* before writing it down could crash, restart, find no decision and order a rollback, while one shard had already committed. So the disk comes first, then the messages. A restarted coordinator that finds no record may safely say roll back, because it never sent a commit."
+    },
+    {
+      "title": "The names you may meet",
+      "md": "The same protocol is often offered under the name *XA* transactions. The shard's state after *yes* is called *prepared* or *in doubt*."
+    }
+  ],
+  "exit_ticket": [
+    "sd-two-phase-commit/exit-1",
+    "sd-two-phase-commit/exit-2"
+  ],
+  "depth_threads": [],
+  "anticipated_doubts": [
+    {
+      "id": "d-2pc-ask-other",
+      "beat": "b-lesson",
+      "question": "Why can't a waiting shard ask the other shard?",
+      "match": [
+        "ask the other shard",
+        "ask the other participant"
+      ],
+      "answer_md": "Sometimes that helps: if the other one committed, commit, and if it was never asked or said no, roll back. But if it is also waiting after a yes, it knows no more than you do.",
+      "deeper_md": "Asking a neighbour helps only when the neighbour has heard something you haven't.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Two shards, one silence",
+        "md": "Both shards said yes, and the coordinator then died. Each asks the other, and each answers: I said yes and heard nothing.",
+        "verify": {
+          "id": "q-br-2pc-ask-other",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-2pc-blocking"
+          ],
+          "prompt_md": "When does asking the other shard end the wait?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Always, since two shards can vote on it",
+              "why_md": "Two shards that heard nothing know nothing more together."
+            },
+            {
+              "id": "b",
+              "md": "When it has heard a decision, or never promised",
+              "why_md": "Right. Then there is something to copy.",
+              "correct": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-2pc-timeout",
+      "beat": "b-lesson",
+      "question": "Why not give up after a timeout?",
+      "match": [
+        "timeout",
+        "give up waiting"
+      ],
+      "answer_md": "A timeout only says how long you waited. The coordinator may already have written *commit* and told somebody, so a shard that rolls back could leave half a sale.",
+      "deeper_md": "Silence looks the same before and after a decision.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "The message you did not get",
+        "md": "The coordinator writes commit, tells the card's shard, and dies. The shop's shard times out. If it rolls back, the card is charged and there is no sale.",
+        "verify": {
+          "id": "q-br-2pc-timeout",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-2pc-blocking"
+          ],
+          "prompt_md": "What does a timeout tell a shard that said yes?",
+          "options": [
+            {
+              "id": "a",
+              "md": "That the coordinator decided to roll back",
+              "why_md": "The coordinator may have written commit."
+            },
+            {
+              "id": "b",
+              "md": "Only that nothing has arrived for a while",
+              "why_md": "Right. It does not say what was decided.",
+              "correct": true
+            }
+          ]
+        }
+      }
+    }
   ],
   "problem_ideas": [
     "Trace 2PC message by message for a transfer between two bank shards",
@@ -65,5 +717,613 @@
       "entry": "two-phase-commit/problems"
     }
   ],
-  "status": "stub"
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "sd-u22-build-theory",
+    "note": "Rebuilt as a screen lesson from the adopted design and the build notes. The first-pass stub is retired."
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Distributed transactions and two-phase commit",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Distributed transactions and two-phase commit",
+          "kcs": [
+            "kc-2pc-phases",
+            "kc-2pc-blocking",
+            "kc-2pc-when"
+          ],
+          "est_minutes": 15,
+          "blocks": [
+            {
+              "id": "blk-sd-two-phase-commit-recall-01",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-two-steps",
+                "form": "pick",
+                "prompt_md": "In *Choosing a shard key and avoiding hot shards*, a gift card and its sale lived on two shards. How did the till finish the sale?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "With one transaction that covered both shards",
+                      "why_md": "That is what no transaction there could do."
+                    },
+                    {
+                      "id": "b",
+                      "md": "In two steps under one sale number, safe to repeat",
+                      "why_md": "Yes. A second try finds the number and takes nothing twice.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "By copying every card onto every one of the shards",
+                      "why_md": "Copies would let two shops spend one card."
+                    }
+                  ]
+                },
+                "explain_md": "Two steps, one number, safe to repeat."
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-unique",
+                "form": "pick",
+                "prompt_md": "A row in a database is changed by a transaction that has not committed yet. What happens to another change to that row?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "It waits until the first one has ended",
+                      "why_md": "Yes. The row is held until commit or rollback.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "It goes through and overwrites the first",
+                      "why_md": "Then the first change could be lost unnoticed."
+                    },
+                    {
+                      "id": "c",
+                      "md": "It makes the first transaction roll back",
+                      "why_md": "The newcomer doesn't get to cancel the earlier one."
+                    }
+                  ]
+                },
+                "explain_md": "Changed rows are held until the transaction ends."
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-between-the-steps-01",
+              "block": {
+                "type": "prose",
+                "title": "Money taken, no sale yet",
+                "md": "At a till in one of Tallyhouse's shops, sale 81 is paid with a gift card. The card lives on one shard, the sale on another. The till has finished the first of its two steps and not yet the second. Look at both shards at this very moment. (Tallyhouse and every figure here are invented.)"
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-between-the-steps-11",
+              "block": {
+                "type": "compare",
+                "title": "Halfway through sale 81",
+                "columns": [
+                  "Shard",
+                  "What it holds now"
+                ],
+                "rows": [
+                  [
+                    "The card's shard",
+                    "the card: **200** taken, noted *sale 81*"
+                  ],
+                  [
+                    "The shop's shard",
+                    "no sale 81"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-between-the-steps-12",
+              "block": {
+                "type": "prose",
+                "md": "For that moment the money has left the card and nothing shows where it went. The till finishes the job by trying the second step again, as you saw in *Choosing a shard key and avoiding hot shards*, and nothing is lost in the end.\n\nThat lesson also said there is another honest choice: a database that commits across shards for you, **at the price of more waiting**. What we want from it is the old promise, both or neither, spread over two machines: a **distributed transaction**. This lesson is how that works and what the waiting is."
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-commit-both-01",
+              "block": {
+                "type": "prose",
+                "title": "Why not tell both to commit?",
+                "md": "The first idea most people have is this. Do the changes on both shards but don't commit yet. Then send *commit* to both, at once. Either both commit or neither, surely?"
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-commit-both-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-commit-both",
+                "kind": "sequence",
+                "title": "Commit sent to both shards",
+                "alt": "The till sends commit to the card's shard, which answers done, and to the shop's shard, which answers that it can't.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "t",
+                      "label": "Till's program"
+                    },
+                    {
+                      "id": "c",
+                      "label": "Card's shard"
+                    },
+                    {
+                      "id": "s",
+                      "label": "Shop's shard"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "t",
+                      "to": "c",
+                      "label": "commit"
+                    },
+                    {
+                      "from": "t",
+                      "to": "s",
+                      "label": "commit"
+                    },
+                    {
+                      "from": "c",
+                      "to": "t",
+                      "label": "done",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "s",
+                      "to": "t",
+                      "label": "I can't",
+                      "kind": "reply"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-commit-both-12",
+              "block": {
+                "type": "prose",
+                "md": "A database can fail at the very moment of commit: its disk is full, a rule that is checked at the end is broken, or the machine loses power before the message arrives. Here the card's shard has committed, and **a commit can't be taken back**. The shop's shard has not. You have half a sale again, only now you have no sale number trick to finish it with.\n\nSending the two messages closer together makes the gap smaller. It doesn't close it. What is missing is a way to know, **before anyone commits**, that everyone is able to."
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-ask-first-01",
+              "block": {
+                "type": "prose",
+                "title": "Ask first, then commit",
+                "md": "So the work gets a manager, the **coordinator**. It is a program, often part of the database itself, that asks every shard before it tells anyone to commit. Step through sale 81 when all goes well. The picture asks one shard after the other so that you can follow it; a real coordinator asks all at once."
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-ask-first-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-two-phases",
+                "kind": "sequence",
+                "title": "Two rounds for one sale",
+                "alt": "The coordinator asks the card's shard and then the shop's shard to prepare, and each says yes. The coordinator writes down commit, then tells each to commit, and each says done.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "co",
+                      "label": "Coordinator"
+                    },
+                    {
+                      "id": "c",
+                      "label": "Card's shard"
+                    },
+                    {
+                      "id": "s",
+                      "label": "Shop's shard"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "co",
+                      "to": "c",
+                      "label": "prepare: take 200"
+                    },
+                    {
+                      "from": "c",
+                      "to": "co",
+                      "label": "yes, ready",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "co",
+                      "to": "s",
+                      "label": "prepare: save sale"
+                    },
+                    {
+                      "from": "s",
+                      "to": "co",
+                      "label": "yes, ready",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "co",
+                      "label": "writes down: commit",
+                      "kind": "note"
+                    },
+                    {
+                      "from": "co",
+                      "to": "c",
+                      "label": "commit"
+                    },
+                    {
+                      "from": "c",
+                      "to": "co",
+                      "label": "done",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "co",
+                      "to": "s",
+                      "label": "commit"
+                    },
+                    {
+                      "from": "s",
+                      "to": "co",
+                      "label": "done",
+                      "kind": "reply"
+                    }
+                  ]
+                },
+                "start": 1
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-ask-first-12",
+              "block": {
+                "type": "prose",
+                "md": "Each database that takes part is a **participant**, here the two shards.\n\nThe first round is **prepare**. Each shard does its changes, writes them to disk, holds the rows, and then says *yes*. That *yes* is a serious promise: **whatever happens to me now, even a restart, I can commit this if you say so.** A shard that can't promise says *no*, and then the coordinator tells everyone to roll back.\n\nOnly when every answer is *yes* does the coordinator decide. It writes its decision to its own disk **first**, and then sends the second round, **commit**. A shard that hears *commit* finishes and lets the rows go.\n\nTwo rounds, so the name: **two-phase commit**, or **2PC**. Because nothing commits until everyone has promised, a *no* or a lost shard during the first round costs nothing but the sale."
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-stop-the-coordinator-01",
+              "block": {
+                "type": "prose",
+                "title": "Now stop the coordinator",
+                "md": "So far the coordinator stayed alive. Take it away. **Move the crash to each place and, before the answer shows, say what the two shards are left holding.**"
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-stop-the-coordinator-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-coordinator-dies",
+                "kind": "sequence",
+                "title": "The coordinator dies",
+                "alt": "The same two rounds, with the two done replies left out. A crash of the coordinator can be put at four places: before it asks anyone, after both shards said yes, after it wrote its decision down, and after it told only the card's shard.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "co",
+                      "label": "Coordinator"
+                    },
+                    {
+                      "id": "c",
+                      "label": "Card's shard"
+                    },
+                    {
+                      "id": "s",
+                      "label": "Shop's shard"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "co",
+                      "to": "c",
+                      "label": "prepare: take 200"
+                    },
+                    {
+                      "from": "c",
+                      "to": "co",
+                      "label": "yes, ready",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "co",
+                      "to": "s",
+                      "label": "prepare: save sale"
+                    },
+                    {
+                      "from": "s",
+                      "to": "co",
+                      "label": "yes, ready",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "co",
+                      "label": "writes down: commit",
+                      "kind": "note"
+                    },
+                    {
+                      "from": "co",
+                      "to": "c",
+                      "label": "commit"
+                    },
+                    {
+                      "from": "co",
+                      "to": "s",
+                      "label": "commit"
+                    }
+                  ],
+                  "faults": {
+                    "outcomes": [
+                      "nothing held",
+                      "both wait",
+                      "one waits"
+                    ],
+                    "predict": true,
+                    "points": [
+                      {
+                        "id": "start",
+                        "kind": "crash",
+                        "after": 0,
+                        "at": "co",
+                        "label": "Dies before asking anyone",
+                        "outcome": "nothing held",
+                        "skip": [
+                          1,
+                          2,
+                          3,
+                          4,
+                          5,
+                          6,
+                          7
+                        ],
+                        "md": "No shard was asked, so none promised anything. The till gets no answer and can try again. Nothing is held."
+                      },
+                      {
+                        "id": "voted",
+                        "kind": "crash",
+                        "after": 4,
+                        "at": "co",
+                        "label": "Dies after both said yes",
+                        "outcome": "both wait",
+                        "skip": [
+                          5,
+                          6,
+                          7
+                        ],
+                        "md": "Both promised, and neither has heard a decision. Both keep their rows held and wait."
+                      },
+                      {
+                        "id": "decided",
+                        "kind": "crash",
+                        "after": 5,
+                        "at": "co",
+                        "label": "Dies after writing its decision",
+                        "outcome": "both wait",
+                        "skip": [
+                          6,
+                          7
+                        ],
+                        "md": "The decision is *commit*, on the coordinator's disk, and neither shard has it. Both still wait. From the shards' side this looks exactly like a crash just after their yes."
+                      },
+                      {
+                        "id": "half",
+                        "kind": "crash",
+                        "after": 6,
+                        "at": "co",
+                        "label": "Dies after telling one shard",
+                        "outcome": "one waits",
+                        "skip": [
+                          7
+                        ],
+                        "md": "The card's shard commits and lets its rows go. The shop's shard promised, heard nothing and is still waiting."
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-cant-decide-01",
+              "block": {
+                "type": "prose",
+                "title": "Why the shard can't decide for itself",
+                "md": "Look at the shop's shard after it said *yes*. It has waited a minute. The till's customer is at the counter. Why can't it decide on its own? It has two moves, and each one can be wrong."
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-cant-decide-11",
+              "block": {
+                "type": "compare",
+                "title": "The shop's shard, after its yes, hearing nothing",
+                "columns": [
+                  "Its move",
+                  "It is wrong if"
+                ],
+                "rows": [
+                  [
+                    "Commit on its own",
+                    "some other shard said *no*, so the coordinator ordered a rollback"
+                  ],
+                  [
+                    "Roll back on its own",
+                    "the coordinator wrote *commit* and already told another shard"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-cant-decide-12",
+              "block": {
+                "type": "prose",
+                "md": "It can't tell which of these happened, because both look the same from here: **silence**. So it waits, holding its rows, and every other change to those rows waits behind it. This is why two-phase commit is called **blocking**.\n\n*Why not ask the coordinator again?* That is just what it does. But a crashed or unreachable coordinator answers nothing, and until it is back nobody is sure of the decision.\n\n*Why not ask the other shard?* Sometimes that helps. If the other shard already committed, commit too; if it was never asked or said no, roll back. But if it is also sitting on a *yes*, it knows no more than you do.\n\n*Why not give up after a timeout?* A timeout measures only how long you waited. When the coordinator restarts, it reads its disk: if it finds *commit*, it sends it again; if it finds no decision, it orders a rollback. A shard that had guessed could contradict either. If that disk is lost for good, a person has to decide, and may get it wrong."
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-the-price-01",
+              "block": {
+                "type": "prose",
+                "title": "What the waiting costs",
+                "md": "Even when nothing breaks, a sale takes two round trips: *prepare* and *yes*, then *commit* and *done*. A shard holds its rows for a shorter time, from the *prepare* it receives until the *commit* arrives, which is about one of those two. Both depend on how far apart the machines are (a round trip inside a datacenter takes about 0.5 ms, across an ocean about 150 ms, as in *Latency numbers every engineer should know*)."
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-the-price-11",
+              "block": {
+                "type": "compare",
+                "title": "What one commit costs",
+                "columns": [
+                  "The shards are",
+                  "The sale takes about",
+                  "The rows are held about"
+                ],
+                "rows": [
+                  [
+                    "in one datacenter",
+                    "1 ms",
+                    "0.5 ms"
+                  ],
+                  [
+                    "across an ocean",
+                    "300 ms",
+                    "**150 ms**"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-the-price-12",
+              "block": {
+                "type": "prose",
+                "md": "Half a millisecond hardly shows. A sixth of a second is long for a busy row, such as the stock count of a popular book: at most six or seven sales of that book can go through in a second, and the others queue behind.\n\nEvery side must also be **up**. If the card's shard and the shop's shard each work 99.9% of the time, a commit that needs both works about **99.80%** of the time, as in *Availability: what a chain of parts can promise*. And the coordinator is one more part that must be there."
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-who-does-it-01",
+              "block": {
+                "type": "prose",
+                "title": "Who does this for you",
+                "md": "You will almost never write a coordinator. Databases that spread your data over several shards often do this inside, and such a database can keep the coordinator's decision on several machines, so that one dead box doesn't leave shards waiting (how copies agree is *Consensus in one idea: Raft and coordination services*)."
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-who-does-it-11",
+              "block": {
+                "type": "prose",
+                "md": "PostgreSQL can act as a participant with a command called `PREPARE TRANSACTION`. Its manual says it is meant for *\"an external transaction manager\"*, not for your application, and warns that *\"it is unwise to leave transactions in the prepared state for a long time\"*. You now know why: the rows stay held.\n\nAcross other companies it stops altogether. A card company or a courier offers you no *prepare*, and you can't make their databases promise you anything. So, roughly: across **your own** shards, sometimes; across **other people's** services, no. There you need another way, which is *Sagas and compensating transactions*."
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-choose-for-sale-81-01",
+              "block": {
+                "type": "prose",
+                "title": "Sale 81: which way would you take?",
+                "md": "Back to the gift card. Cards can be spent in any of the shops, sales are filed by shop, and a shop may be across an ocean from the shard with the card. There are three ways."
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-choose-for-sale-81-11",
+              "block": {
+                "type": "compare",
+                "title": "Three ways for a gift card sale",
+                "columns": [
+                  "Way",
+                  "What it asks"
+                ],
+                "rows": [
+                  [
+                    "Keep the card and the sale on one shard",
+                    "file sales by something that follows the card"
+                  ],
+                  [
+                    "Two-phase commit",
+                    "a coordinator, and both shards up"
+                  ],
+                  [
+                    "The till's two steps",
+                    "one sale number, and a program that finishes the job"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-choose-for-sale-81-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-card-and-sale",
+                "form": "open",
+                "prompt_md": "Which would you take for sale 81, and what does each one you reject leave open?",
+                "spec": {
+                  "lines": 6,
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "Says one shard would need another key, so many sales or head office suffer"
+                    },
+                    {
+                      "id": "r2",
+                      "md": "Says two-phase commit holds rows while it waits, and can block"
+                    },
+                    {
+                      "id": "r3",
+                      "md": "Says the two steps leave a moment with the money gone and no sale"
+                    },
+                    {
+                      "id": "r4",
+                      "md": "Chooses, and gives a reason that fits a till: slow is a queue of customers"
+                    }
+                  ],
+                  "model_md": "I'd keep the two steps. Filing sales by card would break the key I chose for the shop's day, and a card can be used anywhere. Two-phase commit closes the gap but holds the card and the sale rows while messages cross, and a lost coordinator leaves them held. With two steps the money is gone for a moment with no sale, so the till must finish the job and I'd watch for steps that never finish. For money in one datacenter I'd accept two-phase commit if the database offered it for me.",
+                  "pushback": {
+                    "md": "\"Then why does anyone use two-phase commit at all?\"",
+                    "model_md": "Where the shards belong to one database that runs the coordinator itself and copies its decision, the wait is short, and the program writes one ordinary transaction. That saves every team from writing the finishing and repeating logic."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Why can't a shard that said yes decide by itself when the coordinator goes quiet?",
+                "points": [
+                  "Prepare first: each participant saves its changes and promises; only then does the coordinator decide and say commit.",
+                  "After a yes, silence hides which way the decision went, so the participant waits with rows held.",
+                  "It costs two round trips, with rows held for about one, and needs every side up. It can't reach other companies' services."
+                ],
+                "pitfall": "Thinking a timeout tells a waiting shard what was decided."
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Why the decision is written first",
+                "md": "A coordinator that sent *commit* before writing it down could crash, restart, find no decision and order a rollback, while one shard had already committed. So the disk comes first, then the messages. A restarted coordinator that finds no record may safely say roll back, because it never sent a commit."
+              }
+            },
+            {
+              "id": "blk-sd-two-phase-commit-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The names you may meet",
+                "md": "The same protocol is often offered under the name *XA* transactions. The shard's state after *yes* is called *prepared* or *in doubt*."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
