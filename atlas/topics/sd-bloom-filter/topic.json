@@ -1,24 +1,27 @@
 {
   "schema": "adhy.topic/2",
   "id": "sd-bloom-filter",
-  "version": 1,
-  "title": "Bloom filters: fast 'definitely not seen' checks",
+  "version": 2,
+  "title": "Bloom filters: \"definitely not\" in a little memory",
   "size": "standard",
-  "est_min": 20,
+  "est_min": 19,
   "kcs": [
     {
       "id": "kc-bloom-filter-no-false-negatives",
-      "version": 1,
-      "statement": "A Bloom filter sets k hash positions in a bit array per inserted item. A lookup can return a false positive but never a false negative, so a 'no' answer is always correct."
+      "version": 2,
+      "statement": "A Bloom filter answers \"certainly not\" or \"maybe\". It never says \"certainly not\" about something that was added to it, and it cannot forget one entry. It pays only where most answers are no, and it must stand where the additions arrive."
     },
     {
       "id": "kc-bloom-filter-sizing",
-      "version": 1,
-      "statement": "For n items in m bits, the false positive rate is lowest when the number of hash functions is k = (m/n)·ln 2. About 10 bits per item gives roughly a 1% false positive rate."
+      "version": 2,
+      "statement": "A filter's size is chosen for a number of entries. Fill it beyond that and \"maybe\" comes far more often; about ten places in the row for each entry give about one wrong \"maybe\" in a hundred. To grow it you build a new one and add everything again."
     }
   ],
-  "mode_hint": "code",
-  "requires": [],
+  "mode_hint": "prediction",
+  "mode": "prediction",
+  "requires": [
+    "sd-case-url-shortener"
+  ],
   "suggests": [
     "sd-case-web-crawler"
   ],
@@ -27,24 +30,1947 @@
   ],
   "introduces": [
     "bloom filter",
-    "false positive rate"
+    "false positive"
   ],
   "uses": [
     "key-value store"
   ],
+  "misconceptions": [
+    {
+      "id": "mc-bloom-maybe-means-yes",
+      "statement": "A Bloom filter's maybe means the entry is there.",
+      "tags": [
+        "kc-bloom-filter-no-false-negatives"
+      ]
+    },
+    {
+      "id": "mc-bloom-can-forget",
+      "statement": "An entry can be removed by clearing its places.",
+      "tags": [
+        "kc-bloom-filter-no-false-negatives"
+      ]
+    },
+    {
+      "id": "mc-bloom-fills-gently",
+      "statement": "Putting four times as many entries in a filter makes it four times as often wrong.",
+      "tags": [
+        "kc-bloom-filter-sizing"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "bloom filter",
+      "md": "A row of places, some of them marked, that answers whether something may have been added: \"certainly not\" or \"maybe\"."
+    },
+    {
+      "term": "false positive",
+      "md": "A \"maybe\" for something that was never added."
+    }
+  ],
+  "format": "predict-step",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-bloom-recall-miss",
+      "form": "pick",
+      "prompt_md": "A code that has never been asked for arrives. What does a cache in front of the store do with it?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Answers that there is no such code",
+            "why_md": "A cache knows nothing about what it has never held."
+          },
+          {
+            "id": "b",
+            "md": "Holds it back until the store is less busy",
+            "why_md": "A cache does not queue requests."
+          },
+          {
+            "id": "c",
+            "md": "Misses, and the question goes on to the store",
+            "why_md": "Yes. A cache can only hold what somebody has asked for before.",
+            "correct": true
+          }
+        ]
+      },
+      "explain_md": "A cache holds only what was asked for before, so a new code goes to the store."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-the-scanner",
+      "title": "Twenty thousand guesses a second",
+      "md": "It is two in the morning, and a colleague at Hopl writes. (Hopl and every figure here are invented.)\n\n> *Links are slow for everybody. Something is asking for short codes that don't exist, 20,000 a second, from thousands of addresses. The store is at its limit and still behind.*\n\nShort links that are already out there stay as they are, many of them printed on posters and leaflets. The long code is an extra choice for new links, so there are still short codes to guess at.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "What is arriving, and what the store can take",
+          "columns": [
+            "What",
+            "A second"
+          ],
+          "rows": [
+            [
+              "Guesses arriving",
+              "20,000"
+            ],
+            [
+              "Reads one store node answers",
+              "4,000"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "A cache does not help. A guess is a code nobody has asked for before, and there are 3.5 trillion of them to choose from, so hardly any is asked twice. Each one misses the cache and lands on the store (*Cache-aside: the default caching pattern*). A limit for each visitor does not help much either (*Rate limiting: why and where*): thousands of addresses can each stay under it.\n\nWhat would help is a server that could tell, **before asking the store**, that a code was never given to anybody."
+        }
+      ]
+    },
+    {
+      "id": "s-the-whole-list",
+      "title": "Keep every code in memory?",
+      "md": "The obvious way: keep the list of all real codes in memory, and look there first. Hopl has 3 billion codes of 7 characters. The bare characters alone are 21 GB.\n\nThat is a fair answer, and worth saying. A server with 64 GB can hold it, and it is never wrong. Its price is that every server must hold it and keep it up to date, and a real program spends far more than 7 bytes on each entry.\n\nNotice, though, that the server never needs a code **back**. It only needs to ask: could this be one of ours? A thing that answers only that question can be much smaller: a long row of yes-or-no places, about ten of them for each code, which for Hopl is about **3.6 GB** (*Go deeper* shows where the figure comes from). It is called a **Bloom filter**, and it gets small by allowing itself to be wrong sometimes. Which mistakes it may make decides whether Hopl can use it at all.",
+      "introduces": [
+        "bloom filter"
+      ],
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Two ways to ask \"is this one of ours?\"",
+          "columns": [
+            "",
+            "Keep every code",
+            "A Bloom filter"
+          ],
+          "rows": [
+            [
+              "Memory for Hopl",
+              "21 GB or more",
+              "about 3.6 GB"
+            ],
+            [
+              "Ever wrong?",
+              "no",
+              "sometimes"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-run-the-filter",
+      "title": "Try one, and count its mistakes",
+      "guess": true,
+      "md": "Here is a small filter to try. It has a row of 10,000 places, and it marks 7 of them for every code put in. `add` puts a code in; `maybe` answers `True` for \"maybe\" and `False` for \"certainly not\".\n\nThe program adds 1,000 of Hopl's codes. Then it asks about all of those, and about 20,000 codes that nobody was ever given. **Make your guess, then run it, and read both counts.**",
+      "blocks": [
+        {
+          "type": "code_cell",
+          "lang": "python",
+          "file": "try_filter.py",
+          "code": "from bloom import Filter, make_codes\n\ngiven_out = make_codes(1000, start=1)    # links Hopl made\nstrangers = make_codes(20000, start=2)   # random guesses\n\nf = Filter(places=10_000, marks=7)\nfor code in given_out:\n    f.add(code)\n\nwrong_no = sum(1 for c in given_out if not f.maybe(c))\nwrong_maybe = sum(1 for c in strangers if f.maybe(c))\nprint(\"real codes told 'certainly not':\",\n      wrong_no, \"of\", len(given_out))\nprint(\"strangers told 'maybe':\",\n      wrong_maybe, \"of\", len(strangers))",
+          "given": [
+            {
+              "name": "bloom.py",
+              "note_md": "The filter: a row of places, and the calculation that names a code's places.",
+              "code": "\"\"\"A small Bloom filter: a row of places, marked or not.\"\"\"\nimport hashlib\nimport random\n\nLETTERS = (\"0123456789abcdefghijklmnopqrstuvwxyz\"\n           \"ABCDEFGHIJKLMNOPQRSTUVWXYZ\")\n\n\nclass Filter:\n    def __init__(self, places, marks):\n        self.row = [0] * places\n        self.marks = marks\n\n    def spots(self, code):\n        \"\"\"This code's places: same code, same places.\"\"\"\n        h = hashlib.sha256(code.encode()).digest()\n        n = len(self.row)\n        return [int.from_bytes(h[4 * i:4 * i + 4],\n                               \"big\") % n\n                for i in range(self.marks)]\n\n    def add(self, code):\n        for p in self.spots(code):\n            self.row[p] = 1\n\n    def maybe(self, code):\n        return all(self.row[p] for p in self.spots(code))\n\n\ndef make_codes(how_many, start):\n    \"\"\"Different codes. Same start, same codes.\"\"\"\n    r = random.Random(start)\n    codes = {}\n    while len(codes) < how_many:\n        codes[\"\".join(r.choices(LETTERS, k=7))] = True\n    return list(codes)"
+            }
+          ],
+          "id": "cc-try",
+          "readonly": true
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-which-way",
+        "form": "pick",
+        "prompt_md": "About how many of the 20,000 strangers will be told \"maybe\"?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Two or three at most",
+              "why_md": "Rarer than it sounds, but not that rare when 20,000 strangers ask."
+            },
+            {
+              "id": "b",
+              "md": "About 150",
+              "why_md": "Yes, it was 161.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "About 2,000",
+              "why_md": "A stranger needs all seven places marked, which is much rarer than one."
+            },
+            {
+              "id": "d",
+              "md": "About 14,000, as 7,000 marks fill 7 places in 10",
+              "why_md": "Marks often land on a place that is already marked, so only about half the row is, and all seven must be."
+            }
+          ]
+        },
+        "explain_md": "A stranger needs all seven of its places marked. With about half the row marked that is about 1 chance in 128, so about 160 of 20,000."
+      },
+      "after_md": "**0 of the 1,000 real codes** were refused, and **161 of the 20,000 strangers** got \"maybe\", which is 0.8%. The filter is wrong in **one direction only**. A \"maybe\" goes on to the store, which answers that there is no such code: a wasted question. A wrong \"no\" would have broken a printed link, and there was none.\n\nAt Hopl's size, wrong about once in 100, some 200 of the 20,000 guesses a second would still reach the store, plus about 17 that happen to hit real links. The store takes 4,000. The filter protects the **store**, not the links: a guess that hits a real code is let through.",
+      "introduces": [
+        "false positive"
+      ]
+    },
+    {
+      "id": "s-the-marks",
+      "title": "Why its \"no\" can be trusted",
+      "md": "How can something be sure of \"no\", and not of \"yes\"? Look at a filter small enough to see: **12 places**, and **3 marks for each code**. A code is put through a calculation that names its places, and the same code always gets the same three. To add a code, mark its places. To ask about a code, look whether all of its places are marked.\n\n**Step through it.**",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-bloom-marks",
+          "kind": "memory",
+          "title": "Two codes go in, two strangers ask",
+          "alt": "A row of 12 empty places. Adding the first code marks places 1, 2 and 11; adding the second marks 9, 8 and 11. A stranger's places 2, 5 and 8 include the empty place 5, so the answer is certainly not. Another stranger's places 9, 11 and 2 are all marked by the two codes, so the answer is maybe, though it was never added.",
+          "spec": {
+            "labels": {
+              "names": "The code",
+              "values": "The row"
+            },
+            "steps": [
+              {
+                "label": "Twelve places, none marked.",
+                "frames": [],
+                "objects": [
+                  {
+                    "id": "row0",
+                    "type": "list",
+                    "label": "places 0 to 5",
+                    "hide_type": true,
+                    "fields": [
+                      {
+                        "name": "0",
+                        "value": "·"
+                      },
+                      {
+                        "name": "1",
+                        "value": "·"
+                      },
+                      {
+                        "name": "2",
+                        "value": "·"
+                      },
+                      {
+                        "name": "3",
+                        "value": "·"
+                      },
+                      {
+                        "name": "4",
+                        "value": "·"
+                      },
+                      {
+                        "name": "5",
+                        "value": "·"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "row1",
+                    "type": "list",
+                    "label": "places 6 to 11",
+                    "hide_type": true,
+                    "fields": [
+                      {
+                        "name": "6",
+                        "value": "·"
+                      },
+                      {
+                        "name": "7",
+                        "value": "·"
+                      },
+                      {
+                        "name": "8",
+                        "value": "·"
+                      },
+                      {
+                        "name": "9",
+                        "value": "·"
+                      },
+                      {
+                        "name": "10",
+                        "value": "·"
+                      },
+                      {
+                        "name": "11",
+                        "value": "·"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "label": "Add CJNWJV1: mark places 1, 2, 11.",
+                "frames": [
+                  {
+                    "id": "q",
+                    "name": "add CJNWJV1",
+                    "vars": [
+                      {
+                        "name": "places",
+                        "value": "1, 2, 11"
+                      }
+                    ]
+                  }
+                ],
+                "objects": [
+                  {
+                    "id": "row0",
+                    "type": "list",
+                    "label": "places 0 to 5",
+                    "hide_type": true,
+                    "fields": [
+                      {
+                        "name": "0",
+                        "value": "·"
+                      },
+                      {
+                        "name": "1",
+                        "value": "marked"
+                      },
+                      {
+                        "name": "2",
+                        "value": "marked"
+                      },
+                      {
+                        "name": "3",
+                        "value": "·"
+                      },
+                      {
+                        "name": "4",
+                        "value": "·"
+                      },
+                      {
+                        "name": "5",
+                        "value": "·"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "row1",
+                    "type": "list",
+                    "label": "places 6 to 11",
+                    "hide_type": true,
+                    "fields": [
+                      {
+                        "name": "6",
+                        "value": "·"
+                      },
+                      {
+                        "name": "7",
+                        "value": "·"
+                      },
+                      {
+                        "name": "8",
+                        "value": "·"
+                      },
+                      {
+                        "name": "9",
+                        "value": "·"
+                      },
+                      {
+                        "name": "10",
+                        "value": "·"
+                      },
+                      {
+                        "name": "11",
+                        "value": "marked"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "label": "Add 9N8C70S. Place 11 was marked already.",
+                "frames": [
+                  {
+                    "id": "q",
+                    "name": "add 9N8C70S",
+                    "vars": [
+                      {
+                        "name": "places",
+                        "value": "9, 8, 11"
+                      }
+                    ]
+                  }
+                ],
+                "objects": [
+                  {
+                    "id": "row0",
+                    "type": "list",
+                    "label": "places 0 to 5",
+                    "hide_type": true,
+                    "fields": [
+                      {
+                        "name": "0",
+                        "value": "·"
+                      },
+                      {
+                        "name": "1",
+                        "value": "marked"
+                      },
+                      {
+                        "name": "2",
+                        "value": "marked"
+                      },
+                      {
+                        "name": "3",
+                        "value": "·"
+                      },
+                      {
+                        "name": "4",
+                        "value": "·"
+                      },
+                      {
+                        "name": "5",
+                        "value": "·"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "row1",
+                    "type": "list",
+                    "label": "places 6 to 11",
+                    "hide_type": true,
+                    "fields": [
+                      {
+                        "name": "6",
+                        "value": "·"
+                      },
+                      {
+                        "name": "7",
+                        "value": "·"
+                      },
+                      {
+                        "name": "8",
+                        "value": "marked"
+                      },
+                      {
+                        "name": "9",
+                        "value": "marked"
+                      },
+                      {
+                        "name": "10",
+                        "value": "·"
+                      },
+                      {
+                        "name": "11",
+                        "value": "marked"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "label": "Ask cdYShXx: place 5 is empty, so certainly not.",
+                "frames": [
+                  {
+                    "id": "q",
+                    "name": "ask cdYShXx",
+                    "vars": [
+                      {
+                        "name": "places",
+                        "value": "2, 5, 8"
+                      }
+                    ]
+                  }
+                ],
+                "objects": [
+                  {
+                    "id": "row0",
+                    "type": "list",
+                    "label": "places 0 to 5",
+                    "hide_type": true,
+                    "fields": [
+                      {
+                        "name": "0",
+                        "value": "·"
+                      },
+                      {
+                        "name": "1",
+                        "value": "marked"
+                      },
+                      {
+                        "name": "2",
+                        "value": "marked"
+                      },
+                      {
+                        "name": "3",
+                        "value": "·"
+                      },
+                      {
+                        "name": "4",
+                        "value": "·"
+                      },
+                      {
+                        "name": "5",
+                        "value": "·"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "row1",
+                    "type": "list",
+                    "label": "places 6 to 11",
+                    "hide_type": true,
+                    "fields": [
+                      {
+                        "name": "6",
+                        "value": "·"
+                      },
+                      {
+                        "name": "7",
+                        "value": "·"
+                      },
+                      {
+                        "name": "8",
+                        "value": "marked"
+                      },
+                      {
+                        "name": "9",
+                        "value": "marked"
+                      },
+                      {
+                        "name": "10",
+                        "value": "·"
+                      },
+                      {
+                        "name": "11",
+                        "value": "marked"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "label": "Ask tL0tTCq: all marked, so \"maybe\", though never added.",
+                "frames": [
+                  {
+                    "id": "q",
+                    "name": "ask tL0tTCq",
+                    "vars": [
+                      {
+                        "name": "places",
+                        "value": "9, 11, 2"
+                      }
+                    ]
+                  }
+                ],
+                "objects": [
+                  {
+                    "id": "row0",
+                    "type": "list",
+                    "label": "places 0 to 5",
+                    "hide_type": true,
+                    "fields": [
+                      {
+                        "name": "0",
+                        "value": "·"
+                      },
+                      {
+                        "name": "1",
+                        "value": "marked"
+                      },
+                      {
+                        "name": "2",
+                        "value": "marked"
+                      },
+                      {
+                        "name": "3",
+                        "value": "·"
+                      },
+                      {
+                        "name": "4",
+                        "value": "·"
+                      },
+                      {
+                        "name": "5",
+                        "value": "·"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "row1",
+                    "type": "list",
+                    "label": "places 6 to 11",
+                    "hide_type": true,
+                    "fields": [
+                      {
+                        "name": "6",
+                        "value": "·"
+                      },
+                      {
+                        "name": "7",
+                        "value": "·"
+                      },
+                      {
+                        "name": "8",
+                        "value": "marked"
+                      },
+                      {
+                        "name": "9",
+                        "value": "marked"
+                      },
+                      {
+                        "name": "10",
+                        "value": "·"
+                      },
+                      {
+                        "name": "11",
+                        "value": "marked"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "start": 1
+        },
+        {
+          "type": "prose",
+          "md": "Adding only ever marks places, and nothing unmarks them. So a code that was added finds all its places marked, every time. That is why one empty place **proves** a code was never added. A full set of marks proves nothing: the marks belong to nobody, and other codes may have made them all."
+        }
+      ]
+    },
+    {
+      "id": "s-fill-it",
+      "title": "Four times more codes than planned",
+      "guess": true,
+      "md": "The program's filter was sized for 1,000 codes. With those in it, 5,021 of its 10,000 places are marked. Hopl keeps making links, and nobody gets round to building a bigger filter.\n\n**Guess, then change `1000` to `4000` in your program and run it.**",
+      "blocks": [
+        {
+          "type": "code_cell",
+          "lang": "python",
+          "file": "try_filter.py",
+          "code": "from bloom import Filter, make_codes\n\ngiven_out = make_codes(1000, start=1)    # links Hopl made\nstrangers = make_codes(20000, start=2)   # random guesses\n\nf = Filter(places=10_000, marks=7)\nfor code in given_out:\n    f.add(code)\n\nwrong_no = sum(1 for c in given_out if not f.maybe(c))\nwrong_maybe = sum(1 for c in strangers if f.maybe(c))\nprint(\"real codes told 'certainly not':\",\n      wrong_no, \"of\", len(given_out))\nprint(\"strangers told 'maybe':\",\n      wrong_maybe, \"of\", len(strangers))",
+          "given": [
+            {
+              "name": "bloom.py",
+              "note_md": "The filter: a row of places, and the calculation that names a code's places.",
+              "code": "\"\"\"A small Bloom filter: a row of places, marked or not.\"\"\"\nimport hashlib\nimport random\n\nLETTERS = (\"0123456789abcdefghijklmnopqrstuvwxyz\"\n           \"ABCDEFGHIJKLMNOPQRSTUVWXYZ\")\n\n\nclass Filter:\n    def __init__(self, places, marks):\n        self.row = [0] * places\n        self.marks = marks\n\n    def spots(self, code):\n        \"\"\"This code's places: same code, same places.\"\"\"\n        h = hashlib.sha256(code.encode()).digest()\n        n = len(self.row)\n        return [int.from_bytes(h[4 * i:4 * i + 4],\n                               \"big\") % n\n                for i in range(self.marks)]\n\n    def add(self, code):\n        for p in self.spots(code):\n            self.row[p] = 1\n\n    def maybe(self, code):\n        return all(self.row[p] for p in self.spots(code))\n\n\ndef make_codes(how_many, start):\n    \"\"\"Different codes. Same start, same codes.\"\"\"\n    r = random.Random(start)\n    codes = {}\n    while len(codes) < how_many:\n        codes[\"\".join(r.choices(LETTERS, k=7))] = True\n    return list(codes)"
+            }
+          ],
+          "id": "cc-fill",
+          "check": {
+            "tests": [
+              {
+                "id": "four",
+                "name": "4,000 codes added",
+                "code": "assert len(given_out) == 4000, 'n'\n",
+                "fail_md": "The filter still holds the old number. Change the number in the line that makes `given_out`."
+              }
+            ]
+          },
+          "success_md": "Read the second count.",
+          "solution": "from bloom import Filter, make_codes\n\ngiven_out = make_codes(4000, start=1)    # links Hopl made\nstrangers = make_codes(20000, start=2)   # random guesses\n\nf = Filter(places=10_000, marks=7)\nfor code in given_out:\n    f.add(code)\n\nwrong_no = sum(1 for c in given_out if not f.maybe(c))\nwrong_maybe = sum(1 for c in strangers if f.maybe(c))\nprint(\"real codes told 'certainly not':\",\n      wrong_no, \"of\", len(given_out))\nprint(\"strangers told 'maybe':\",\n      wrong_maybe, \"of\", len(strangers))",
+          "hints": [
+            "Find the line that makes `given_out`.",
+            "Change the 1000 in that line to 4000, then press Run."
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-overfill",
+        "form": "pick",
+        "prompt_md": "With 4,000 codes, what share of strangers is told \"maybe\"?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "About 3%, as four times the codes make four times the mistakes",
+              "why_md": "It grows much faster than that: each mark makes every later guess likelier to be all marked."
+            },
+            {
+              "id": "b",
+              "md": "Over half of them",
+              "why_md": "Yes: it was 63%.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "Still under 1%, as the filter itself has not changed",
+              "why_md": "The row fills as codes go in."
+            }
+          ]
+        },
+        "explain_md": "With more than 9 places in 10 marked, a stranger's seven places are all marked more often than not."
+      },
+      "after_md": "**12,578 of 20,000, which is 63%**, and still 0 real codes refused. 9,369 places are now marked, so a stranger's seven places are usually all marked. The filter is still honest and nearly useless.\n\nAnd you can't stretch it: the marks don't say which code made them. You build a bigger filter and add every code again, from the store."
+    },
+    {
+      "id": "s-delete",
+      "title": "Can a link be taken out again?",
+      "md": "A customer asks for one link to be removed. A colleague adds this to the filter: clear the places that belong to the code, so it is no longer \"maybe\". We tried it on the small filter with 1,000 codes, removing one and then asking about the other 999.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "python",
+          "code": "def remove(self, code):\n    for p in self.spots(code):\n        self.row[p] = 0",
+          "caption_md": "The colleague's addition"
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-remove",
+        "form": "pick",
+        "prompt_md": "What did the other 999 codes answer?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "All 999 still answered \"maybe\"",
+              "why_md": "Some places were shared, and clearing one empties it for all."
+            },
+            {
+              "id": "b",
+              "md": "All of them answered \"certainly not\"",
+              "why_md": "Only codes that shared a cleared place are hurt."
+            },
+            {
+              "id": "c",
+              "md": "A few of them answered \"certainly not\"",
+              "why_md": "Yes: 4 of them. Each shared a place with the removed code.",
+              "correct": true
+            }
+          ]
+        }
+      },
+      "after_md": "A place may be shared by many codes. Removing one code turned **4 real codes** into \"certainly not\", the one mistake a filter must never make; removing ten turned 53. So an ordinary Bloom filter **cannot forget**.\n\nFor Hopl that is fine. Leave the removed code in the filter: the store is asked, and says the link is gone."
+    },
+    {
+      "id": "s-where",
+      "title": "Where does the filter stand?",
+      "md": "A first try: give every Hopl server its own filter, and let it add each link that it makes. Watch a link that is made on one server and opened a second later on another.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-filter-per-server",
+          "kind": "sequence",
+          "title": "Each server has its own filter",
+          "alt": "A maker makes a link on server A, which saves it in the store and adds it to A's own filter. A visitor opens it through server B, whose filter has never seen the code and says certainly not, so a true link is answered 404.",
+          "spec": {
+            "participants": [
+              {
+                "id": "mk",
+                "label": "Maker"
+              },
+              {
+                "id": "a",
+                "label": "Server A"
+              },
+              {
+                "id": "b",
+                "label": "Server B"
+              },
+              {
+                "id": "st",
+                "label": "Store"
+              },
+              {
+                "id": "v",
+                "label": "Visitor"
+              }
+            ],
+            "messages": [
+              {
+                "from": "mk",
+                "to": "a",
+                "label": "make a link"
+              },
+              {
+                "from": "a",
+                "to": "st",
+                "label": "save it"
+              },
+              {
+                "from": "a",
+                "kind": "note",
+                "label": "add it to A's filter"
+              },
+              {
+                "from": "a",
+                "to": "mk",
+                "label": "201",
+                "kind": "reply"
+              },
+              {
+                "from": "v",
+                "to": "b",
+                "label": "open the code"
+              },
+              {
+                "from": "b",
+                "kind": "note",
+                "label": "B's filter: certainly not"
+              },
+              {
+                "from": "b",
+                "to": "v",
+                "label": "404",
+                "kind": "reply"
+              }
+            ]
+          },
+          "start": 1
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-where",
+        "form": "pick",
+        "prompt_md": "Where should the filter stand?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "One on each server, copied afresh from the store every hour",
+              "why_md": "A link made a minute ago would be refused for up to an hour."
+            },
+            {
+              "id": "b",
+              "md": "One on each server, with a bigger row of places",
+              "why_md": "Size does not tell B what A has added."
+            },
+            {
+              "id": "c",
+              "md": "One in each visitor's browser",
+              "why_md": "The browser can't know all the codes, and a scanner would simply not use it."
+            },
+            {
+              "id": "d",
+              "md": "One beside the store, told of each new link before the maker is answered",
+              "why_md": "Yes. Every new link passes there, so it has seen all of them.",
+              "correct": true
+            }
+          ]
+        }
+      },
+      "after_md": "**Beside the store, where every new link arrives**, and told before the maker is answered. Otherwise the maker could tap the new link before the filter has heard of it.\n\nNow **kill it**. The filter's machine restarts and comes back empty, and an empty filter says \"certainly not\" to everything, which would refuse every true link. So until it has been refilled, treat every code as \"maybe\".\n\nThat is safe and it hurts: the whole flood is back on the store, 20,000 questions a second against the 4,000 it can answer, and refilling means reading three billion rows. So people keep the filter's row saved on disk, or keep a second filter standing by."
+    },
+    {
+      "id": "s-when-no-use",
+      "title": "When a filter is no help",
+      "md": "A filter pays only where **most answers are \"no\"**. The scanner is all strangers, so nearly every answer is a no, and each no is a question the store never hears.\n\nNow take a **crawler**, a program that follows links across the web and must not read a page twice. Say that of 1,000 links it has just found, 900 it has already seen.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "A 1% filter, asked about those 1,000 links",
+          "columns": [
+            "Links",
+            "Count",
+            "Told \"maybe\""
+          ],
+          "rows": [
+            [
+              "already seen",
+              "900",
+              "all 900"
+            ],
+            [
+              "new",
+              "100",
+              "about 1"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "If the crawler checks its full list on every \"maybe\", it looks up 901 of the 1,000 anyway, and the filter saves little. If it instead **believes** the \"maybe\" and skips the page, it saves all that looking up, and about one new page in a hundred is never read. Whether that is a fair price is a decision about the product, and it is yours to make. *Case study: web crawler* makes it with ten billion addresses."
+        }
+      ]
+    }
+  ],
+  "recap": {
+    "ask": "When would you put a Bloom filter in a design, and what can it get wrong?",
+    "points": [
+      "Its \"no\" is certain for what was added to it, its \"yes\" is only \"maybe\", and it cannot forget one entry.",
+      "Size it for the number of entries. Overfilled, it says \"maybe\" to nearly everyone.",
+      "It pays when most answers are no, and it stands where the additions arrive."
+    ],
+    "pitfall": "Trusting an empty or half-filled filter, which refuses real things."
+  },
+  "deeper": [
+    {
+      "title": "How big, and how many marks",
+      "md": "For a wrong \"maybe\" in one of 100, you need about 9.6 places in the row for each entry: 3 billion codes come to 3.6 GB. For one in 1,000, about 14.4 places for each entry: 5.4 GB. The best number of marks for each code is about 0.7 times the number of places in the row for each entry. More marks are not always better, since each one fills the row.\n\nThe program's filter, with 1,000 codes, measured:\n\n| Places in the row for each entry | Marks for each code | Wrong \"maybe\" |\n|---|---|---|\n| 2 | 1 | 39% |\n| 4 | 3 | 15% |\n| 6 | 4 | 6% |\n| 8 | 6 | 2% |\n| 10 | 7 | 0.8% |\n| 14 | 10 | 0.16% |"
+    },
+    {
+      "title": "A filter that can forget",
+      "md": "A **counting** Bloom filter keeps a small number in each place instead of a mark: adding adds one, removing takes one away. It can remove what was added, at the price of several times the memory, and removing something that was never added can still break it."
+    },
+    {
+      "title": "Where you meet one",
+      "md": "Some databases use one to skip looking where a key cannot be. PostgreSQL's own documentation warns of its bloom index that it is \"prone to reporting false positives\": it may say that an element is in the set when it is not. The check that follows in the table is what makes that safe."
+    }
+  ],
+  "exit_ticket": [
+    "sd-bloom-filter/exit-1",
+    "sd-bloom-filter/exit-2"
+  ],
+  "depth_threads": [],
+  "anticipated_doubts": [
+    {
+      "id": "d-bloom-exact-set",
+      "beat": "b-lesson",
+      "question": "Why not keep a set of the codes and be sure?",
+      "match": [
+        "keep a set",
+        "hash set",
+        "just store them all",
+        "exact list"
+      ],
+      "answer_md": "You can, and it is a fair answer: it is never wrong. It costs far more memory, and every server has to hold it and keep it up to date.",
+      "deeper_md": "Hopl's bare characters alone are 21 GB, and a real program spends much more on each entry.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Set or filter",
+        "md": "A set holds every code and is never wrong. A filter holds marks only, and is sometimes wrong with \"maybe\".",
+        "verify": {
+          "id": "q-br-bloom-exact-set",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-bloom-filter-no-false-negatives"
+          ],
+          "prompt_md": "Which of the two can give back the codes that were put in?",
+          "options": [
+            {
+              "id": "a",
+              "md": "A set",
+              "correct": true,
+              "why_md": "Right: a set keeps the codes."
+            },
+            {
+              "id": "b",
+              "md": "A Bloom filter",
+              "correct": false,
+              "why_md": "A filter keeps only marks, which do not say what made them."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-bloom-cache-instead",
+      "beat": "b-lesson",
+      "question": "Wouldn't a cache stop the guesses just as well?",
+      "match": [
+        "a cache",
+        "cache the misses",
+        "why not cache"
+      ],
+      "answer_md": "A cache only knows what has been asked for before. A scanner asks for codes nobody has asked for, so nearly all of them miss.",
+      "deeper_md": "Caching every \"no such code\" would fill the cache with codes that are never asked for again.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Cache or filter",
+        "md": "A cache remembers what was asked. A filter knows what was added, so it can refuse a code it has never been asked for.",
+        "verify": {
+          "id": "q-br-bloom-cache-instead",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-bloom-filter-no-false-negatives"
+          ],
+          "prompt_md": "A code arrives that was never given out and never asked for. What can a cache say?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Nothing: it must ask the store",
+              "correct": true,
+              "why_md": "Right."
+            },
+            {
+              "id": "b",
+              "md": "That there is no such code",
+              "correct": false,
+              "why_md": "It has never held anything about this code."
+            }
+          ]
+        }
+      }
+    }
+  ],
   "problem_ideas": [
-    "Implement add() and might_contain() over a Python int bitmask using k salted hashes, then test 10,000 inserts for false negatives.",
-    "Compute the bits needed for 1 billion URLs at a 1% false positive rate and convert it to gigabytes.",
-    "Given m = 8n, pick the k that minimises false positives and predict the rate.",
-    "A crawler uses a Bloom filter for seen URLs. Explain what a false positive costs: a page never gets crawled.",
-    "Explain why a plain Bloom filter cannot delete items and what a counting Bloom filter changes.",
-    "Place a Bloom filter in front of a disk-based key-value store to skip lookups for missing keys, and estimate the disk reads saved at a 90% miss rate."
+    "Decide which of a shop's lookups a Bloom filter would save work for.",
+    "Say how often a filter sends a harmless sender to a slow check, at a given error rate.",
+    "Explain why a filter rebuilt each night must not be trusted while it is empty.",
+    "A friend wants to clear one entry's places: say what goes wrong and what to do instead.",
+    "Say where a filter must stand when several servers accept new entries.",
+    "A crawler believes every maybe: say what it saves and what it loses."
   ],
   "sources": [
     {
       "source": "awesome-sd",
       "entry": "database-fundamentals/bloom-filters"
+    },
+    {
+      "source": "postgresql",
+      "entry": "docs/bloom"
     }
   ],
-  "status": "stub"
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "sd-u24-build-sd-bloom-filter",
+    "note": "Rebuilt as a screen lesson from design.md and the build brief (notes 8-15). The stub is retired."
+  },
+  "visual_fit": {
+    "kind": "memory",
+    "why": "The row of places is the whole idea: adding marks places, asking looks at them."
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Bloom filters: \"definitely not\" in a little memory",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Bloom filters: \"definitely not\" in a little memory",
+          "kcs": [
+            "kc-bloom-filter-no-false-negatives",
+            "kc-bloom-filter-sizing"
+          ],
+          "est_minutes": 16,
+          "blocks": [
+            {
+              "id": "blk-sd-bloom-filter-recall-01",
+              "block": {
+                "type": "turn",
+                "id": "tn-bloom-recall-miss",
+                "form": "pick",
+                "prompt_md": "A code that has never been asked for arrives. What does a cache in front of the store do with it?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Answers that there is no such code",
+                      "why_md": "A cache knows nothing about what it has never held."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Holds it back until the store is less busy",
+                      "why_md": "A cache does not queue requests."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Misses, and the question goes on to the store",
+                      "why_md": "Yes. A cache can only hold what somebody has asked for before.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "A cache holds only what was asked for before, so a new code goes to the store."
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-the-scanner-01",
+              "block": {
+                "type": "prose",
+                "title": "Twenty thousand guesses a second",
+                "md": "It is two in the morning, and a colleague at Hopl writes. (Hopl and every figure here are invented.)\n\n> *Links are slow for everybody. Something is asking for short codes that don't exist, 20,000 a second, from thousands of addresses. The store is at its limit and still behind.*\n\nShort links that are already out there stay as they are, many of them printed on posters and leaflets. The long code is an extra choice for new links, so there are still short codes to guess at."
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-the-scanner-11",
+              "block": {
+                "type": "compare",
+                "title": "What is arriving, and what the store can take",
+                "columns": [
+                  "What",
+                  "A second"
+                ],
+                "rows": [
+                  [
+                    "Guesses arriving",
+                    "20,000"
+                  ],
+                  [
+                    "Reads one store node answers",
+                    "4,000"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-the-scanner-12",
+              "block": {
+                "type": "prose",
+                "md": "A cache does not help. A guess is a code nobody has asked for before, and there are 3.5 trillion of them to choose from, so hardly any is asked twice. Each one misses the cache and lands on the store (*Cache-aside: the default caching pattern*). A limit for each visitor does not help much either (*Rate limiting: why and where*): thousands of addresses can each stay under it.\n\nWhat would help is a server that could tell, **before asking the store**, that a code was never given to anybody."
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-the-whole-list-01",
+              "block": {
+                "type": "prose",
+                "title": "Keep every code in memory?",
+                "md": "The obvious way: keep the list of all real codes in memory, and look there first. Hopl has 3 billion codes of 7 characters. The bare characters alone are 21 GB.\n\nThat is a fair answer, and worth saying. A server with 64 GB can hold it, and it is never wrong. Its price is that every server must hold it and keep it up to date, and a real program spends far more than 7 bytes on each entry.\n\nNotice, though, that the server never needs a code **back**. It only needs to ask: could this be one of ours? A thing that answers only that question can be much smaller: a long row of yes-or-no places, about ten of them for each code, which for Hopl is about **3.6 GB** (*Go deeper* shows where the figure comes from). It is called a **Bloom filter**, and it gets small by allowing itself to be wrong sometimes. Which mistakes it may make decides whether Hopl can use it at all."
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-the-whole-list-11",
+              "block": {
+                "type": "compare",
+                "title": "Two ways to ask \"is this one of ours?\"",
+                "columns": [
+                  "",
+                  "Keep every code",
+                  "A Bloom filter"
+                ],
+                "rows": [
+                  [
+                    "Memory for Hopl",
+                    "21 GB or more",
+                    "about 3.6 GB"
+                  ],
+                  [
+                    "Ever wrong?",
+                    "no",
+                    "sometimes"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-run-the-filter-01",
+              "block": {
+                "type": "prose",
+                "title": "Try one, and count its mistakes",
+                "md": "Here is a small filter to try. It has a row of 10,000 places, and it marks 7 of them for every code put in. `add` puts a code in; `maybe` answers `True` for \"maybe\" and `False` for \"certainly not\".\n\nThe program adds 1,000 of Hopl's codes. Then it asks about all of those, and about 20,000 codes that nobody was ever given. **Make your guess, then run it, and read both counts.**"
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-run-the-filter-11",
+              "block": {
+                "type": "code_cell",
+                "lang": "python",
+                "file": "try_filter.py",
+                "code": "from bloom import Filter, make_codes\n\ngiven_out = make_codes(1000, start=1)    # links Hopl made\nstrangers = make_codes(20000, start=2)   # random guesses\n\nf = Filter(places=10_000, marks=7)\nfor code in given_out:\n    f.add(code)\n\nwrong_no = sum(1 for c in given_out if not f.maybe(c))\nwrong_maybe = sum(1 for c in strangers if f.maybe(c))\nprint(\"real codes told 'certainly not':\",\n      wrong_no, \"of\", len(given_out))\nprint(\"strangers told 'maybe':\",\n      wrong_maybe, \"of\", len(strangers))",
+                "given": [
+                  {
+                    "name": "bloom.py",
+                    "note_md": "The filter: a row of places, and the calculation that names a code's places.",
+                    "code": "\"\"\"A small Bloom filter: a row of places, marked or not.\"\"\"\nimport hashlib\nimport random\n\nLETTERS = (\"0123456789abcdefghijklmnopqrstuvwxyz\"\n           \"ABCDEFGHIJKLMNOPQRSTUVWXYZ\")\n\n\nclass Filter:\n    def __init__(self, places, marks):\n        self.row = [0] * places\n        self.marks = marks\n\n    def spots(self, code):\n        \"\"\"This code's places: same code, same places.\"\"\"\n        h = hashlib.sha256(code.encode()).digest()\n        n = len(self.row)\n        return [int.from_bytes(h[4 * i:4 * i + 4],\n                               \"big\") % n\n                for i in range(self.marks)]\n\n    def add(self, code):\n        for p in self.spots(code):\n            self.row[p] = 1\n\n    def maybe(self, code):\n        return all(self.row[p] for p in self.spots(code))\n\n\ndef make_codes(how_many, start):\n    \"\"\"Different codes. Same start, same codes.\"\"\"\n    r = random.Random(start)\n    codes = {}\n    while len(codes) < how_many:\n        codes[\"\".join(r.choices(LETTERS, k=7))] = True\n    return list(codes)"
+                  }
+                ],
+                "id": "cc-try",
+                "readonly": true
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-run-the-filter-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-which-way",
+                "form": "pick",
+                "prompt_md": "About how many of the 20,000 strangers will be told \"maybe\"?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Two or three at most",
+                      "why_md": "Rarer than it sounds, but not that rare when 20,000 strangers ask."
+                    },
+                    {
+                      "id": "b",
+                      "md": "About 150",
+                      "why_md": "Yes, it was 161.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "About 2,000",
+                      "why_md": "A stranger needs all seven places marked, which is much rarer than one."
+                    },
+                    {
+                      "id": "d",
+                      "md": "About 14,000, as 7,000 marks fill 7 places in 10",
+                      "why_md": "Marks often land on a place that is already marked, so only about half the row is, and all seven must be."
+                    }
+                  ]
+                },
+                "explain_md": "A stranger needs all seven of its places marked. With about half the row marked that is about 1 chance in 128, so about 160 of 20,000."
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-run-the-filter-04",
+              "block": {
+                "type": "prose",
+                "md": "**0 of the 1,000 real codes** were refused, and **161 of the 20,000 strangers** got \"maybe\", which is 0.8%. The filter is wrong in **one direction only**. A \"maybe\" goes on to the store, which answers that there is no such code: a wasted question. A wrong \"no\" would have broken a printed link, and there was none.\n\nAt Hopl's size, wrong about once in 100, some 200 of the 20,000 guesses a second would still reach the store, plus about 17 that happen to hit real links. The store takes 4,000. The filter protects the **store**, not the links: a guess that hits a real code is let through."
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-the-marks-01",
+              "block": {
+                "type": "prose",
+                "title": "Why its \"no\" can be trusted",
+                "md": "How can something be sure of \"no\", and not of \"yes\"? Look at a filter small enough to see: **12 places**, and **3 marks for each code**. A code is put through a calculation that names its places, and the same code always gets the same three. To add a code, mark its places. To ask about a code, look whether all of its places are marked.\n\n**Step through it.**"
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-the-marks-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-bloom-marks",
+                "kind": "memory",
+                "title": "Two codes go in, two strangers ask",
+                "alt": "A row of 12 empty places. Adding the first code marks places 1, 2 and 11; adding the second marks 9, 8 and 11. A stranger's places 2, 5 and 8 include the empty place 5, so the answer is certainly not. Another stranger's places 9, 11 and 2 are all marked by the two codes, so the answer is maybe, though it was never added.",
+                "spec": {
+                  "labels": {
+                    "names": "The code",
+                    "values": "The row"
+                  },
+                  "steps": [
+                    {
+                      "label": "Twelve places, none marked.",
+                      "frames": [],
+                      "objects": [
+                        {
+                          "id": "row0",
+                          "type": "list",
+                          "label": "places 0 to 5",
+                          "hide_type": true,
+                          "fields": [
+                            {
+                              "name": "0",
+                              "value": "·"
+                            },
+                            {
+                              "name": "1",
+                              "value": "·"
+                            },
+                            {
+                              "name": "2",
+                              "value": "·"
+                            },
+                            {
+                              "name": "3",
+                              "value": "·"
+                            },
+                            {
+                              "name": "4",
+                              "value": "·"
+                            },
+                            {
+                              "name": "5",
+                              "value": "·"
+                            }
+                          ]
+                        },
+                        {
+                          "id": "row1",
+                          "type": "list",
+                          "label": "places 6 to 11",
+                          "hide_type": true,
+                          "fields": [
+                            {
+                              "name": "6",
+                              "value": "·"
+                            },
+                            {
+                              "name": "7",
+                              "value": "·"
+                            },
+                            {
+                              "name": "8",
+                              "value": "·"
+                            },
+                            {
+                              "name": "9",
+                              "value": "·"
+                            },
+                            {
+                              "name": "10",
+                              "value": "·"
+                            },
+                            {
+                              "name": "11",
+                              "value": "·"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "label": "Add CJNWJV1: mark places 1, 2, 11.",
+                      "frames": [
+                        {
+                          "id": "q",
+                          "name": "add CJNWJV1",
+                          "vars": [
+                            {
+                              "name": "places",
+                              "value": "1, 2, 11"
+                            }
+                          ]
+                        }
+                      ],
+                      "objects": [
+                        {
+                          "id": "row0",
+                          "type": "list",
+                          "label": "places 0 to 5",
+                          "hide_type": true,
+                          "fields": [
+                            {
+                              "name": "0",
+                              "value": "·"
+                            },
+                            {
+                              "name": "1",
+                              "value": "marked"
+                            },
+                            {
+                              "name": "2",
+                              "value": "marked"
+                            },
+                            {
+                              "name": "3",
+                              "value": "·"
+                            },
+                            {
+                              "name": "4",
+                              "value": "·"
+                            },
+                            {
+                              "name": "5",
+                              "value": "·"
+                            }
+                          ]
+                        },
+                        {
+                          "id": "row1",
+                          "type": "list",
+                          "label": "places 6 to 11",
+                          "hide_type": true,
+                          "fields": [
+                            {
+                              "name": "6",
+                              "value": "·"
+                            },
+                            {
+                              "name": "7",
+                              "value": "·"
+                            },
+                            {
+                              "name": "8",
+                              "value": "·"
+                            },
+                            {
+                              "name": "9",
+                              "value": "·"
+                            },
+                            {
+                              "name": "10",
+                              "value": "·"
+                            },
+                            {
+                              "name": "11",
+                              "value": "marked"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "label": "Add 9N8C70S. Place 11 was marked already.",
+                      "frames": [
+                        {
+                          "id": "q",
+                          "name": "add 9N8C70S",
+                          "vars": [
+                            {
+                              "name": "places",
+                              "value": "9, 8, 11"
+                            }
+                          ]
+                        }
+                      ],
+                      "objects": [
+                        {
+                          "id": "row0",
+                          "type": "list",
+                          "label": "places 0 to 5",
+                          "hide_type": true,
+                          "fields": [
+                            {
+                              "name": "0",
+                              "value": "·"
+                            },
+                            {
+                              "name": "1",
+                              "value": "marked"
+                            },
+                            {
+                              "name": "2",
+                              "value": "marked"
+                            },
+                            {
+                              "name": "3",
+                              "value": "·"
+                            },
+                            {
+                              "name": "4",
+                              "value": "·"
+                            },
+                            {
+                              "name": "5",
+                              "value": "·"
+                            }
+                          ]
+                        },
+                        {
+                          "id": "row1",
+                          "type": "list",
+                          "label": "places 6 to 11",
+                          "hide_type": true,
+                          "fields": [
+                            {
+                              "name": "6",
+                              "value": "·"
+                            },
+                            {
+                              "name": "7",
+                              "value": "·"
+                            },
+                            {
+                              "name": "8",
+                              "value": "marked"
+                            },
+                            {
+                              "name": "9",
+                              "value": "marked"
+                            },
+                            {
+                              "name": "10",
+                              "value": "·"
+                            },
+                            {
+                              "name": "11",
+                              "value": "marked"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "label": "Ask cdYShXx: place 5 is empty, so certainly not.",
+                      "frames": [
+                        {
+                          "id": "q",
+                          "name": "ask cdYShXx",
+                          "vars": [
+                            {
+                              "name": "places",
+                              "value": "2, 5, 8"
+                            }
+                          ]
+                        }
+                      ],
+                      "objects": [
+                        {
+                          "id": "row0",
+                          "type": "list",
+                          "label": "places 0 to 5",
+                          "hide_type": true,
+                          "fields": [
+                            {
+                              "name": "0",
+                              "value": "·"
+                            },
+                            {
+                              "name": "1",
+                              "value": "marked"
+                            },
+                            {
+                              "name": "2",
+                              "value": "marked"
+                            },
+                            {
+                              "name": "3",
+                              "value": "·"
+                            },
+                            {
+                              "name": "4",
+                              "value": "·"
+                            },
+                            {
+                              "name": "5",
+                              "value": "·"
+                            }
+                          ]
+                        },
+                        {
+                          "id": "row1",
+                          "type": "list",
+                          "label": "places 6 to 11",
+                          "hide_type": true,
+                          "fields": [
+                            {
+                              "name": "6",
+                              "value": "·"
+                            },
+                            {
+                              "name": "7",
+                              "value": "·"
+                            },
+                            {
+                              "name": "8",
+                              "value": "marked"
+                            },
+                            {
+                              "name": "9",
+                              "value": "marked"
+                            },
+                            {
+                              "name": "10",
+                              "value": "·"
+                            },
+                            {
+                              "name": "11",
+                              "value": "marked"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "label": "Ask tL0tTCq: all marked, so \"maybe\", though never added.",
+                      "frames": [
+                        {
+                          "id": "q",
+                          "name": "ask tL0tTCq",
+                          "vars": [
+                            {
+                              "name": "places",
+                              "value": "9, 11, 2"
+                            }
+                          ]
+                        }
+                      ],
+                      "objects": [
+                        {
+                          "id": "row0",
+                          "type": "list",
+                          "label": "places 0 to 5",
+                          "hide_type": true,
+                          "fields": [
+                            {
+                              "name": "0",
+                              "value": "·"
+                            },
+                            {
+                              "name": "1",
+                              "value": "marked"
+                            },
+                            {
+                              "name": "2",
+                              "value": "marked"
+                            },
+                            {
+                              "name": "3",
+                              "value": "·"
+                            },
+                            {
+                              "name": "4",
+                              "value": "·"
+                            },
+                            {
+                              "name": "5",
+                              "value": "·"
+                            }
+                          ]
+                        },
+                        {
+                          "id": "row1",
+                          "type": "list",
+                          "label": "places 6 to 11",
+                          "hide_type": true,
+                          "fields": [
+                            {
+                              "name": "6",
+                              "value": "·"
+                            },
+                            {
+                              "name": "7",
+                              "value": "·"
+                            },
+                            {
+                              "name": "8",
+                              "value": "marked"
+                            },
+                            {
+                              "name": "9",
+                              "value": "marked"
+                            },
+                            {
+                              "name": "10",
+                              "value": "·"
+                            },
+                            {
+                              "name": "11",
+                              "value": "marked"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "start": 1
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-the-marks-12",
+              "block": {
+                "type": "prose",
+                "md": "Adding only ever marks places, and nothing unmarks them. So a code that was added finds all its places marked, every time. That is why one empty place **proves** a code was never added. A full set of marks proves nothing: the marks belong to nobody, and other codes may have made them all."
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-fill-it-01",
+              "block": {
+                "type": "prose",
+                "title": "Four times more codes than planned",
+                "md": "The program's filter was sized for 1,000 codes. With those in it, 5,021 of its 10,000 places are marked. Hopl keeps making links, and nobody gets round to building a bigger filter.\n\n**Guess, then change `1000` to `4000` in your program and run it.**"
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-fill-it-11",
+              "block": {
+                "type": "code_cell",
+                "lang": "python",
+                "file": "try_filter.py",
+                "code": "from bloom import Filter, make_codes\n\ngiven_out = make_codes(1000, start=1)    # links Hopl made\nstrangers = make_codes(20000, start=2)   # random guesses\n\nf = Filter(places=10_000, marks=7)\nfor code in given_out:\n    f.add(code)\n\nwrong_no = sum(1 for c in given_out if not f.maybe(c))\nwrong_maybe = sum(1 for c in strangers if f.maybe(c))\nprint(\"real codes told 'certainly not':\",\n      wrong_no, \"of\", len(given_out))\nprint(\"strangers told 'maybe':\",\n      wrong_maybe, \"of\", len(strangers))",
+                "given": [
+                  {
+                    "name": "bloom.py",
+                    "note_md": "The filter: a row of places, and the calculation that names a code's places.",
+                    "code": "\"\"\"A small Bloom filter: a row of places, marked or not.\"\"\"\nimport hashlib\nimport random\n\nLETTERS = (\"0123456789abcdefghijklmnopqrstuvwxyz\"\n           \"ABCDEFGHIJKLMNOPQRSTUVWXYZ\")\n\n\nclass Filter:\n    def __init__(self, places, marks):\n        self.row = [0] * places\n        self.marks = marks\n\n    def spots(self, code):\n        \"\"\"This code's places: same code, same places.\"\"\"\n        h = hashlib.sha256(code.encode()).digest()\n        n = len(self.row)\n        return [int.from_bytes(h[4 * i:4 * i + 4],\n                               \"big\") % n\n                for i in range(self.marks)]\n\n    def add(self, code):\n        for p in self.spots(code):\n            self.row[p] = 1\n\n    def maybe(self, code):\n        return all(self.row[p] for p in self.spots(code))\n\n\ndef make_codes(how_many, start):\n    \"\"\"Different codes. Same start, same codes.\"\"\"\n    r = random.Random(start)\n    codes = {}\n    while len(codes) < how_many:\n        codes[\"\".join(r.choices(LETTERS, k=7))] = True\n    return list(codes)"
+                  }
+                ],
+                "id": "cc-fill",
+                "check": {
+                  "tests": [
+                    {
+                      "id": "four",
+                      "name": "4,000 codes added",
+                      "code": "assert len(given_out) == 4000, 'n'\n",
+                      "fail_md": "The filter still holds the old number. Change the number in the line that makes `given_out`."
+                    }
+                  ]
+                },
+                "success_md": "Read the second count.",
+                "solution": "from bloom import Filter, make_codes\n\ngiven_out = make_codes(4000, start=1)    # links Hopl made\nstrangers = make_codes(20000, start=2)   # random guesses\n\nf = Filter(places=10_000, marks=7)\nfor code in given_out:\n    f.add(code)\n\nwrong_no = sum(1 for c in given_out if not f.maybe(c))\nwrong_maybe = sum(1 for c in strangers if f.maybe(c))\nprint(\"real codes told 'certainly not':\",\n      wrong_no, \"of\", len(given_out))\nprint(\"strangers told 'maybe':\",\n      wrong_maybe, \"of\", len(strangers))",
+                "hints": [
+                  "Find the line that makes `given_out`.",
+                  "Change the 1000 in that line to 4000, then press Run."
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-fill-it-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-overfill",
+                "form": "pick",
+                "prompt_md": "With 4,000 codes, what share of strangers is told \"maybe\"?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "About 3%, as four times the codes make four times the mistakes",
+                      "why_md": "It grows much faster than that: each mark makes every later guess likelier to be all marked."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Over half of them",
+                      "why_md": "Yes: it was 63%.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Still under 1%, as the filter itself has not changed",
+                      "why_md": "The row fills as codes go in."
+                    }
+                  ]
+                },
+                "explain_md": "With more than 9 places in 10 marked, a stranger's seven places are all marked more often than not."
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-fill-it-04",
+              "block": {
+                "type": "prose",
+                "md": "**12,578 of 20,000, which is 63%**, and still 0 real codes refused. 9,369 places are now marked, so a stranger's seven places are usually all marked. The filter is still honest and nearly useless.\n\nAnd you can't stretch it: the marks don't say which code made them. You build a bigger filter and add every code again, from the store."
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-delete-01",
+              "block": {
+                "type": "prose",
+                "title": "Can a link be taken out again?",
+                "md": "A customer asks for one link to be removed. A colleague adds this to the filter: clear the places that belong to the code, so it is no longer \"maybe\". We tried it on the small filter with 1,000 codes, removing one and then asking about the other 999."
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-delete-11",
+              "block": {
+                "type": "code",
+                "lang": "python",
+                "code": "def remove(self, code):\n    for p in self.spots(code):\n        self.row[p] = 0",
+                "caption_md": "The colleague's addition"
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-delete-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-remove",
+                "form": "pick",
+                "prompt_md": "What did the other 999 codes answer?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "All 999 still answered \"maybe\"",
+                      "why_md": "Some places were shared, and clearing one empties it for all."
+                    },
+                    {
+                      "id": "b",
+                      "md": "All of them answered \"certainly not\"",
+                      "why_md": "Only codes that shared a cleared place are hurt."
+                    },
+                    {
+                      "id": "c",
+                      "md": "A few of them answered \"certainly not\"",
+                      "why_md": "Yes: 4 of them. Each shared a place with the removed code.",
+                      "correct": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-delete-04",
+              "block": {
+                "type": "prose",
+                "md": "A place may be shared by many codes. Removing one code turned **4 real codes** into \"certainly not\", the one mistake a filter must never make; removing ten turned 53. So an ordinary Bloom filter **cannot forget**.\n\nFor Hopl that is fine. Leave the removed code in the filter: the store is asked, and says the link is gone."
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-where-01",
+              "block": {
+                "type": "prose",
+                "title": "Where does the filter stand?",
+                "md": "A first try: give every Hopl server its own filter, and let it add each link that it makes. Watch a link that is made on one server and opened a second later on another."
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-where-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-filter-per-server",
+                "kind": "sequence",
+                "title": "Each server has its own filter",
+                "alt": "A maker makes a link on server A, which saves it in the store and adds it to A's own filter. A visitor opens it through server B, whose filter has never seen the code and says certainly not, so a true link is answered 404.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "mk",
+                      "label": "Maker"
+                    },
+                    {
+                      "id": "a",
+                      "label": "Server A"
+                    },
+                    {
+                      "id": "b",
+                      "label": "Server B"
+                    },
+                    {
+                      "id": "st",
+                      "label": "Store"
+                    },
+                    {
+                      "id": "v",
+                      "label": "Visitor"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "mk",
+                      "to": "a",
+                      "label": "make a link"
+                    },
+                    {
+                      "from": "a",
+                      "to": "st",
+                      "label": "save it"
+                    },
+                    {
+                      "from": "a",
+                      "kind": "note",
+                      "label": "add it to A's filter"
+                    },
+                    {
+                      "from": "a",
+                      "to": "mk",
+                      "label": "201",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "v",
+                      "to": "b",
+                      "label": "open the code"
+                    },
+                    {
+                      "from": "b",
+                      "kind": "note",
+                      "label": "B's filter: certainly not"
+                    },
+                    {
+                      "from": "b",
+                      "to": "v",
+                      "label": "404",
+                      "kind": "reply"
+                    }
+                  ]
+                },
+                "start": 1
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-where-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-where",
+                "form": "pick",
+                "prompt_md": "Where should the filter stand?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "One on each server, copied afresh from the store every hour",
+                      "why_md": "A link made a minute ago would be refused for up to an hour."
+                    },
+                    {
+                      "id": "b",
+                      "md": "One on each server, with a bigger row of places",
+                      "why_md": "Size does not tell B what A has added."
+                    },
+                    {
+                      "id": "c",
+                      "md": "One in each visitor's browser",
+                      "why_md": "The browser can't know all the codes, and a scanner would simply not use it."
+                    },
+                    {
+                      "id": "d",
+                      "md": "One beside the store, told of each new link before the maker is answered",
+                      "why_md": "Yes. Every new link passes there, so it has seen all of them.",
+                      "correct": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-where-04",
+              "block": {
+                "type": "prose",
+                "md": "**Beside the store, where every new link arrives**, and told before the maker is answered. Otherwise the maker could tap the new link before the filter has heard of it.\n\nNow **kill it**. The filter's machine restarts and comes back empty, and an empty filter says \"certainly not\" to everything, which would refuse every true link. So until it has been refilled, treat every code as \"maybe\".\n\nThat is safe and it hurts: the whole flood is back on the store, 20,000 questions a second against the 4,000 it can answer, and refilling means reading three billion rows. So people keep the filter's row saved on disk, or keep a second filter standing by."
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-when-no-use-01",
+              "block": {
+                "type": "prose",
+                "title": "When a filter is no help",
+                "md": "A filter pays only where **most answers are \"no\"**. The scanner is all strangers, so nearly every answer is a no, and each no is a question the store never hears.\n\nNow take a **crawler**, a program that follows links across the web and must not read a page twice. Say that of 1,000 links it has just found, 900 it has already seen."
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-when-no-use-11",
+              "block": {
+                "type": "compare",
+                "title": "A 1% filter, asked about those 1,000 links",
+                "columns": [
+                  "Links",
+                  "Count",
+                  "Told \"maybe\""
+                ],
+                "rows": [
+                  [
+                    "already seen",
+                    "900",
+                    "all 900"
+                  ],
+                  [
+                    "new",
+                    "100",
+                    "about 1"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-when-no-use-12",
+              "block": {
+                "type": "prose",
+                "md": "If the crawler checks its full list on every \"maybe\", it looks up 901 of the 1,000 anyway, and the filter saves little. If it instead **believes** the \"maybe\" and skips the page, it saves all that looking up, and about one new page in a hundred is never read. Whether that is a fair price is a decision about the product, and it is yours to make. *Case study: web crawler* makes it with ten billion addresses."
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "When would you put a Bloom filter in a design, and what can it get wrong?",
+                "points": [
+                  "Its \"no\" is certain for what was added to it, its \"yes\" is only \"maybe\", and it cannot forget one entry.",
+                  "Size it for the number of entries. Overfilled, it says \"maybe\" to nearly everyone.",
+                  "It pays when most answers are no, and it stands where the additions arrive."
+                ],
+                "pitfall": "Trusting an empty or half-filled filter, which refuses real things."
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "How big, and how many marks",
+                "md": "For a wrong \"maybe\" in one of 100, you need about 9.6 places in the row for each entry: 3 billion codes come to 3.6 GB. For one in 1,000, about 14.4 places for each entry: 5.4 GB. The best number of marks for each code is about 0.7 times the number of places in the row for each entry. More marks are not always better, since each one fills the row.\n\nThe program's filter, with 1,000 codes, measured:\n\n| Places in the row for each entry | Marks for each code | Wrong \"maybe\" |\n|---|---|---|\n| 2 | 1 | 39% |\n| 4 | 3 | 15% |\n| 6 | 4 | 6% |\n| 8 | 6 | 2% |\n| 10 | 7 | 0.8% |\n| 14 | 10 | 0.16% |"
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "A filter that can forget",
+                "md": "A **counting** Bloom filter keeps a small number in each place instead of a mark: adding adds one, removing takes one away. It can remove what was added, at the price of several times the memory, and removing something that was never added can still break it."
+              }
+            },
+            {
+              "id": "blk-sd-bloom-filter-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Where you meet one",
+                "md": "Some databases use one to skip looking where a key cannot be. PostgreSQL's own documentation warns of its bloom index that it is \"prone to reporting false positives\": it may say that an element is in the set when it is not. The check that follows in the table is what makes that safe."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
