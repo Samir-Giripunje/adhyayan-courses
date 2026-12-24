@@ -1,450 +1,24 @@
 {
-  "hook": {
-    "md": "A chat app writes about 1 million messages per second across many servers. The screen needs the last 50 messages of one conversation, in order, within a few milliseconds.",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-chat-layout",
-      "form": "pick",
-      "prompt_md": "Where should one conversation's messages live?",
-      "spec": {
-        "options": [
-          {
-            "id": "a",
-            "md": "Spread across all servers, one message at a time",
-            "why_md": "Reading 50 messages would mean asking many servers, then sorting what comes back."
-          },
-          {
-            "id": "b",
-            "md": "Together in one place, kept sorted by time",
-            "why_md": "Right. One place, already in order, makes the last 50 a single short read.",
-            "correct": true
-          },
-          {
-            "id": "c",
-            "md": "Grouped by second, so each second's messages share a server",
-            "why_md": "A conversation's last 50 messages would then sit in many different groups."
-          }
-        ]
-      },
-      "explain_md": "Keeping a conversation's messages together, in time order, turns \"last 50\" into one read at the end of one sorted list. That is the idea behind a wide-column store."
-    }
-  },
-  "answer": "A **wide-column store** such as Cassandra groups rows into partitions by a **partition key**, then sorts each partition's rows by a **clustering key**. Reading a range inside one partition is therefore fast.",
-  "flow": [
-    {
-      "id": "s-one-chat-one-partition",
-      "kind": "example",
-      "title": "One chat becomes one partition",
-      "md": "The messages table is keyed by `conversation_id` and `sent_at`. The **partition key**, `conversation_id`, decides where a row lives: rows with the same value form one partition and are stored together. The second part, `sent_at`, orders the rows inside it.",
-      "block": {
-        "type": "code",
-        "lang": "sql",
-        "caption_md": "Cassandra's query language, CQL, looks like SQL. The key decides where rows live and how they are sorted.",
-        "code": "CREATE TABLE messages (\n  conversation_id text,\n  sent_at timestamp,\n  sender text,\n  body text,\n  PRIMARY KEY ((conversation_id), sent_at)\n) WITH CLUSTERING ORDER BY (sent_at DESC);\n\nSELECT * FROM messages\nWHERE conversation_id = 'c42' LIMIT 50;"
-      }
-    },
-    {
-      "id": "s-clustering-key-sorts-partition",
-      "kind": "explain",
-      "title": "A clustering key keeps the partition sorted",
-      "md": "The **clustering key** sorts rows inside one partition. So the last 50 messages are the first 50 rows of one sorted list.\n\n1. The app sends the query with `conversation_id`.\n2. The partition key picks the servers holding that partition.\n3. A server reads 50 rows from the sorted partition.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-last-50-read",
-        "kind": "flow",
-        "title": "Reading the last 50 messages",
-        "alt": "A query for chat c42 goes to the partition key, which picks the servers holding that chat. One server reads 50 rows from its sorted partition and returns them, newest first.",
-        "spec": {
-          "direction": "LR",
-          "nodes": [
-            {
-              "id": "q",
-              "label": "Query chat c42",
-              "shape": "pill",
-              "step": 1
-            },
-            {
-              "id": "k",
-              "label": "Partition key picks server",
-              "step": 2
-            },
-            {
-              "id": "r",
-              "label": "Read sorted rows",
-              "step": 3
-            },
-            {
-              "id": "o",
-              "label": "Return 50 rows",
-              "shape": "pill",
-              "step": 3
-            }
-          ],
-          "edges": [
-            {
-              "from": "q",
-              "to": "k",
-              "step": 1
-            },
-            {
-              "from": "k",
-              "to": "r",
-              "step": 2
-            },
-            {
-              "from": "r",
-              "to": "o",
-              "step": 3
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "s-pick-the-feed-keys",
-      "kind": "try",
-      "title": "Pick the keys for a feed",
-      "md": "Apply the same idea to a new query.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-pick-feed-keys",
-        "form": "pick",
-        "prompt_md": "A feed must show one user's 20 newest events. Which keys fit?",
-        "spec": {
-          "options": [
-            {
-              "id": "a",
-              "md": "Partition key user_id, clustering key event time, newest first",
-              "why_md": "Right. One user's events share a partition, sorted, so the newest 20 sit together.",
-              "correct": true
-            },
-            {
-              "id": "b",
-              "md": "Partition key event time, clustering key user_id",
-              "why_md": "Each moment would become its own partition, so one user's events would scatter.",
-              "misconception": "mc-partition-key-sorts"
-            },
-            {
-              "id": "c",
-              "md": "Partition key event type, clustering key user_id",
-              "why_md": "One event type would hold millions of users' rows, and one user's events would still be spread out."
-            }
-          ]
-        },
-        "explain_md": "The partition key must be the thing you ask by (the user). The clustering key is the thing you want in order (time)."
-      }
-    },
-    {
-      "id": "s-one-table-per-query",
-      "kind": "explain",
-      "title": "Each query shape gets its own table",
-      "md": "Only the key is cheap to query by. \"All messages by user u7, across chats\" is a different question: that user's messages sit in many partitions. So keep a second table keyed by user and write each message to both.\n\nWide-column stores suit very high write volumes with known query shapes, so writing twice is affordable.",
-      "block": {
-        "type": "compare",
-        "title": "One table per query shape",
-        "columns": [
-          "Table",
-          "Partition key",
-          "Clustering key",
-          "Answers"
-        ],
-        "rows": [
-          [
-            "messages_by_chat",
-            "conversation_id",
-            "sent_at",
-            "last 50 in one chat"
-          ],
-          [
-            "messages_by_user",
-            "user_id",
-            "sent_at",
-            "a user's latest, across chats"
-          ]
-        ]
-      }
-    },
-    {
-      "id": "s-sort-the-workloads",
-      "kind": "try",
-      "title": "Sort the workloads",
-      "md": "Decide which workloads match the model.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-sort-fit",
-        "form": "sort",
-        "prompt_md": "Sort each workload by fit for a wide-column store.",
-        "spec": {
-          "buckets": [
-            {
-              "id": "good",
-              "label": "Good fit"
-            },
-            {
-              "id": "poor",
-              "label": "Poor fit"
-            }
-          ],
-          "items": [
-            {
-              "id": "a",
-              "md": "Last 50 messages in a chat",
-              "bucket": "good",
-              "why_md": "The query shape is known and matches the key: chat, then time."
-            },
-            {
-              "id": "b",
-              "md": "A device's readings for the last hour",
-              "bucket": "good",
-              "why_md": "Partition by device, sort by time, and the hour is one range read."
-            },
-            {
-              "id": "c",
-              "md": "A user's activity feed, newest first",
-              "bucket": "good",
-              "why_md": "One partition per user, sorted by time, with heavy writes."
-            },
-            {
-              "id": "d",
-              "md": "Find messages containing a word, in any chat",
-              "bucket": "poor",
-              "why_md": "The word is not in the key, so the search would touch every partition."
-            },
-            {
-              "id": "e",
-              "md": "Join each order to its customer profile",
-              "bucket": "poor",
-              "why_md": "These stores do not join; you would copy the data into one table."
-            },
-            {
-              "id": "f",
-              "md": "Move money between two accounts atomically",
-              "bucket": "poor",
-              "why_md": "This needs a multi-record transaction, which these stores do not generally give."
-            }
-          ]
-        },
-        "explain_md": "Good fits have a known query shape that matches the key and heavy writes. Ad hoc search, joins and multi-record transactions are what the model gives up."
-      }
-    }
-  ],
-  "recap": {
-    "ask": "Which key puts a chat's messages together, and which key puts them in time order?",
-    "points": [
-      "The partition key decides which servers hold a row; rows sharing it stay together.",
-      "The clustering key sorts rows inside a partition, so a range read there is fast.",
-      "Give each query shape its own table; copy the data when a new question needs a new key."
-    ],
-    "pitfall": "Do not plan queries on columns outside the key. They are slow or refused, so each query shape needs its own table."
-  },
-  "deeper": [
-    {
-      "title": "When one partition grows without end",
-      "md": "A group chat keeps 1,000 messages a day for 5 years, about 200 bytes each. That is 1,000 × 365 × 5 = 1,825,000 messages, and 1,825,000 × 200 bytes is about 365 MB in one partition. That is a rough figure, but it is large for one partition. A common fix is to add a time bucket to the partition key, such as the month, so each partition stays bounded. The query then reads one bucket, or a few in turn, instead of one huge partition."
-    },
-    {
-      "title": "The interview angle",
-      "md": "For 1 million writes per second, one SQL leader takes every write, so it becomes the limit. A wide-column store spreads writes across servers by partition key. Say what you give up: joins, ad hoc queries on non-key columns and multi-record transactions. Then state the query shapes first and design the keys from them. Bigtable and HBase sort rows by a single row key; the idea of keeping related rows together and sorted is the same."
-    }
-  ],
-  "visual_fit": {
-    "kind": "flow",
-    "why": "A read follows a path: the partition key picks the server, then the sorted partition gives the rows."
-  },
-  "glossary": [
-    {
-      "term": "wide-column store",
-      "md": "A NoSQL store, such as Cassandra, that groups rows by a partition key and keeps each partition sorted by a clustering key."
-    },
-    {
-      "term": "partition key",
-      "md": "The part of a row's key that decides which servers hold it. Rows with the same partition key are stored together."
-    },
-    {
-      "term": "clustering key",
-      "md": "The part of a row's key that sorts rows inside one partition, so range reads there are fast."
-    },
-    {
-      "term": "partition",
-      "md": "All the rows that share one partition key value, stored together."
-    }
-  ],
-  "misconceptions": [
-    {
-      "id": "mc-partition-key-sorts",
-      "statement": "The partition key sorts the rows, so any column can serve as it and give ordered reads.",
-      "tags": [
-        "kc-wide-column-model"
-      ]
-    },
-    {
-      "id": "mc-wide-column-any-query",
-      "statement": "A wide-column store can answer a query on any column cheaply, like a SQL table with an index.",
-      "tags": [
-        "kc-wide-column-model",
-        "kc-wide-column-fit"
-      ]
-    },
-    {
-      "id": "mc-wide-column-one-table",
-      "statement": "One wide-column table can serve every query the product needs.",
-      "tags": [
-        "kc-wide-column-fit"
-      ]
-    }
-  ],
-  "anticipated_doubts": [
-    {
-      "id": "d-partition-vs-clustering",
-      "beat": "b-lesson",
-      "question": "What is the difference between a partition key and a clustering key?",
-      "match": [
-        "partition key vs clustering",
-        "difference between partition",
-        "clustering key"
-      ],
-      "answer_md": "The partition key picks where a row lives: same value, same partition. The clustering key sorts rows inside that partition. Ask by partition key; read a range by clustering key.",
-      "deeper_md": "Together they form the primary key. A row is found by its partition key and placed in order by its clustering key.",
-      "bridge": {
-        "kind": "analogy",
-        "title": "Filing cabinet",
-        "md": "The partition key is the drawer label: it tells you which drawer. The clustering key is the order of the folders inside the drawer. You open one drawer and read a stretch of folders.",
-        "verify": {
-          "id": "q-br-partition-vs-clustering",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-wide-column-model"
-          ],
-          "prompt_md": "Which key sorts the rows inside one partition?",
-          "options": [
-            {
-              "id": "a",
-              "md": "The clustering key",
-              "correct": true,
-              "why_md": "Right. It orders rows within the partition."
-            },
-            {
-              "id": "b",
-              "md": "The partition key",
-              "correct": false,
-              "why_md": "The partition key decides which partition a row is in; it does not order rows inside it."
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "d-why-duplicate-data",
-      "beat": "b-lesson",
-      "question": "Why write the same message to two tables?",
-      "match": [
-        "two tables",
-        "duplicate data",
-        "copy the data",
-        "why write twice"
-      ],
-      "answer_md": "Each table answers one query shape cheaply. A query by user needs rows grouped by user, and that is a second layout of the same data. Writes are cheap in these stores, so the copy is affordable.",
-      "deeper_md": "This is denormalization. The app, or a batch, must keep both copies updated.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "Join or copy",
-        "md": "A relational database joins at read time. A wide-column store has no joins, so you copy at write time and each read becomes a simple lookup by key.",
-        "verify": {
-          "id": "q-br-why-duplicate",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-wide-column-fit"
-          ],
-          "prompt_md": "Why might a wide-column design write each message to two tables?",
-          "options": [
-            {
-              "id": "a",
-              "md": "Each table is keyed for one query shape",
-              "correct": true,
-              "why_md": "Right. Reads by different keys need different layouts."
-            },
-            {
-              "id": "b",
-              "md": "The store requires two copies of every row",
-              "correct": false,
-              "why_md": "The store does not require it; the second table exists to serve another query."
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "d-nosql-no-transactions-here",
-      "beat": "b-lesson",
-      "question": "Can I query any column in Cassandra?",
-      "match": [
-        "any column",
-        "filter by column",
-        "secondary index",
-        "where clause"
-      ],
-      "answer_md": "You can ask for it, but unless the column is in the key, the query is slow or refused because the store must look in many partitions. Plan queries first, then choose keys.",
-      "deeper_md": "Secondary indexes exist, but they have costs and suit few cases. Prefer a table keyed for the query.",
-      "bridge": {
-        "kind": "zoom-in",
-        "title": "What a non-key query costs",
-        "md": "Asking for messages containing a word means checking every partition on every server. Asking by conversation_id goes straight to one partition.",
-        "verify": {
-          "id": "q-br-non-key-query",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-wide-column-model"
-          ],
-          "prompt_md": "Which query is cheap in the messages table keyed by conversation_id and sent_at?",
-          "options": [
-            {
-              "id": "a",
-              "md": "The newest 50 messages of one conversation",
-              "correct": true,
-              "why_md": "Right. It reads one partition in order."
-            },
-            {
-              "id": "b",
-              "md": "All messages containing the word \"refund\"",
-              "correct": false,
-              "why_md": "That column is not in the key, so every partition would be searched."
-            }
-          ]
-        }
-      }
-    }
-  ],
-  "depth_threads": [
-    {
-      "id": "dt-wide-column-partition-size",
-      "kind": "math",
-      "title": "Sizing a partition",
-      "level": 2,
-      "status": "stub"
-    }
-  ],
   "schema": "adhy.topic/2",
   "id": "sd-wide-column-store",
-  "version": 1,
+  "version": 2,
   "title": "Wide-column stores",
   "size": "standard",
-  "est_min": 20,
+  "est_min": 33,
   "kcs": [
     {
       "id": "kc-wide-column-model",
-      "version": 1,
-      "statement": "A wide-column store such as Cassandra or Bigtable groups rows by a partition key and keeps each partition's rows sorted by a clustering key, so range reads within one partition are fast."
+      "version": 2,
+      "statement": "A wide-column table has a key in two parts. The partition key decides which rows live together, on one machine; the sort key decides the order in which they stand there. A question that names the whole partition key and follows the sort order reads one short run of rows. A question that doesn't must ask every machine."
     },
     {
       "id": "kc-wide-column-fit",
-      "version": 1,
-      "statement": "Wide-column stores suit very high write volumes with known query shapes, such as chat messages keyed by (conversation_id, timestamp), and need one table per query pattern."
+      "version": 2,
+      "statement": "Design the table from the question. Check that the partition key is in the question, spreads the writes and stays bounded (a piece of time in the key bounds it, at the price of reading two partitions sometimes). Another question needs another table with the same facts, written by the program. Where one relational database carries the load, stay with it."
     }
   ],
   "mode_hint": "quiz",
+  "mode": "quiz",
   "requires": [
     "sd-nosql-base"
   ],
@@ -457,6 +31,7 @@
   "introduces": [
     "wide-column store",
     "partition key",
+    "sort key",
     "clustering key"
   ],
   "uses": [
@@ -464,13 +39,1303 @@
     "access pattern",
     "denormalization"
   ],
+  "misconceptions": [
+    {
+      "id": "mc-partition-key-sorts",
+      "statement": "The partition key sorts the rows, so any column can serve as it and give ordered reads.",
+      "tags": [
+        "kc-wide-column-model"
+      ]
+    },
+    {
+      "id": "mc-wide-column-any-query",
+      "statement": "A wide-column store can answer a question about any column cheaply, like a relational table with an index.",
+      "tags": [
+        "kc-wide-column-model",
+        "kc-wide-column-fit"
+      ]
+    },
+    {
+      "id": "mc-wide-column-one-table",
+      "statement": "One wide-column table can serve every question the product needs.",
+      "tags": [
+        "kc-wide-column-fit"
+      ]
+    },
+    {
+      "id": "mc-wide-column-always-time",
+      "statement": "Every partition key should include a piece of time.",
+      "tags": [
+        "kc-wide-column-fit"
+      ]
+    },
+    {
+      "id": "mc-wide-column-keeps-both",
+      "statement": "Two writes with the same partition key and sort key are kept as two rows.",
+      "tags": [
+        "kc-wide-column-model"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "wide-column store",
+      "md": "A store that keeps rows under a two-part key: rows with one partition key sit together, in sort-key order."
+    },
+    {
+      "term": "partition key",
+      "md": "The part of the key that decides which rows live together, and so which machine holds them."
+    },
+    {
+      "term": "sort key",
+      "md": "The part of the key that decides the order of rows inside one partition."
+    },
+    {
+      "term": "clustering key",
+      "md": "Cassandra's name for the sort key."
+    }
+  ],
+  "format": "tinker-lab",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-index",
+      "form": "pick",
+      "prompt_md": "In *Database indexes and what they cost writes*, an index is sorted by (customer, date). Which question can it take straight to its entries?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Every order of one book, whoever bought it",
+            "why_md": "Books are not in the index, so it can't help there."
+          },
+          {
+            "id": "b",
+            "md": "One customer's orders since a given date",
+            "why_md": "Yes. It goes to the customer, then reads along the dates.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "Everybody's orders since a given date",
+            "why_md": "Dates are sorted only inside each customer, so they are scattered."
+          }
+        ]
+      },
+      "explain_md": "The first column finds the place; the second keeps the order."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-copy",
+      "form": "pick",
+      "prompt_md": "In *Denormalization and materialized views*, a job that keeps a copy stops halfway. Which job is safe to run again?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "One that works out each total and writes it down",
+            "why_md": "Yes. Writing the same total twice changes nothing.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "One that adds the new orders to the old total",
+            "why_md": "Run twice, it counts them twice."
+          },
+          {
+            "id": "c",
+            "md": "Either, since finished rows were already saved",
+            "why_md": "Saved rows are exactly the ones the second run would add to again."
+          }
+        ]
+      },
+      "explain_md": "Writing is safe to repeat; adding isn't."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-history",
+      "title": "A history that never stops",
+      "introduces": [
+        "wide-column store"
+      ],
+      "md": "*Document stores* ended with a list that fits in no document: the reading history, every page a reader has turned. Nia wants to see hers, newest first, and the table shows the top of it. (Bookbay and every figure here are supposed.)\n\nCould each page turn be a small document of its own, filed under the reader? Think what each request then wants: a long run of one reader's records, in time order, while 5,000 new ones arrive each second on average, and 30,000 in the busiest.\n\nYou have seen what makes such a question cheap. In *Database indexes and what they cost writes*, a second copy sorted by (customer, date) takes the database to a customer's first line, and it reads along from there. A store built for this job keeps **the data itself** that way, spread over many machines. It is called a **wide-column store**; at work this is often Apache Cassandra.\n\nThe name misleads. It is not a spreadsheet with very many columns, and it is not the column store that reporting systems use to add up one column across millions of rows. What matters is that rows which belong together sit together, already in order. You choose which rows those are, and that choice is the whole skill of this lesson.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Nia's reading history, newest first",
+          "columns": [
+            "When",
+            "Book",
+            "Page"
+          ],
+          "rows": [
+            [
+              "today 21:04",
+              "The Glass Orchard",
+              "121"
+            ],
+            [
+              "today 21:02",
+              "The Glass Orchard",
+              "120"
+            ],
+            [
+              "yesterday 08:15",
+              "The Salt Road",
+              "44"
+            ],
+            [
+              "...",
+              "...",
+              "..."
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-two-part-key",
+      "title": "A key in two parts",
+      "introduces": [
+        "partition key",
+        "sort key"
+      ],
+      "md": "Before the page turns, see the idea on something else. A weather service gets a reading from each of its stations every few minutes, and the usual question is: *what are one station's latest readings?* The picture shows how a wide-column store keeps them.\n\nYou tell the store which columns form the key, in two parts.\n\n- The **partition key** decides which rows live together. All rows with the same value form one **partition**, which we'll call a **drawer**. The store hashes that value to choose a machine, so one whole drawer is on one machine.\n- The **sort key** decides the order of the rows inside the drawer. The store keeps them in that order, so a reading that arrives late still slides into its place.\n\nHere the partition key is the station and the sort key is the time.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-wc-drawers",
+          "kind": "image",
+          "title": "Two stations, two drawers",
+          "alt": "Two machines. Machine 1 holds the drawer of station Harwell, with readings at 09:00, 09:10 and 09:20 in that order, and a late reading at 09:15 sliding in between 09:10 and 09:20. Machine 2 holds the drawer of station Kerrow.",
+          "spec": {
+            "src": "atlas/assets/sd-wide-column-store/drawers.svg",
+            "credit": "Drawn for Adhyayan",
+            "licence": "CC0"
+          },
+          "caption_md": "A late reading slides into its place in Harwell's drawer."
+        },
+        {
+          "type": "prose",
+          "md": "*Harwell's latest three* is now little work. The store hashes *Harwell*, goes to one machine, opens one drawer and reads from its newest end. It touches three rows whether the drawer holds a hundred or a million. And as in *NoSQL and the BASE trade-off*, with the key in hand you ask one machine; without it, every machine."
+        }
+      ]
+    },
+    {
+      "id": "s-row-name",
+      "title": "One full key, one row",
+      "md": "Harwell sends a reading stamped 09:10, and then, by mistake, another one with the same time. The table shows what the drawer holds.\n\nThe partition key and the sort key together are the row's **name**, as the key was for a basket: one key, one value. Write a second row with the same name and it **replaces** the first, without a word.\n\nSo the key has to tell apart every row you want to keep. If one station could send two true readings in the same second, the sort key would need something more, such as the sensor's number.\n\nYou might ask whether a drawer is just a document with a list inside. It is close, but a document is one record with a size limit, and the list is a part of it. In a drawer, every reading is a row of its own: a new one is added without touching the others, the store keeps the order, and you can read a stretch of them.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Harwell's drawer: two writes with the same time",
+          "columns": [
+            "What is written",
+            "What the drawer holds at 09:10"
+          ],
+          "rows": [
+            [
+              "09:10, 12 °C",
+              "09:10, 12 °C"
+            ],
+            [
+              "09:10, 14 °C (the same name again)",
+              "09:10, 14 °C. The 12 °C is gone"
+            ],
+            [
+              "09:10, sensor 2, 11 °C (the sort key is time and sensor)",
+              "two rows, one for each sensor"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-choose-key",
+      "title": "Choose the key yourself",
+      "md": "Each page turn has the columns `reader`, `book`, `time`, `day` and `page`. You choose the partition key and the sort key. The app's commonest question is **the newest 50 turns of reader 42**.\n\n`store.py` is a toy that plays the store: 20 machines and about 40,000 turns from one day, in which book 812 was on television and got about 5 in 100. A colleague suggests the book first, since Bookbay is a bookshop. The sort key ends with `reader`, so two turns in one second stay two rows. Before you press **Run**, say how full you expect the 20 machines to be.",
+      "blocks": [
+        {
+          "type": "steps",
+          "items": [
+            {
+              "md": "Press **Run**. Read how many machines were asked, then the bars.",
+              "when": "ran"
+            },
+            {
+              "md": "Try `day` as the partition key, then `time`."
+            },
+            {
+              "md": "Find your own key: the newest 50 of reader 42 from one machine.",
+              "when": "one"
+            },
+            {
+              "md": "Then: 50 rows read, and no machine holding more than 8 in 100.",
+              "when": "spread"
+            }
+          ]
+        },
+        {
+          "type": "code_cell",
+          "id": "cc-key",
+          "lang": "python",
+          "file": "key.py",
+          "given": [
+            {
+              "name": "store.py",
+              "note_md": "Plays the store for this lesson. It is no product. Open it if you like.",
+              "code": "\"\"\"A toy wide-column store for this lesson. It is no product.\n\nIt keeps rows in dictionaries on your computer: no network,\nno disks, no copies. It pretends to have 20 machines and counts\nwhich of them a question asks, and how many rows are read.\nAs in such stores, the partition key and the sort key together\nname a row: write the same name again and it replaces the row.\n\"\"\"\nimport hashlib\nfrom turns import NOW, one_day, three_months\n\nMONTHS = [\"2026-03\", \"2026-02\", \"2026-01\"]   # newest first\n\ndef machine_of(name):\n    digest = hashlib.md5(repr(name).encode()).hexdigest()\n    return int(digest, 16) % 20\n\nclass Table:\n    def __init__(self, partition_key, sort_key):\n        self.partition_key = list(partition_key)\n        self.sort_key = list(sort_key)\n        self.drawers = {}   # partition key -> {sort key: row}\n        self.asks = []             # one record for each read\n        self.writes = 0            # rows written into it\n\n    def add(self, row):\n        name = tuple(row[c] for c in self.partition_key)\n        place = tuple(row[c] for c in self.sort_key)\n        self.drawers.setdefault(name, {})[place] = row\n        self.writes += 1\n\n    def load(self, rows):\n        for row in rows: self.add(row)\n\n    def read(self, limit=50, **asked):\n        \"\"\"The newest `limit` rows that match, newest first.\"\"\"\n        known = all(c in asked for c in self.partition_key)\n        if known:     # the store can work out the one drawer\n            name = tuple(asked[c] for c in self.partition_key)\n            drawers, machines = [self.drawers.get(name, {})], 1\n        else:         # it can't: every machine has to look\n            drawers, machines = self.drawers.values(), 20\n        # can it walk back from the newest, or must it read all?\n        walk = known and self.sort_key[:1] == [\"time\"] and all(\n            c in self.partition_key or c in NOW for c in asked)\n        found, read = [], 0\n        for drawer in drawers:\n            rows = [drawer[place] for place in sorted(drawer)]\n            match = [r for r in rows\n                     if all(r[c] == v for c, v in asked.items())]\n            if walk:\n                match = match[-limit:]     # walk from the end\n                read += len(match)\n            else:\n                read += len(rows)          # look at them all\n            found += match\n        found.sort(key=lambda r: r[\"time\"], reverse=True)\n        found = found[:limit]\n        self.asks.append({\"machines\": machines, \"read\": read})\n        return found\n\n    def newest(self, limit=50, **asked):\n        \"\"\"read(), then say what it cost.\"\"\"\n        rows = self.read(limit, **asked)\n        cost = self.asks[-1]\n        names = \", \".join(f\"{c}={v}\" for c, v in asked.items()\n                          if c in self.partition_key or c not in NOW)\n        print(\"question:\", names)\n        print(\"  machines asked:\", cost[\"machines\"], \"of 20\")\n        print(\"  rows read:\", f\"{cost['read']:,}\",\n              \"  rows found:\", len(rows))\n        return rows\n\n    def load_on_machines(self, hour=None):\n        counts = [0] * 20\n        for name, rows in self.drawers.items():\n            counts[machine_of(name)] += len(\n                [r for r in rows.values() if hour in (None, r[\"hour\"])])\n        return counts\n\n    def show_machines(self, hour=None):\n        counts = self.load_on_machines(hour)\n        total = sum(counts)\n        if not total:\n            print(\"rows by machine: none, the table is empty\")\n            return\n        cells = []\n        for i, n in enumerate(counts, 1):\n            share = 100 * n / total\n            bar = \"#\" * min(12, round(share))\n            cells.append(f\"m{i:02} {bar:<12}{share:6.1f}%\")\n        what = f\"hour {hour[-2:]}:00\" if hour else \"the day\"\n        top = max(range(20), key=counts.__getitem__)\n        print(f\"rows of {what} by machine. Busiest: m{top + 1:02}, \"\n              f\"{100 * counts[top] / total:.1f}% (even: 5%)\")\n        for left, right in zip(cells[:10], cells[10:]):\n            print(f\"  {left}   {right}\")\n\n    def show_drawers(self, reader):\n        for name, rows in sorted(self.drawers.items(), reverse=True):\n            months = sorted({r[\"month\"] for r in rows.values()\n                             if r[\"reader\"] == reader})\n            if months:\n                label = \", \".join(str(part) for part in name)\n                print(f\"  drawer {label}: {len(rows):,} rows \"\n                      f\"({months[0]} to {months[-1]})\")"
+            },
+            {
+              "name": "turns.py",
+              "note_md": "The made-up page turns that store.py hands out.",
+              "code": "\"\"\"Made-up page turns for store.py.\"\"\"\nimport random\n\nNOW = {\"hour\": \"2026-03-03 20\", \"day\": \"2026-03-03\", \"month\": \"2026-03\"}\n\ndef _turn(reader, book, day, second, rng):\n    mm, ss = divmod(second, 60)\n    hh, mm = divmod(mm, 60)\n    return {\"reader\": reader, \"book\": book, \"day\": day,\n            \"month\": day[:7], \"hour\": f\"{day} {hh:02}\",\n            \"time\": f\"{day} {hh:02}:{mm:02}:{ss:02}\",\n            \"page\": rng.randrange(1, 400)}\n\ndef one_day():\n    \"\"\"About 40,000 page turns, a small sample of one day.\n    Book 812 was on TV: about 5 turns in 100 are its.\"\"\"\n    rng, rows = random.Random(812), []\n    for reader in range(1, 2001):\n        turns = 144 if reader == 42 else rng.randrange(1, 40)\n        own = rng.randrange(1000, 100000)\n        # one reader, one page at a time: seconds never repeat\n        for second in rng.sample(range(21 * 3600), turns):\n            book = 812 if rng.random() < 0.05 else own\n            rows.append(_turn(reader, book, NOW[\"day\"], second, rng))\n    return rows\n\ndef three_months():\n    \"\"\"Readers 42, 7 and 5 since January. Today is 3 March.\"\"\"\n    rng, rows = random.Random(42), []\n    for reader, month, days, per_day in [\n            (42, \"2026-01\", range(1, 32), 144),\n            (42, \"2026-02\", range(1, 29), 144),\n            (42, \"2026-03\", [3], 12),\n            (7, \"2026-01\", range(1, 32), 2),   # quiet since then\n            (7, \"2026-02\", [4], 9),\n            (5, \"2026-01\", [9], 20)]:          # 20 rows ever\n        for day in days:\n            for second in rng.sample(range(86400), per_day):\n                rows.append(_turn(reader, 812, f\"{month}-{day:02}\",\n                                  second, rng))\n    return rows"
+            }
+          ],
+          "code": "import store\n\ntable = store.Table(\n    partition_key=[\"book\"],   # which rows live together\n    sort_key=[\"time\", \"reader\"],  # two share a second\n)\ntable.load(store.one_day())\n\ntable.newest(50, reader=42)\ntable.show_machines()",
+          "locked": [
+            1,
+            2,
+            3,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "goal_md": "Find a key that answers the newest 50 of reader 42 from one machine, reading only 50 rows, and leaves no machine holding more than 8 rows in 100.",
+          "check": {
+            "tests": [
+              {
+                "id": "one",
+                "name": "the newest 50 of reader 42 asks one machine",
+                "code": "table.asks.clear()\ntable.read(50, reader=42)\nassert table.asks[-1][\"machines\"] == 1",
+                "fail_md": "All 20 machines were asked, so the store couldn't tell where reader 42's rows are. What does the question bring with it that the store could use to find them?"
+              },
+              {
+                "id": "kept",
+                "name": "no turn is lost",
+                "code": "assert sum(len(d) for d in table.drawers.values()) == table.writes",
+                "fail_md": "The table holds fewer rows than the day had. Two turns with the same partition key and the same sort key are one row, and the later one replaced the earlier. Which sort key tells every turn apart?"
+              },
+              {
+                "id": "walk",
+                "name": "it reads no more than 50 rows",
+                "code": "table.asks.clear()\ntable.read(50, reader=42)\nassert table.asks[-1][\"read\"] <= 50",
+                "fail_md": "One drawer now, but it read every row in it to find the newest. Which column should the rows be sorted by, so that the newest 50 stand next to each other at one end?"
+              },
+              {
+                "id": "spread",
+                "name": "no machine holds more than 8 rows in 100",
+                "code": "c = table.load_on_machines()\nassert max(c) <= 0.08 * sum(c)",
+                "fail_md": "The reader's question is cheap now, but one machine holds far more rows than the others, so it takes far more of the writing. Look at the bars: which value do many turns share?"
+              },
+              {
+                "id": "other",
+                "name": "it works for another reader",
+                "code": "table.asks.clear()\nr = table.read(50, reader=7)\nassert table.asks[-1][\"machines\"] == 1 and all(x[\"reader\"] == 7 for x in r)\nassert [x[\"time\"] for x in r] == sorted((x[\"time\"] for x in r), reverse=True)",
+                "fail_md": "Try the same question for reader 7: it should ask one machine and give their rows, newest first."
+              }
+            ],
+            "errors": [
+              {
+                "error": "KeyError",
+                "md": "The store knows the columns `reader`, `book`, `time`, `day` and `page`. Each key is a list of them, like `[\"book\"]`: a bare string is read letter by letter."
+              },
+              {
+                "error": "NameError",
+                "md": "Column names are strings: put them in quotes, `\"reader\"`."
+              }
+            ]
+          },
+          "hints": [
+            "The question brings one thing with it. What must the store hash to find the right drawer?",
+            "Which column puts the newest 50 next to each other? Think of the index on (customer, date) from *Database indexes and what they cost writes*."
+          ],
+          "solution": "import store\n\ntable = store.Table(\n    partition_key=[\"reader\"],  # which rows live together\n    sort_key=[\"time\", \"reader\"],  # two share a second\n)\ntable.load(store.one_day())\n\ntable.newest(50, reader=42)\ntable.show_machines()",
+          "success_md": "One machine, one drawer, 50 rows read, and the writing spread over all 20. If you haven't yet, put `book` in once more and look at the bars."
+        }
+      ]
+    },
+    {
+      "id": "s-three-ways",
+      "title": "Why each key behaved so",
+      "introduces": [
+        "clustering key"
+      ],
+      "md": "Here are four partition keys side by side, each with the rows sorted by time inside the drawer. (Cassandra calls the sort key the **clustering key**.)",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The same day of turns, filed four ways",
+          "columns": [
+            "Partition key",
+            "Where the rows went",
+            "Newest 50 of reader 42"
+          ],
+          "rows": [
+            [
+              "`book`",
+              "one machine got almost twice its share",
+              "all 20 machines, every row read"
+            ],
+            [
+              "`day`",
+              "every row on one machine",
+              "all 20 machines asked"
+            ],
+            [
+              "`time`",
+              "spread very evenly",
+              "all 20 machines asked"
+            ],
+            [
+              "`reader`",
+              "about even",
+              "one machine, 50 rows"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Two things the runs couldn't show you. A hash scatters books evenly, but it **can't cut one book in two**: every turn of book 812 has the same value, so they all go into one drawer, on one machine. And with `day`, the trouble is the busiest second: all 30,000 turns of it arrive at one machine, and nineteen others wait.\n\nSo two rules come out. The store goes straight to a drawer only when the question names the **whole partition key**; otherwise it asks all twenty. And a value that many rows share makes a drawer that one machine has to carry."
+        }
+      ]
+    },
+    {
+      "id": "s-no-end",
+      "title": "A drawer with no end",
+      "md": "Reader 42's drawer holds every page they ever turn. An average reader adds 52,560 rows a year, or 10.5 MB. That is nothing. But it has no end: after five years it is over 260,000 rows and 53 MB, and for someone who turns 500 pages a day, about 180 MB. Even that is small for a machine. The trouble is that it never stops.\n\nA drawer is kept together on one machine: that is the point of it, so don't count on the store to split it for you. Bookbay's team sets itself a rule: a drawer should stay at a few megabytes, and never climb year after year.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-wc-growth",
+          "kind": "chart",
+          "title": "One reader's drawer over a year",
+          "alt": "A line chart. With one drawer for each reader the size rises steadily to 10.5 MB in a year. With a drawer for each month the size climbs to about 0.9 MB and starts again every month.",
+          "spec": {
+            "type": "line",
+            "x": {
+              "label": "Time from now",
+              "unit": "months",
+              "min": 0,
+              "max": 12
+            },
+            "y": {
+              "label": "Drawer size",
+              "unit": "MB",
+              "min": 0,
+              "max": 12
+            },
+            "series": [
+              {
+                "label": "Drawer per reader",
+                "points": [
+                  [
+                    0,
+                    0
+                  ],
+                  [
+                    1,
+                    0.88
+                  ],
+                  [
+                    2,
+                    1.75
+                  ],
+                  [
+                    3,
+                    2.63
+                  ],
+                  [
+                    4,
+                    3.5
+                  ],
+                  [
+                    5,
+                    4.38
+                  ],
+                  [
+                    6,
+                    5.26
+                  ],
+                  [
+                    7,
+                    6.13
+                  ],
+                  [
+                    8,
+                    7.01
+                  ],
+                  [
+                    9,
+                    7.88
+                  ],
+                  [
+                    10,
+                    8.76
+                  ],
+                  [
+                    11,
+                    9.64
+                  ],
+                  [
+                    12,
+                    10.51
+                  ]
+                ]
+              },
+              {
+                "label": "Drawer per month",
+                "points": [
+                  [
+                    0,
+                    0
+                  ],
+                  [
+                    1,
+                    0.88
+                  ],
+                  [
+                    1.02,
+                    0
+                  ],
+                  [
+                    2,
+                    0.88
+                  ],
+                  [
+                    2.02,
+                    0
+                  ],
+                  [
+                    3,
+                    0.88
+                  ],
+                  [
+                    3.02,
+                    0
+                  ],
+                  [
+                    4,
+                    0.88
+                  ],
+                  [
+                    4.02,
+                    0
+                  ],
+                  [
+                    5,
+                    0.88
+                  ],
+                  [
+                    5.02,
+                    0
+                  ],
+                  [
+                    6,
+                    0.88
+                  ],
+                  [
+                    6.02,
+                    0
+                  ],
+                  [
+                    7,
+                    0.88
+                  ],
+                  [
+                    7.02,
+                    0
+                  ],
+                  [
+                    8,
+                    0.88
+                  ],
+                  [
+                    8.02,
+                    0
+                  ],
+                  [
+                    9,
+                    0.88
+                  ],
+                  [
+                    9.02,
+                    0
+                  ],
+                  [
+                    10,
+                    0.88
+                  ],
+                  [
+                    10.02,
+                    0
+                  ],
+                  [
+                    11,
+                    0.88
+                  ],
+                  [
+                    11.02,
+                    0
+                  ],
+                  [
+                    12,
+                    0.88
+                  ]
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "The cure is to put a piece of time into the partition key: `(reader, month)`. Each month gets a new drawer, hashed to its own machine. A drawer now holds at most one month, about 1 MB for an average reader and 3 MB for the heavy one.\n\nThere is a price. The key now has a part that the question doesn't bring. Nia asks for her newest 50 and says nothing about months, so your program has to name one. On the 3rd of a month, the current drawer may hold only a few.\n\nDon't add time to every key. A drawer that is small by nature needs none: a reader's bookmarks, a few dozen in a lifetime, can share one drawer for good."
+        }
+      ]
+    },
+    {
+      "id": "s-month-code",
+      "title": "Put the month in the key",
+      "md": "Today is 3 March. `history.py` files by reader alone, and it works. Give each month its own drawer, and mend `newest_fifty` so that it still returns the newest 50, even when the current month has only a few. `store.MONTHS` lists the months, newest first. Readers 7 and 5 read much less than 42, and your function must work for them too.",
+      "blocks": [
+        {
+          "type": "steps",
+          "items": [
+            {
+              "md": "Press **Run**, and see how big reader 42's drawer has grown.",
+              "when": "ran"
+            },
+            {
+              "md": "Add `month` to the partition key, and run. See how many machines a read asks now.",
+              "when": "bounded"
+            },
+            {
+              "md": "Mend `newest_fifty`: ask this month's drawer, then earlier ones, until you have 50.",
+              "when": "right"
+            },
+            {
+              "md": "Make it work for readers 7 and 5, and stop as soon as you have 50.",
+              "when": "stop"
+            }
+          ]
+        },
+        {
+          "type": "code_cell",
+          "id": "cc-month",
+          "lang": "python",
+          "file": "history.py",
+          "given": [
+            {
+              "name": "store.py",
+              "note_md": "Plays the store for this lesson. It is no product. Open it if you like.",
+              "code": "\"\"\"A toy wide-column store for this lesson. It is no product.\n\nIt keeps rows in dictionaries on your computer: no network,\nno disks, no copies. It pretends to have 20 machines and counts\nwhich of them a question asks, and how many rows are read.\nAs in such stores, the partition key and the sort key together\nname a row: write the same name again and it replaces the row.\n\"\"\"\nimport hashlib\nfrom turns import NOW, one_day, three_months\n\nMONTHS = [\"2026-03\", \"2026-02\", \"2026-01\"]   # newest first\n\ndef machine_of(name):\n    digest = hashlib.md5(repr(name).encode()).hexdigest()\n    return int(digest, 16) % 20\n\nclass Table:\n    def __init__(self, partition_key, sort_key):\n        self.partition_key = list(partition_key)\n        self.sort_key = list(sort_key)\n        self.drawers = {}   # partition key -> {sort key: row}\n        self.asks = []             # one record for each read\n        self.writes = 0            # rows written into it\n\n    def add(self, row):\n        name = tuple(row[c] for c in self.partition_key)\n        place = tuple(row[c] for c in self.sort_key)\n        self.drawers.setdefault(name, {})[place] = row\n        self.writes += 1\n\n    def load(self, rows):\n        for row in rows: self.add(row)\n\n    def read(self, limit=50, **asked):\n        \"\"\"The newest `limit` rows that match, newest first.\"\"\"\n        known = all(c in asked for c in self.partition_key)\n        if known:     # the store can work out the one drawer\n            name = tuple(asked[c] for c in self.partition_key)\n            drawers, machines = [self.drawers.get(name, {})], 1\n        else:         # it can't: every machine has to look\n            drawers, machines = self.drawers.values(), 20\n        # can it walk back from the newest, or must it read all?\n        walk = known and self.sort_key[:1] == [\"time\"] and all(\n            c in self.partition_key or c in NOW for c in asked)\n        found, read = [], 0\n        for drawer in drawers:\n            rows = [drawer[place] for place in sorted(drawer)]\n            match = [r for r in rows\n                     if all(r[c] == v for c, v in asked.items())]\n            if walk:\n                match = match[-limit:]     # walk from the end\n                read += len(match)\n            else:\n                read += len(rows)          # look at them all\n            found += match\n        found.sort(key=lambda r: r[\"time\"], reverse=True)\n        found = found[:limit]\n        self.asks.append({\"machines\": machines, \"read\": read})\n        return found\n\n    def newest(self, limit=50, **asked):\n        \"\"\"read(), then say what it cost.\"\"\"\n        rows = self.read(limit, **asked)\n        cost = self.asks[-1]\n        names = \", \".join(f\"{c}={v}\" for c, v in asked.items()\n                          if c in self.partition_key or c not in NOW)\n        print(\"question:\", names)\n        print(\"  machines asked:\", cost[\"machines\"], \"of 20\")\n        print(\"  rows read:\", f\"{cost['read']:,}\",\n              \"  rows found:\", len(rows))\n        return rows\n\n    def load_on_machines(self, hour=None):\n        counts = [0] * 20\n        for name, rows in self.drawers.items():\n            counts[machine_of(name)] += len(\n                [r for r in rows.values() if hour in (None, r[\"hour\"])])\n        return counts\n\n    def show_machines(self, hour=None):\n        counts = self.load_on_machines(hour)\n        total = sum(counts)\n        if not total:\n            print(\"rows by machine: none, the table is empty\")\n            return\n        cells = []\n        for i, n in enumerate(counts, 1):\n            share = 100 * n / total\n            bar = \"#\" * min(12, round(share))\n            cells.append(f\"m{i:02} {bar:<12}{share:6.1f}%\")\n        what = f\"hour {hour[-2:]}:00\" if hour else \"the day\"\n        top = max(range(20), key=counts.__getitem__)\n        print(f\"rows of {what} by machine. Busiest: m{top + 1:02}, \"\n              f\"{100 * counts[top] / total:.1f}% (even: 5%)\")\n        for left, right in zip(cells[:10], cells[10:]):\n            print(f\"  {left}   {right}\")\n\n    def show_drawers(self, reader):\n        for name, rows in sorted(self.drawers.items(), reverse=True):\n            months = sorted({r[\"month\"] for r in rows.values()\n                             if r[\"reader\"] == reader})\n            if months:\n                label = \", \".join(str(part) for part in name)\n                print(f\"  drawer {label}: {len(rows):,} rows \"\n                      f\"({months[0]} to {months[-1]})\")"
+            },
+            {
+              "name": "turns.py",
+              "note_md": "The made-up page turns that store.py hands out.",
+              "code": "\"\"\"Made-up page turns for store.py.\"\"\"\nimport random\n\nNOW = {\"hour\": \"2026-03-03 20\", \"day\": \"2026-03-03\", \"month\": \"2026-03\"}\n\ndef _turn(reader, book, day, second, rng):\n    mm, ss = divmod(second, 60)\n    hh, mm = divmod(mm, 60)\n    return {\"reader\": reader, \"book\": book, \"day\": day,\n            \"month\": day[:7], \"hour\": f\"{day} {hh:02}\",\n            \"time\": f\"{day} {hh:02}:{mm:02}:{ss:02}\",\n            \"page\": rng.randrange(1, 400)}\n\ndef one_day():\n    \"\"\"About 40,000 page turns, a small sample of one day.\n    Book 812 was on TV: about 5 turns in 100 are its.\"\"\"\n    rng, rows = random.Random(812), []\n    for reader in range(1, 2001):\n        turns = 144 if reader == 42 else rng.randrange(1, 40)\n        own = rng.randrange(1000, 100000)\n        # one reader, one page at a time: seconds never repeat\n        for second in rng.sample(range(21 * 3600), turns):\n            book = 812 if rng.random() < 0.05 else own\n            rows.append(_turn(reader, book, NOW[\"day\"], second, rng))\n    return rows\n\ndef three_months():\n    \"\"\"Readers 42, 7 and 5 since January. Today is 3 March.\"\"\"\n    rng, rows = random.Random(42), []\n    for reader, month, days, per_day in [\n            (42, \"2026-01\", range(1, 32), 144),\n            (42, \"2026-02\", range(1, 29), 144),\n            (42, \"2026-03\", [3], 12),\n            (7, \"2026-01\", range(1, 32), 2),   # quiet since then\n            (7, \"2026-02\", [4], 9),\n            (5, \"2026-01\", [9], 20)]:          # 20 rows ever\n        for day in days:\n            for second in rng.sample(range(86400), per_day):\n                rows.append(_turn(reader, 812, f\"{month}-{day:02}\",\n                                  second, rng))\n    return rows"
+            }
+          ],
+          "code": "import store\n\ntable = store.Table(\n    partition_key=[\"reader\"],\n    sort_key=[\"time\"],\n)\ntable.load(store.three_months())\n\ndef newest_fifty(reader):\n    return table.newest(50, reader=reader)\n\ntable.show_drawers(42)\nrows = newest_fifty(42)\nprint(len(rows), \"rows, from\", rows[0][\"time\"])\nprint(\"          back to\", rows[-1][\"time\"])",
+          "locked": [
+            1,
+            2,
+            3,
+            5,
+            6,
+            7,
+            8,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "goal_md": "Give each month its own drawer. Make `newest_fifty` return a reader's newest 50 rows, newest first, asking no more drawers than it needs.",
+          "check": {
+            "tests": [
+              {
+                "id": "bounded",
+                "name": "no drawer holds more than one month",
+                "code": "assert all(len({r[\"month\"] for r in rows}) == 1 for rows in (d.values() for d in table.drawers.values()))",
+                "fail_md": "A drawer still holds rows of several months, so it keeps growing. Put the month into the partition key, so that each month gets a drawer of its own."
+              },
+              {
+                "id": "one",
+                "name": "every read asks one machine",
+                "code": "import contextlib, io\nwith contextlib.redirect_stdout(io.StringIO()):\n    table.asks.clear()\n    newest_fifty(42)\n    assert table.asks and all(a[\"machines\"] == 1 for a in table.asks)",
+                "fail_md": "A read asked all 20 machines. The partition key is the reader and the month now, so each read has to name both: `reader=reader, month=...`. The months are in `store.MONTHS`, newest first."
+              },
+              {
+                "id": "right",
+                "name": "reader 42 gets the true newest 50",
+                "code": "import contextlib, io\nwith contextlib.redirect_stdout(io.StringIO()):\n    want = sorted((r for r in store.three_months() if r[\"reader\"] == 42), key=lambda r: r[\"time\"], reverse=True)[:50]\n    got = newest_fifty(42)\n    assert [r[\"time\"] for r in got] == [r[\"time\"] for r in want]",
+                "fail_md": "Reader 42 has only 12 rows in March (it is the 3rd). What is missing from your list is in the month before. Ask it for as many rows as you still need, and keep the newest first."
+              },
+              {
+                "id": "gap",
+                "name": "readers who read little get all they should",
+                "code": "import contextlib, io\nwith contextlib.redirect_stdout(io.StringIO()):\n    got = newest_fifty(7)\n    want = sorted((r for r in store.three_months() if r[\"reader\"] == 7), key=lambda r: r[\"time\"], reverse=True)[:50]\n    assert [r[\"time\"] for r in got] == [r[\"time\"] for r in want]\n    assert len(newest_fifty(5)) == 20",
+                "fail_md": "Reader 7 read nothing in March, and reader 5 has only 20 rows, all from January. Keep going back month by month while you still have fewer than 50, and stop when the months run out."
+              },
+              {
+                "id": "stop",
+                "name": "it asks no more drawers than it needs",
+                "code": "import contextlib, io\nwith contextlib.redirect_stdout(io.StringIO()):\n    table.asks.clear()\n    newest_fifty(42)\n    assert len(table.asks) <= 2",
+                "fail_md": "Reader 42's newest 50 lie in March and February. Stop once you have 50: each further month is another read for nothing."
+              }
+            ],
+            "errors": [
+              {
+                "error": "IndexError",
+                "md": "`rows` is empty. After you add the month to the partition key, a read must name the month too, and March alone holds few rows for some readers."
+              },
+              {
+                "error": "TypeError",
+                "has": "unsupported operand",
+                "md": "`table.newest` gives a list of rows. Add lists with `rows += ...`, and count them with `len(rows)`."
+              },
+              {
+                "error": "NameError",
+                "md": "The list of months is `store.MONTHS`. Start `rows` as an empty list before the loop."
+              }
+            ]
+          },
+          "hints": [
+            "On 3 March, how many rows does March give you? How many are still missing, and where are they?",
+            "Loop over `store.MONTHS`, newest first. Ask each month for only what is still missing, and stop when you have 50."
+          ],
+          "solution": "import store\n\ntable = store.Table(\n    partition_key=[\"reader\", \"month\"],\n    sort_key=[\"time\"],\n)\ntable.load(store.three_months())\n\ndef newest_fifty(reader):\n    rows = []\n    for month in store.MONTHS:\n        need = 50 - len(rows)\n        rows += table.newest(need, reader=reader,\n                             month=month)\n        if len(rows) == 50:\n            break\n    return rows\n\ntable.show_drawers(42)\nrows = newest_fifty(42)\nprint(len(rows), \"rows, from\", rows[0][\"time\"])\nprint(\"          back to\", rows[-1][\"time\"])",
+          "success_md": "Reader 42 took two reads: 12 rows from March, then 38 from February. A reader who reads little costs more reads, some of them empty. That is the price of a bound."
+        }
+      ]
+    },
+    {
+      "id": "s-second-question",
+      "title": "Who is reading book 812 now?",
+      "sitting": {
+        "title": "A second question",
+        "recap_md": "Page turns are filed by reader and month, sorted by time, so a reader's newest 50 come from one drawer or two."
+      },
+      "md": "A new screen is planned: *who is reading this book now?* The table is one drawer of your history, and every row in it has a book. But the drawer was chosen by reader and month, and the new screen holds a book, not a reader.\n\nA colleague has an idea: \"Add `book` to the sort key, after the time. Then we can ask by book.\"",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "One drawer of the history: reader 42, March",
+          "columns": [
+            "time (sort key)",
+            "book",
+            "page"
+          ],
+          "rows": [
+            [
+              "3 March 21:04:11",
+              "812",
+              "121"
+            ],
+            [
+              "3 March 21:02:40",
+              "812",
+              "120"
+            ],
+            [
+              "3 March 08:15:03",
+              "406",
+              "44"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-sortkey-book",
+        "form": "pick",
+        "prompt_md": "What does adding `book` to the sort key change for the question about book 812?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "The store can now go to one drawer for book 812",
+              "why_md": "The drawer is still picked from the partition key alone. Book is not in it."
+            },
+            {
+              "id": "b",
+              "md": "Each drawer now splits into one for each book read",
+              "why_md": "Only the partition key makes drawers. A sort key orders rows inside one."
+            },
+            {
+              "id": "c",
+              "md": "Nothing: the store still has to ask every machine",
+              "why_md": "Yes. The partition key is still reader and month, so the store can't tell where book 812 is.",
+              "correct": true
+            }
+          ]
+        },
+        "explain_md": "The partition key picks the drawer; the sort key only orders what is inside."
+      },
+      "after_md": "The partition key is still the reader and month, so the store can't work out where rows about book 812 are. It asks every machine, and each looks through every drawer. Adding to the sort key only changes the order inside each drawer.\n\nCouldn't the store keep an index on the book? Some stores offer an extra index. If each machine indexes its own rows, you still ask all of them. If the index is one for the whole store, it is in effect a second copy of the data, filed another way. In one such store, Amazon's DynamoDB, that copy is filled a moment after the write.\n\nEither way, the question needs the data filed by what it asks with."
+    },
+    {
+      "id": "s-second-table",
+      "title": "The readers of book 812",
+      "md": "So file the same turns a second time, the way the second question asks. Every turn is then written twice, once into each table. This is denormalization again, as in *Denormalization and materialized views*: a copy of the same facts, and **your program** is its keeper.\n\nThe question is *which turns are the latest in book 812, now?* The app knows the book and the current time: `store.NOW` holds this hour, day and month.\n\n`by_book` is sorted by time and then reader, because two readers can turn a page of one book in the same second, and both rows must stay.",
+      "blocks": [
+        {
+          "type": "steps",
+          "items": [
+            {
+              "md": "Press **Run**. It says nobody is reading book 812, though it was on television.",
+              "when": "ran"
+            },
+            {
+              "md": "Find out why, and make every turn reach `by_book`.",
+              "when": "both"
+            },
+            {
+              "md": "Give `by_book` a partition key whose drawers can't grow for ever.",
+              "when": "bounded"
+            }
+          ]
+        },
+        {
+          "type": "code_cell",
+          "id": "cc-second",
+          "lang": "python",
+          "file": "tables.py",
+          "given": [
+            {
+              "name": "store.py",
+              "note_md": "Plays the store for this lesson. It is no product. Open it if you like.",
+              "code": "\"\"\"A toy wide-column store for this lesson. It is no product.\n\nIt keeps rows in dictionaries on your computer: no network,\nno disks, no copies. It pretends to have 20 machines and counts\nwhich of them a question asks, and how many rows are read.\nAs in such stores, the partition key and the sort key together\nname a row: write the same name again and it replaces the row.\n\"\"\"\nimport hashlib\nfrom turns import NOW, one_day, three_months\n\nMONTHS = [\"2026-03\", \"2026-02\", \"2026-01\"]   # newest first\n\ndef machine_of(name):\n    digest = hashlib.md5(repr(name).encode()).hexdigest()\n    return int(digest, 16) % 20\n\nclass Table:\n    def __init__(self, partition_key, sort_key):\n        self.partition_key = list(partition_key)\n        self.sort_key = list(sort_key)\n        self.drawers = {}   # partition key -> {sort key: row}\n        self.asks = []             # one record for each read\n        self.writes = 0            # rows written into it\n\n    def add(self, row):\n        name = tuple(row[c] for c in self.partition_key)\n        place = tuple(row[c] for c in self.sort_key)\n        self.drawers.setdefault(name, {})[place] = row\n        self.writes += 1\n\n    def load(self, rows):\n        for row in rows: self.add(row)\n\n    def read(self, limit=50, **asked):\n        \"\"\"The newest `limit` rows that match, newest first.\"\"\"\n        known = all(c in asked for c in self.partition_key)\n        if known:     # the store can work out the one drawer\n            name = tuple(asked[c] for c in self.partition_key)\n            drawers, machines = [self.drawers.get(name, {})], 1\n        else:         # it can't: every machine has to look\n            drawers, machines = self.drawers.values(), 20\n        # can it walk back from the newest, or must it read all?\n        walk = known and self.sort_key[:1] == [\"time\"] and all(\n            c in self.partition_key or c in NOW for c in asked)\n        found, read = [], 0\n        for drawer in drawers:\n            rows = [drawer[place] for place in sorted(drawer)]\n            match = [r for r in rows\n                     if all(r[c] == v for c, v in asked.items())]\n            if walk:\n                match = match[-limit:]     # walk from the end\n                read += len(match)\n            else:\n                read += len(rows)          # look at them all\n            found += match\n        found.sort(key=lambda r: r[\"time\"], reverse=True)\n        found = found[:limit]\n        self.asks.append({\"machines\": machines, \"read\": read})\n        return found\n\n    def newest(self, limit=50, **asked):\n        \"\"\"read(), then say what it cost.\"\"\"\n        rows = self.read(limit, **asked)\n        cost = self.asks[-1]\n        names = \", \".join(f\"{c}={v}\" for c, v in asked.items()\n                          if c in self.partition_key or c not in NOW)\n        print(\"question:\", names)\n        print(\"  machines asked:\", cost[\"machines\"], \"of 20\")\n        print(\"  rows read:\", f\"{cost['read']:,}\",\n              \"  rows found:\", len(rows))\n        return rows\n\n    def load_on_machines(self, hour=None):\n        counts = [0] * 20\n        for name, rows in self.drawers.items():\n            counts[machine_of(name)] += len(\n                [r for r in rows.values() if hour in (None, r[\"hour\"])])\n        return counts\n\n    def show_machines(self, hour=None):\n        counts = self.load_on_machines(hour)\n        total = sum(counts)\n        if not total:\n            print(\"rows by machine: none, the table is empty\")\n            return\n        cells = []\n        for i, n in enumerate(counts, 1):\n            share = 100 * n / total\n            bar = \"#\" * min(12, round(share))\n            cells.append(f\"m{i:02} {bar:<12}{share:6.1f}%\")\n        what = f\"hour {hour[-2:]}:00\" if hour else \"the day\"\n        top = max(range(20), key=counts.__getitem__)\n        print(f\"rows of {what} by machine. Busiest: m{top + 1:02}, \"\n              f\"{100 * counts[top] / total:.1f}% (even: 5%)\")\n        for left, right in zip(cells[:10], cells[10:]):\n            print(f\"  {left}   {right}\")\n\n    def show_drawers(self, reader):\n        for name, rows in sorted(self.drawers.items(), reverse=True):\n            months = sorted({r[\"month\"] for r in rows.values()\n                             if r[\"reader\"] == reader})\n            if months:\n                label = \", \".join(str(part) for part in name)\n                print(f\"  drawer {label}: {len(rows):,} rows \"\n                      f\"({months[0]} to {months[-1]})\")"
+            },
+            {
+              "name": "turns.py",
+              "note_md": "The made-up page turns that store.py hands out.",
+              "code": "\"\"\"Made-up page turns for store.py.\"\"\"\nimport random\n\nNOW = {\"hour\": \"2026-03-03 20\", \"day\": \"2026-03-03\", \"month\": \"2026-03\"}\n\ndef _turn(reader, book, day, second, rng):\n    mm, ss = divmod(second, 60)\n    hh, mm = divmod(mm, 60)\n    return {\"reader\": reader, \"book\": book, \"day\": day,\n            \"month\": day[:7], \"hour\": f\"{day} {hh:02}\",\n            \"time\": f\"{day} {hh:02}:{mm:02}:{ss:02}\",\n            \"page\": rng.randrange(1, 400)}\n\ndef one_day():\n    \"\"\"About 40,000 page turns, a small sample of one day.\n    Book 812 was on TV: about 5 turns in 100 are its.\"\"\"\n    rng, rows = random.Random(812), []\n    for reader in range(1, 2001):\n        turns = 144 if reader == 42 else rng.randrange(1, 40)\n        own = rng.randrange(1000, 100000)\n        # one reader, one page at a time: seconds never repeat\n        for second in rng.sample(range(21 * 3600), turns):\n            book = 812 if rng.random() < 0.05 else own\n            rows.append(_turn(reader, book, NOW[\"day\"], second, rng))\n    return rows\n\ndef three_months():\n    \"\"\"Readers 42, 7 and 5 since January. Today is 3 March.\"\"\"\n    rng, rows = random.Random(42), []\n    for reader, month, days, per_day in [\n            (42, \"2026-01\", range(1, 32), 144),\n            (42, \"2026-02\", range(1, 29), 144),\n            (42, \"2026-03\", [3], 12),\n            (7, \"2026-01\", range(1, 32), 2),   # quiet since then\n            (7, \"2026-02\", [4], 9),\n            (5, \"2026-01\", [9], 20)]:          # 20 rows ever\n        for day in days:\n            for second in rng.sample(range(86400), per_day):\n                rows.append(_turn(reader, 812, f\"{month}-{day:02}\",\n                                  second, rng))\n    return rows"
+            }
+          ],
+          "code": "import store\n\nhistory = store.Table(partition_key=[\"reader\", \"month\"],\n                      sort_key=[\"time\"])\nby_book = store.Table(\n    partition_key=[\"book\"],\n    sort_key=[\"time\", \"reader\"],  # two share a second\n)\n\ndef save(turn):\n    history.add(turn)\n\nfor turn in store.one_day():\n    save(turn)\n\nnow = by_book.newest(20, book=812, **store.NOW)\nprint(len(now), \"of the latest turns in book 812\")\nby_book.show_machines(hour=store.NOW[\"hour\"])",
+          "locked": [
+            1,
+            2,
+            3,
+            4,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18
+          ],
+          "goal_md": "Every turn must reach both tables, the question about book 812 must ask one machine and read about 20 rows, and no drawer may grow for ever.",
+          "check": {
+            "tests": [
+              {
+                "id": "both",
+                "name": "every turn reaches the book table",
+                "code": "assert sum(len(d) for d in by_book.drawers.values()) > 0",
+                "fail_md": "The book table says nobody is reading book 812. A table holds only what the program writes into it: which function does every turn pass through?"
+              },
+              {
+                "id": "kept",
+                "name": "no turn is lost",
+                "code": "assert sum(len(d) for d in by_book.drawers.values()) == sum(len(d) for d in history.drawers.values())",
+                "fail_md": "The book table has fewer rows than the history. Two turns with the same partition key and sort key are one row. Two readers can turn a page of one book in the same second, so the sort key must tell them apart."
+              },
+              {
+                "id": "one",
+                "name": "who is reading book 812 asks one machine",
+                "code": "by_book.asks.clear()\nr = by_book.read(20, book=812, **store.NOW)\nassert by_book.asks[-1][\"machines\"] == 1 and len(r) == 20 and all(x[\"book\"] == 812 for x in r)\nassert by_book.asks[-1][\"read\"] <= 20",
+                "fail_md": "The question should go to one machine and read about 20 rows. It names the book and what the time is now (`hour`, `day`, `month`). Begin the partition key with what it asks about, and sort by `time`."
+              },
+              {
+                "id": "bounded",
+                "name": "no drawer can grow for ever",
+                "code": "assert any(c in by_book.partition_key for c in (\"hour\", \"day\", \"month\"))",
+                "fail_md": "A drawer for each book holds every turn that book ever had, and a popular book never stops. Add a piece of time to the partition key, as you did for the reader."
+              },
+              {
+                "id": "hist",
+                "name": "the history is unchanged",
+                "code": "assert history.partition_key == [\"reader\", \"month\"]",
+                "fail_md": "Leave the history table as it was: reader and month."
+              }
+            ],
+            "errors": [
+              {
+                "error": "NameError",
+                "md": "The second table is called `by_book`. Its method for one row is `by_book.add(turn)`."
+              },
+              {
+                "error": "AttributeError",
+                "md": "A table takes one row with `by_book.add(turn)`."
+              },
+              {
+                "error": "KeyError",
+                "md": "Column names are `\"reader\"`, `\"book\"`, `\"time\"`, `\"hour\"`, `\"day\"` and `\"month\"`, in quotes."
+              }
+            ]
+          },
+          "hints": [
+            "Every turn passes through one function. Which tables does it write?",
+            "The question comes with the book and the current time. Which piece of time, added to the partition key, stops a drawer growing?"
+          ],
+          "solution": "import store\n\nhistory = store.Table(partition_key=[\"reader\", \"month\"],\n                      sort_key=[\"time\"])\nby_book = store.Table(\n    partition_key=[\"book\", \"hour\"],\n    sort_key=[\"time\", \"reader\"],  # two share a second\n)\n\ndef save(turn):\n    history.add(turn)\n    by_book.add(turn)\n\nfor turn in store.one_day():\n    save(turn)\n\nnow = by_book.newest(20, book=812, **store.NOW)\nprint(len(now), \"of the latest turns in book 812\")\nby_book.show_machines(hour=store.NOW[\"hour\"])",
+          "success_md": "Answered from one machine. Before you go on, look at the bars for this hour."
+        }
+      ]
+    },
+    {
+      "id": "s-not-cool",
+      "title": "A bounded drawer can still be hot",
+      "md": "In the bars for this hour, one machine takes about 10 rows in 100, twice its share. A time piece in the key stopped the book's drawer from growing, as the month did for the reader's. But it shares out nothing: **for the whole of this hour, every turn in book 812 goes to one drawer, on one machine.**\n\nAt real size the numbers are: 30,000 turns in the busiest second, 5 in 100 of them in book 812, so 1,500 writes a second to one drawer. One product, Amazon's DynamoDB, files rows by this same two-part key, and says one partition, a piece of its store on one machine, is designed for at most 1,000 writes a second (of items up to 1 KB). It can spread one busy key over more partitions by itself; other stores may not, so don't count on it. Plan to split that drawer yourself. How, and what it costs, is in *Choosing a shard key and avoiding hot shards*.\n\nSo a partition key has three jobs, worth saying aloud each time you choose one.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Three jobs of a partition key",
+          "columns": [
+            "The job",
+            "Ask yourself",
+            "Broken by"
+          ],
+          "rows": [
+            [
+              "Be in the question",
+              "Does the question name all of it?",
+              "`book`, when the question names a reader"
+            ],
+            [
+              "Spread the writes",
+              "Do many rows share one value right now?",
+              "`day`, or a book on television"
+            ],
+            [
+              "Stay bounded",
+              "Can one value collect rows for ever?",
+              "`reader` or `book` alone"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-batch",
+      "title": "Two writes, and the app stops",
+      "md": "`save` now writes twice. If the app stops between the two, one table has the turn and the other doesn't. You have met that gap before.\n\nWhat this kind of store offers is a **batch**: the app hands both writes over together. The store first writes the batch down in a log of its own, so that if something fails halfway it finishes the rest itself. Cassandra calls it a *logged batch*. It costs more than two plain writes.\n\nStep through the picture, and answer when it stops.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-wc-batch",
+          "kind": "sequence",
+          "title": "One batch, two tables",
+          "alt": "A sequence. The app hands a batch with both rows to the store, which keeps them in its log. The log writes the history table. Then another app asks the book table for the latest readers, and the reply depends on whether the second write has happened yet. Later the store writes the book table and the next request finds the turn.",
+          "spec": {
+            "participants": [
+              {
+                "id": "app",
+                "label": "App"
+              },
+              {
+                "id": "st",
+                "label": "Store's log"
+              },
+              {
+                "id": "hi",
+                "label": "History table"
+              },
+              {
+                "id": "bk",
+                "label": "Book table"
+              },
+              {
+                "id": "rd",
+                "label": "Other app"
+              }
+            ],
+            "messages": [
+              {
+                "from": "app",
+                "to": "st",
+                "label": "keep both rows"
+              },
+              {
+                "from": "st",
+                "to": "hi",
+                "label": "write the turn"
+              },
+              {
+                "from": "rd",
+                "to": "bk",
+                "label": "who is reading?"
+              },
+              {
+                "from": "bk",
+                "to": "rd",
+                "label": "not there yet",
+                "kind": "reply"
+              },
+              {
+                "from": "st",
+                "to": "bk",
+                "label": "write the turn"
+              },
+              {
+                "from": "rd",
+                "to": "bk",
+                "label": "who is reading?"
+              },
+              {
+                "from": "bk",
+                "to": "rd",
+                "label": "now it is",
+                "kind": "reply"
+              }
+            ]
+          },
+          "start": 1,
+          "pauses": [
+            {
+              "before": 3,
+              "turn": {
+                "type": "turn",
+                "id": "tn-batch-between",
+                "form": "pick",
+                "prompt_md": "The store has written the history but not yet the book table. Another app asks the book table. What can it see?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Nothing: the store makes it wait for both writes",
+                      "why_md": "A batch doesn't hold readers back."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Both rows, since a batch puts them in at one instant",
+                      "why_md": "The writes are promised, not made at the same instant."
+                    },
+                    {
+                      "id": "c",
+                      "md": "A table still without this turn, for the moment",
+                      "why_md": "Yes. The second write happens, but a moment later.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "A batch promises that both writes happen, not that they appear together. For *who is reading now*, a name a moment late harms nobody. Where it would, keep such rows in one partition, or use a relational database."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-stay",
+      "title": "Could Bookbay stay with its table?",
+      "md": "Be fair to the database Bookbay already has. A relational table with an index on (reader, time) is your drawer of sorted turns, on one machine. (MySQL's InnoDB even keeps the table itself in primary-key order.) The newest 50 are a few pages away, with no second table and no months to loop over.\n\nWhat tips it is not the question but two numbers: the writes in your busiest second, against what one machine takes (Bookbay plans on 5,000), and the data you add in a year, against what one machine holds. While both are far smaller, **stay**. Bookbay's history, at 30,000 writes and 31.5 TB a year (*NoSQL and the BASE trade-off*), is past both.\n\nNow ask what happens next month, when somebody wants something nobody planned: the table compares the two. A wide-column store wants questions you know, and writing that is large. Orders arrive at 8 a second, change with stock in one transaction and are asked in many ways, so they stay.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "A new question: \"Which books were read most in March?\"",
+          "columns": [
+            "",
+            "Relational database",
+            "Wide-column store"
+          ],
+          "rows": [
+            [
+              "First",
+              "write a query",
+              "design a table for it"
+            ],
+            [
+              "Then",
+              "perhaps add an index",
+              "write it, and copy in the old turns once"
+            ],
+            [
+              "Cost",
+              "one slow query until indexed",
+              "one more write on every turn"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-design",
+      "title": "Design one: a country's tolls",
+      "md": "Now design a table of your own. Fellgate collects road tolls for a whole country. Every time a car passes a toll point, a row is written: number plate, toll point, time, charge. There are 40,000,000 passes a day.\n\nDrivers open the app all day to see **their car's passes this month**, newest first, to check a bill. The table shows a few rows as they arrive. Paper and pen first.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Rows as they arrive at Fellgate",
+          "columns": [
+            "Plate",
+            "Toll point",
+            "Time",
+            "Charge"
+          ],
+          "rows": [
+            [
+              "KA05 4471",
+              "P7",
+              "09:14:02",
+              "85"
+            ],
+            [
+              "DL8C 2290",
+              "P7",
+              "09:14:02",
+              "85"
+            ],
+            [
+              "KA05 4471",
+              "P12",
+              "09:47:55",
+              "60"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-fellgate",
+        "form": "open",
+        "prompt_md": "Give the partition key and the sort key, say why, and name one question your table can't answer well.",
+        "spec": {
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "The plate is in the partition key, because the driver's question brings it."
+            },
+            {
+              "id": "r2",
+              "md": "The month is in the key too, so a car's drawer stops growing."
+            },
+            {
+              "id": "r3",
+              "md": "Rows are sorted by time, newest at one end."
+            },
+            {
+              "id": "r4",
+              "md": "A question it can't answer: one that names no plate, such as a toll point's cars."
+            },
+            {
+              "id": "r5",
+              "md": "Says a relational table could do while one machine carries the load."
+            }
+          ],
+          "model_md": "Partition key: the number plate and the month. Sort key: the time of the pass; one car can't be at two points in one second, so no pass replaces another. A driver's question names both parts, so one machine reads one short run, and a car's drawer holds at most a month. Plates are many, so the writes spread. It can't answer *which cars passed toll point 7 yesterday*, since that names no plate: every machine would be asked. And 40 million a day is about 460 a second: a relational table with an index on (plate, time) could carry that for a while, so choose this store when the load outgrows it.",
+          "pushback": {
+            "md": "The police want the cars that passed one toll point between 5 and 6 pm. What would you build, and what must you keep an eye on?",
+            "model_md": "A second table written from the same place: partition key the toll point and the hour, sorted by time **and plate**, since two cars in two lanes can pass in one second and time alone would replace one. One drawer holds an hour, so it stays bounded. It costs a second write on every pass, a batch or a repair for a gap, and a busy toll point can make one drawer hot."
+          }
+        }
+      }
+    },
+    {
+      "id": "s-card",
+      "title": "The card you keep",
+      "md": "Bookbay's card gains a row, and the history now has its home: a table filed by reader and month, sorted by time. The readers of a book are a second table, filed by book and hour, written by the same program.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Bookbay's card",
+          "columns": [
+            "Data",
+            "What is asked",
+            "How often",
+            "What you hold"
+          ],
+          "rows": [
+            [
+              "Page turns (**filled today**)",
+              "this reader's last pages",
+              "written 5,000 a second (30,000 busiest)",
+              "the reader's number"
+            ],
+            [
+              "Readers now (**new**)",
+              "latest turns in this book",
+              "written with every turn, asked now and then",
+              "the book's number and the time"
+            ],
+            [
+              "Latest page",
+              "where this reader was in this book",
+              "written about 5,000 a second (30,000 busiest), read when a book opens",
+              "the reader's and the book's numbers"
+            ],
+            [
+              "Basket",
+              "this reader's basket, to show or change",
+              "a few times in a visit (once a night, with no key: which baskets hold a book)",
+              "the reader's number"
+            ],
+            [
+              "Book page",
+              "this book's page; the books of one author",
+              "read 100 times a second for a hit; a new review now and then",
+              "the book's number; the author's number"
+            ],
+            [
+              "E-book files",
+              "?",
+              "?",
+              "?"
+            ],
+            [
+              "Orders and payments",
+              "?",
+              "?",
+              "?"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Read the first two rows across. Same facts, two questions, two tables. And notice what none of these stores is for: Bookbay also sells e-books of about 5 MB each. A file is not rows at all, with no columns to sort by. Next: *Object storage for files and media*."
+        }
+      ]
+    }
+  ],
+  "recap": {
+    "ask": "Given a question, how do you choose the key, and what can't it answer?",
+    "points": [
+      "Design the table from the question. The partition key puts rows together on one machine; the sort key orders them, and the two name a row.",
+      "The question must name the whole partition key, and that key must spread the writes and stay bounded.",
+      "Another question needs a second table, which your program keeps the same."
+    ],
+    "pitfall": "Expecting one table to answer every question."
+  },
+  "deeper": [
+    {
+      "title": "The same table written in Cassandra (not run here)",
+      "md": "Cassandra writes a table with its two-part key like this. We have not run it; the lesson's `store.py` is a toy.\n\n```text\nCREATE TABLE history (\n  reader_id int, month text, turned_at timestamp,\n  book_id int, page int,\n  PRIMARY KEY ((reader_id, month), turned_at)\n) WITH CLUSTERING ORDER BY (turned_at DESC);\n\nCREATE TABLE readers_by_book (\n  book_id int, hour text, turned_at timestamp,\n  reader_id int, page int,\n  PRIMARY KEY ((book_id, hour), turned_at, reader_id)\n);\n```\n\nThe inner brackets are the partition key. What follows is the sort key, which Cassandra calls **clustering columns**. In the second table `reader_id` ends it, so two readers in one moment stay two rows. Writing a row whose whole key is already there updates it: Cassandra does not check first."
+    },
+    {
+      "title": "Reading without the partition key",
+      "md": "Cassandra refuses a query that doesn't name the partition key, unless you add `ALLOW FILTERING`, which its documentation calls an explicit full scan."
+    },
+    {
+      "title": "How big a partition may be",
+      "md": "Cassandra has a hard limit of 2 billion cells in one partition, and its documentation warns that trouble comes long before that. Choose your own much lower limit from what one machine handles comfortably."
+    },
+    {
+      "title": "Batches in Cassandra",
+      "md": "A logged batch ensures its writes eventually all complete, or none will. Writes in one partition are isolated from readers; writes across partitions are not, and atomicity across partitions costs performance."
+    },
+    {
+      "title": "Writing only if nothing changed",
+      "md": "For a change that must not overwrite another, as in *Key-value stores*, Cassandra offers conditional writes. They use a more costly agreement between machines, and its documentation says to use them sparingly."
+    }
+  ],
+  "exit_ticket": [
+    "sd-wide-column-store/exit-1",
+    "sd-wide-column-store/exit-2",
+    "sd-wide-column-store/exit-3",
+    "sd-wide-column-store/exit-4"
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-wide-column-partition-size",
+      "kind": "math",
+      "title": "Sizing a partition",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-partition-vs-clustering",
+      "beat": "b-lesson",
+      "question": "What is the difference between a partition key and a sort key?",
+      "match": [
+        "partition key vs",
+        "difference between partition",
+        "clustering key"
+      ],
+      "answer_md": "The partition key picks the drawer, and with it the machine. The sort key orders the rows inside the drawer. Together they name a row. Cassandra calls the sort key the clustering key.",
+      "deeper_md": "A question goes straight to a drawer only when it names the whole partition key; the sort key then decides which stretch of the drawer can be read in one go.",
+      "bridge": {
+        "kind": "analogy",
+        "title": "A filing cabinet",
+        "md": "The partition key is the label on a drawer: it tells you which drawer to open. The sort key is the order of the folders inside. You open one drawer and read a stretch of folders.",
+        "verify": {
+          "id": "q-br-partition-vs-sort",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-wide-column-model"
+          ],
+          "prompt_md": "Which part of the key puts the rows of one drawer in order?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The partition key",
+              "why_md": "It picks which drawer a row goes into. It does not order the rows inside."
+            },
+            {
+              "id": "b",
+              "md": "The sort key",
+              "why_md": "Right. It orders the rows inside a drawer.",
+              "correct": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-wide-column-not-columns",
+      "beat": "b-lesson",
+      "question": "Is a wide-column store a table with very many columns?",
+      "match": [
+        "many columns",
+        "column store",
+        "spreadsheet"
+      ],
+      "answer_md": "No. The name misleads. What matters is that rows sharing a partition key sit together on one machine, in sort-key order. It is also not the column store that reporting systems use.",
+      "deeper_md": "Reporting column stores keep each column together to add it up across millions of rows. That is a different design for a different question.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Rows together, not columns",
+        "md": "A wide-column store puts whole rows side by side under one partition key. A reporting column store puts one column of every row side by side. The names are close and the designs are opposite.",
+        "verify": {
+          "id": "q-br-wide-not-columns",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-wide-column-model"
+          ],
+          "prompt_md": "What does a wide-column store keep together?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Rows with the same partition key",
+              "why_md": "Right. They sit on one machine, in sort-key order.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "One column from every row",
+              "why_md": "That describes a reporting column store, a different design."
+            }
+          ]
+        }
+      }
+    }
+  ],
   "problem_ideas": [
-    "Design the partition and clustering keys for 'last 50 messages in a chat'",
-    "A chat app writes 1M messages/s: argue for a wide-column store over a single SQL leader",
-    "The product asks for 'all messages by user X across chats': design the second table",
-    "Spot the problem with partitioning IoT metrics by device_type alone",
-    "Choose clustering order (ascending or descending timestamp) for an activity feed",
-    "Estimate partition size for a group chat with 1,000 messages a day kept for 5 years"
+    "Design the partition and sort keys for the latest messages of a chat room",
+    "The product asks for every message one person sent in any room: design the second table",
+    "Spot the problem with keying sensor readings by the day alone",
+    "Estimate the rows in one partition of a busy room kept by week",
+    "Choose ascending or descending order for an activity feed read newest first",
+    "A key with no piece of time grows for ever: find the drawers that do"
   ],
   "sources": [
     {
@@ -486,16 +1351,11 @@
       "entry": "examples-7/wide-column"
     }
   ],
-  "mode": "quiz",
-  "exit_ticket": [
-    "sd-wide-column-store/exit-1",
-    "sd-wide-column-store/exit-2",
-    "sd-wide-column-store/exit-3"
-  ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-wide-column-store"
+    "origin": "static",
+    "job": "sd-u12-build-sd-wide-column-store",
+    "note": "Rebuilt as a screen lesson from design.md and the build brief (W-1 to W-7). The first-pass flow lesson is retired."
   },
   "parts": [
     {
@@ -509,284 +1369,1203 @@
             "kc-wide-column-model",
             "kc-wide-column-fit"
           ],
-          "est_minutes": 17,
+          "est_minutes": 30,
           "blocks": [
             {
-              "id": "blk-sd-wide-column-store-hook-01",
-              "block": {
-                "type": "prose",
-                "md": "A chat app writes about 1 million messages per second across many servers. The screen needs the last 50 messages of one conversation, in order, within a few milliseconds."
-              }
-            },
-            {
-              "id": "blk-sd-wide-column-store-hook-02",
+              "id": "blk-sd-wide-column-store-recall-01",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-chat-layout",
+                "id": "tn-recall-index",
                 "form": "pick",
-                "prompt_md": "Where should one conversation's messages live?",
+                "prompt_md": "In *Database indexes and what they cost writes*, an index is sorted by (customer, date). Which question can it take straight to its entries?",
                 "spec": {
                   "options": [
                     {
                       "id": "a",
-                      "md": "Spread across all servers, one message at a time",
-                      "why_md": "Reading 50 messages would mean asking many servers, then sorting what comes back."
+                      "md": "Every order of one book, whoever bought it",
+                      "why_md": "Books are not in the index, so it can't help there."
                     },
                     {
                       "id": "b",
-                      "md": "Together in one place, kept sorted by time",
-                      "why_md": "Right. One place, already in order, makes the last 50 a single short read.",
+                      "md": "One customer's orders since a given date",
+                      "why_md": "Yes. It goes to the customer, then reads along the dates.",
                       "correct": true
                     },
                     {
                       "id": "c",
-                      "md": "Grouped by second, so each second's messages share a server",
-                      "why_md": "A conversation's last 50 messages would then sit in many different groups."
+                      "md": "Everybody's orders since a given date",
+                      "why_md": "Dates are sorted only inside each customer, so they are scattered."
                     }
                   ]
                 },
-                "explain_md": "Keeping a conversation's messages together, in time order, turns \"last 50\" into one read at the end of one sorted list. That is the idea behind a wide-column store."
+                "explain_md": "The first column finds the place; the second keeps the order."
               }
             },
             {
-              "id": "blk-sd-wide-column-store-hook-03",
+              "id": "blk-sd-wide-column-store-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-copy",
+                "form": "pick",
+                "prompt_md": "In *Denormalization and materialized views*, a job that keeps a copy stops halfway. Which job is safe to run again?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "One that works out each total and writes it down",
+                      "why_md": "Yes. Writing the same total twice changes nothing.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "One that adds the new orders to the old total",
+                      "why_md": "Run twice, it counts them twice."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Either, since finished rows were already saved",
+                      "why_md": "Saved rows are exactly the ones the second run would add to again."
+                    }
+                  ]
+                },
+                "explain_md": "Writing is safe to repeat; adding isn't."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-history-01",
               "block": {
                 "type": "prose",
-                "md": "A **wide-column store** such as Cassandra groups rows into partitions by a **partition key**, then sorts each partition's rows by a **clustering key**. Reading a range inside one partition is therefore fast."
+                "title": "A history that never stops",
+                "md": "*Document stores* ended with a list that fits in no document: the reading history, every page a reader has turned. Nia wants to see hers, newest first, and the table shows the top of it. (Bookbay and every figure here are supposed.)\n\nCould each page turn be a small document of its own, filed under the reader? Think what each request then wants: a long run of one reader's records, in time order, while 5,000 new ones arrive each second on average, and 30,000 in the busiest.\n\nYou have seen what makes such a question cheap. In *Database indexes and what they cost writes*, a second copy sorted by (customer, date) takes the database to a customer's first line, and it reads along from there. A store built for this job keeps **the data itself** that way, spread over many machines. It is called a **wide-column store**; at work this is often Apache Cassandra.\n\nThe name misleads. It is not a spreadsheet with very many columns, and it is not the column store that reporting systems use to add up one column across millions of rows. What matters is that rows which belong together sit together, already in order. You choose which rows those are, and that choice is the whole skill of this lesson."
               }
             },
             {
-              "id": "blk-sd-wide-column-store-one-chat-one-partition-01",
+              "id": "blk-sd-wide-column-store-history-11",
+              "block": {
+                "type": "compare",
+                "title": "Nia's reading history, newest first",
+                "columns": [
+                  "When",
+                  "Book",
+                  "Page"
+                ],
+                "rows": [
+                  [
+                    "today 21:04",
+                    "The Glass Orchard",
+                    "121"
+                  ],
+                  [
+                    "today 21:02",
+                    "The Glass Orchard",
+                    "120"
+                  ],
+                  [
+                    "yesterday 08:15",
+                    "The Salt Road",
+                    "44"
+                  ],
+                  [
+                    "...",
+                    "...",
+                    "..."
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-two-part-key-01",
               "block": {
                 "type": "prose",
-                "title": "One chat becomes one partition",
-                "md": "The messages table is keyed by `conversation_id` and `sent_at`. The **partition key**, `conversation_id`, decides where a row lives: rows with the same value form one partition and are stored together. The second part, `sent_at`, orders the rows inside it."
+                "title": "A key in two parts",
+                "md": "Before the page turns, see the idea on something else. A weather service gets a reading from each of its stations every few minutes, and the usual question is: *what are one station's latest readings?* The picture shows how a wide-column store keeps them.\n\nYou tell the store which columns form the key, in two parts.\n\n- The **partition key** decides which rows live together. All rows with the same value form one **partition**, which we'll call a **drawer**. The store hashes that value to choose a machine, so one whole drawer is on one machine.\n- The **sort key** decides the order of the rows inside the drawer. The store keeps them in that order, so a reading that arrives late still slides into its place.\n\nHere the partition key is the station and the sort key is the time."
               }
             },
             {
-              "id": "blk-sd-wide-column-store-one-chat-one-partition-02",
-              "block": {
-                "type": "code",
-                "lang": "sql",
-                "caption_md": "Cassandra's query language, CQL, looks like SQL. The key decides where rows live and how they are sorted.",
-                "code": "CREATE TABLE messages (\n  conversation_id text,\n  sent_at timestamp,\n  sender text,\n  body text,\n  PRIMARY KEY ((conversation_id), sent_at)\n) WITH CLUSTERING ORDER BY (sent_at DESC);\n\nSELECT * FROM messages\nWHERE conversation_id = 'c42' LIMIT 50;"
-              }
-            },
-            {
-              "id": "blk-sd-wide-column-store-clustering-key-sorts-partition-01",
-              "block": {
-                "type": "prose",
-                "title": "A clustering key keeps the partition sorted",
-                "md": "The **clustering key** sorts rows inside one partition. So the last 50 messages are the first 50 rows of one sorted list.\n\n1. The app sends the query with `conversation_id`.\n2. The partition key picks the servers holding that partition.\n3. A server reads 50 rows from the sorted partition."
-              }
-            },
-            {
-              "id": "blk-sd-wide-column-store-clustering-key-sorts-partition-02",
+              "id": "blk-sd-wide-column-store-two-part-key-11",
               "block": {
                 "type": "diagram",
-                "id": "dg-last-50-read",
-                "kind": "flow",
-                "title": "Reading the last 50 messages",
-                "alt": "A query for chat c42 goes to the partition key, which picks the servers holding that chat. One server reads 50 rows from its sorted partition and returns them, newest first.",
+                "id": "dg-wc-drawers",
+                "kind": "image",
+                "title": "Two stations, two drawers",
+                "alt": "Two machines. Machine 1 holds the drawer of station Harwell, with readings at 09:00, 09:10 and 09:20 in that order, and a late reading at 09:15 sliding in between 09:10 and 09:20. Machine 2 holds the drawer of station Kerrow.",
                 "spec": {
-                  "direction": "LR",
-                  "nodes": [
+                  "src": "atlas/assets/sd-wide-column-store/drawers.svg",
+                  "credit": "Drawn for Adhyayan",
+                  "licence": "CC0"
+                },
+                "caption_md": "A late reading slides into its place in Harwell's drawer."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-two-part-key-12",
+              "block": {
+                "type": "prose",
+                "md": "*Harwell's latest three* is now little work. The store hashes *Harwell*, goes to one machine, opens one drawer and reads from its newest end. It touches three rows whether the drawer holds a hundred or a million. And as in *NoSQL and the BASE trade-off*, with the key in hand you ask one machine; without it, every machine."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-row-name-01",
+              "block": {
+                "type": "prose",
+                "title": "One full key, one row",
+                "md": "Harwell sends a reading stamped 09:10, and then, by mistake, another one with the same time. The table shows what the drawer holds.\n\nThe partition key and the sort key together are the row's **name**, as the key was for a basket: one key, one value. Write a second row with the same name and it **replaces** the first, without a word.\n\nSo the key has to tell apart every row you want to keep. If one station could send two true readings in the same second, the sort key would need something more, such as the sensor's number.\n\nYou might ask whether a drawer is just a document with a list inside. It is close, but a document is one record with a size limit, and the list is a part of it. In a drawer, every reading is a row of its own: a new one is added without touching the others, the store keeps the order, and you can read a stretch of them."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-row-name-11",
+              "block": {
+                "type": "compare",
+                "title": "Harwell's drawer: two writes with the same time",
+                "columns": [
+                  "What is written",
+                  "What the drawer holds at 09:10"
+                ],
+                "rows": [
+                  [
+                    "09:10, 12 °C",
+                    "09:10, 12 °C"
+                  ],
+                  [
+                    "09:10, 14 °C (the same name again)",
+                    "09:10, 14 °C. The 12 °C is gone"
+                  ],
+                  [
+                    "09:10, sensor 2, 11 °C (the sort key is time and sensor)",
+                    "two rows, one for each sensor"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-choose-key-01",
+              "block": {
+                "type": "prose",
+                "title": "Choose the key yourself",
+                "md": "Each page turn has the columns `reader`, `book`, `time`, `day` and `page`. You choose the partition key and the sort key. The app's commonest question is **the newest 50 turns of reader 42**.\n\n`store.py` is a toy that plays the store: 20 machines and about 40,000 turns from one day, in which book 812 was on television and got about 5 in 100. A colleague suggests the book first, since Bookbay is a bookshop. The sort key ends with `reader`, so two turns in one second stay two rows. Before you press **Run**, say how full you expect the 20 machines to be."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-choose-key-11",
+              "block": {
+                "type": "steps",
+                "items": [
+                  {
+                    "md": "Press **Run**. Read how many machines were asked, then the bars.",
+                    "when": "ran"
+                  },
+                  {
+                    "md": "Try `day` as the partition key, then `time`."
+                  },
+                  {
+                    "md": "Find your own key: the newest 50 of reader 42 from one machine.",
+                    "when": "one"
+                  },
+                  {
+                    "md": "Then: 50 rows read, and no machine holding more than 8 in 100.",
+                    "when": "spread"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-choose-key-12",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-key",
+                "lang": "python",
+                "file": "key.py",
+                "given": [
+                  {
+                    "name": "store.py",
+                    "note_md": "Plays the store for this lesson. It is no product. Open it if you like.",
+                    "code": "\"\"\"A toy wide-column store for this lesson. It is no product.\n\nIt keeps rows in dictionaries on your computer: no network,\nno disks, no copies. It pretends to have 20 machines and counts\nwhich of them a question asks, and how many rows are read.\nAs in such stores, the partition key and the sort key together\nname a row: write the same name again and it replaces the row.\n\"\"\"\nimport hashlib\nfrom turns import NOW, one_day, three_months\n\nMONTHS = [\"2026-03\", \"2026-02\", \"2026-01\"]   # newest first\n\ndef machine_of(name):\n    digest = hashlib.md5(repr(name).encode()).hexdigest()\n    return int(digest, 16) % 20\n\nclass Table:\n    def __init__(self, partition_key, sort_key):\n        self.partition_key = list(partition_key)\n        self.sort_key = list(sort_key)\n        self.drawers = {}   # partition key -> {sort key: row}\n        self.asks = []             # one record for each read\n        self.writes = 0            # rows written into it\n\n    def add(self, row):\n        name = tuple(row[c] for c in self.partition_key)\n        place = tuple(row[c] for c in self.sort_key)\n        self.drawers.setdefault(name, {})[place] = row\n        self.writes += 1\n\n    def load(self, rows):\n        for row in rows: self.add(row)\n\n    def read(self, limit=50, **asked):\n        \"\"\"The newest `limit` rows that match, newest first.\"\"\"\n        known = all(c in asked for c in self.partition_key)\n        if known:     # the store can work out the one drawer\n            name = tuple(asked[c] for c in self.partition_key)\n            drawers, machines = [self.drawers.get(name, {})], 1\n        else:         # it can't: every machine has to look\n            drawers, machines = self.drawers.values(), 20\n        # can it walk back from the newest, or must it read all?\n        walk = known and self.sort_key[:1] == [\"time\"] and all(\n            c in self.partition_key or c in NOW for c in asked)\n        found, read = [], 0\n        for drawer in drawers:\n            rows = [drawer[place] for place in sorted(drawer)]\n            match = [r for r in rows\n                     if all(r[c] == v for c, v in asked.items())]\n            if walk:\n                match = match[-limit:]     # walk from the end\n                read += len(match)\n            else:\n                read += len(rows)          # look at them all\n            found += match\n        found.sort(key=lambda r: r[\"time\"], reverse=True)\n        found = found[:limit]\n        self.asks.append({\"machines\": machines, \"read\": read})\n        return found\n\n    def newest(self, limit=50, **asked):\n        \"\"\"read(), then say what it cost.\"\"\"\n        rows = self.read(limit, **asked)\n        cost = self.asks[-1]\n        names = \", \".join(f\"{c}={v}\" for c, v in asked.items()\n                          if c in self.partition_key or c not in NOW)\n        print(\"question:\", names)\n        print(\"  machines asked:\", cost[\"machines\"], \"of 20\")\n        print(\"  rows read:\", f\"{cost['read']:,}\",\n              \"  rows found:\", len(rows))\n        return rows\n\n    def load_on_machines(self, hour=None):\n        counts = [0] * 20\n        for name, rows in self.drawers.items():\n            counts[machine_of(name)] += len(\n                [r for r in rows.values() if hour in (None, r[\"hour\"])])\n        return counts\n\n    def show_machines(self, hour=None):\n        counts = self.load_on_machines(hour)\n        total = sum(counts)\n        if not total:\n            print(\"rows by machine: none, the table is empty\")\n            return\n        cells = []\n        for i, n in enumerate(counts, 1):\n            share = 100 * n / total\n            bar = \"#\" * min(12, round(share))\n            cells.append(f\"m{i:02} {bar:<12}{share:6.1f}%\")\n        what = f\"hour {hour[-2:]}:00\" if hour else \"the day\"\n        top = max(range(20), key=counts.__getitem__)\n        print(f\"rows of {what} by machine. Busiest: m{top + 1:02}, \"\n              f\"{100 * counts[top] / total:.1f}% (even: 5%)\")\n        for left, right in zip(cells[:10], cells[10:]):\n            print(f\"  {left}   {right}\")\n\n    def show_drawers(self, reader):\n        for name, rows in sorted(self.drawers.items(), reverse=True):\n            months = sorted({r[\"month\"] for r in rows.values()\n                             if r[\"reader\"] == reader})\n            if months:\n                label = \", \".join(str(part) for part in name)\n                print(f\"  drawer {label}: {len(rows):,} rows \"\n                      f\"({months[0]} to {months[-1]})\")"
+                  },
+                  {
+                    "name": "turns.py",
+                    "note_md": "The made-up page turns that store.py hands out.",
+                    "code": "\"\"\"Made-up page turns for store.py.\"\"\"\nimport random\n\nNOW = {\"hour\": \"2026-03-03 20\", \"day\": \"2026-03-03\", \"month\": \"2026-03\"}\n\ndef _turn(reader, book, day, second, rng):\n    mm, ss = divmod(second, 60)\n    hh, mm = divmod(mm, 60)\n    return {\"reader\": reader, \"book\": book, \"day\": day,\n            \"month\": day[:7], \"hour\": f\"{day} {hh:02}\",\n            \"time\": f\"{day} {hh:02}:{mm:02}:{ss:02}\",\n            \"page\": rng.randrange(1, 400)}\n\ndef one_day():\n    \"\"\"About 40,000 page turns, a small sample of one day.\n    Book 812 was on TV: about 5 turns in 100 are its.\"\"\"\n    rng, rows = random.Random(812), []\n    for reader in range(1, 2001):\n        turns = 144 if reader == 42 else rng.randrange(1, 40)\n        own = rng.randrange(1000, 100000)\n        # one reader, one page at a time: seconds never repeat\n        for second in rng.sample(range(21 * 3600), turns):\n            book = 812 if rng.random() < 0.05 else own\n            rows.append(_turn(reader, book, NOW[\"day\"], second, rng))\n    return rows\n\ndef three_months():\n    \"\"\"Readers 42, 7 and 5 since January. Today is 3 March.\"\"\"\n    rng, rows = random.Random(42), []\n    for reader, month, days, per_day in [\n            (42, \"2026-01\", range(1, 32), 144),\n            (42, \"2026-02\", range(1, 29), 144),\n            (42, \"2026-03\", [3], 12),\n            (7, \"2026-01\", range(1, 32), 2),   # quiet since then\n            (7, \"2026-02\", [4], 9),\n            (5, \"2026-01\", [9], 20)]:          # 20 rows ever\n        for day in days:\n            for second in rng.sample(range(86400), per_day):\n                rows.append(_turn(reader, 812, f\"{month}-{day:02}\",\n                                  second, rng))\n    return rows"
+                  }
+                ],
+                "code": "import store\n\ntable = store.Table(\n    partition_key=[\"book\"],   # which rows live together\n    sort_key=[\"time\", \"reader\"],  # two share a second\n)\ntable.load(store.one_day())\n\ntable.newest(50, reader=42)\ntable.show_machines()",
+                "locked": [
+                  1,
+                  2,
+                  3,
+                  6,
+                  7,
+                  8,
+                  9,
+                  10
+                ],
+                "goal_md": "Find a key that answers the newest 50 of reader 42 from one machine, reading only 50 rows, and leaves no machine holding more than 8 rows in 100.",
+                "check": {
+                  "tests": [
                     {
-                      "id": "q",
-                      "label": "Query chat c42",
-                      "shape": "pill",
-                      "step": 1
+                      "id": "one",
+                      "name": "the newest 50 of reader 42 asks one machine",
+                      "code": "table.asks.clear()\ntable.read(50, reader=42)\nassert table.asks[-1][\"machines\"] == 1",
+                      "fail_md": "All 20 machines were asked, so the store couldn't tell where reader 42's rows are. What does the question bring with it that the store could use to find them?"
                     },
                     {
-                      "id": "k",
-                      "label": "Partition key picks server",
-                      "step": 2
+                      "id": "kept",
+                      "name": "no turn is lost",
+                      "code": "assert sum(len(d) for d in table.drawers.values()) == table.writes",
+                      "fail_md": "The table holds fewer rows than the day had. Two turns with the same partition key and the same sort key are one row, and the later one replaced the earlier. Which sort key tells every turn apart?"
                     },
                     {
-                      "id": "r",
-                      "label": "Read sorted rows",
-                      "step": 3
+                      "id": "walk",
+                      "name": "it reads no more than 50 rows",
+                      "code": "table.asks.clear()\ntable.read(50, reader=42)\nassert table.asks[-1][\"read\"] <= 50",
+                      "fail_md": "One drawer now, but it read every row in it to find the newest. Which column should the rows be sorted by, so that the newest 50 stand next to each other at one end?"
                     },
                     {
-                      "id": "o",
-                      "label": "Return 50 rows",
-                      "shape": "pill",
-                      "step": 3
+                      "id": "spread",
+                      "name": "no machine holds more than 8 rows in 100",
+                      "code": "c = table.load_on_machines()\nassert max(c) <= 0.08 * sum(c)",
+                      "fail_md": "The reader's question is cheap now, but one machine holds far more rows than the others, so it takes far more of the writing. Look at the bars: which value do many turns share?"
+                    },
+                    {
+                      "id": "other",
+                      "name": "it works for another reader",
+                      "code": "table.asks.clear()\nr = table.read(50, reader=7)\nassert table.asks[-1][\"machines\"] == 1 and all(x[\"reader\"] == 7 for x in r)\nassert [x[\"time\"] for x in r] == sorted((x[\"time\"] for x in r), reverse=True)",
+                      "fail_md": "Try the same question for reader 7: it should ask one machine and give their rows, newest first."
                     }
                   ],
-                  "edges": [
+                  "errors": [
                     {
-                      "from": "q",
-                      "to": "k",
-                      "step": 1
+                      "error": "KeyError",
+                      "md": "The store knows the columns `reader`, `book`, `time`, `day` and `page`. Each key is a list of them, like `[\"book\"]`: a bare string is read letter by letter."
                     },
                     {
-                      "from": "k",
-                      "to": "r",
-                      "step": 2
+                      "error": "NameError",
+                      "md": "Column names are strings: put them in quotes, `\"reader\"`."
+                    }
+                  ]
+                },
+                "hints": [
+                  "The question brings one thing with it. What must the store hash to find the right drawer?",
+                  "Which column puts the newest 50 next to each other? Think of the index on (customer, date) from *Database indexes and what they cost writes*."
+                ],
+                "solution": "import store\n\ntable = store.Table(\n    partition_key=[\"reader\"],  # which rows live together\n    sort_key=[\"time\", \"reader\"],  # two share a second\n)\ntable.load(store.one_day())\n\ntable.newest(50, reader=42)\ntable.show_machines()",
+                "success_md": "One machine, one drawer, 50 rows read, and the writing spread over all 20. If you haven't yet, put `book` in once more and look at the bars."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-three-ways-01",
+              "block": {
+                "type": "prose",
+                "title": "Why each key behaved so",
+                "md": "Here are four partition keys side by side, each with the rows sorted by time inside the drawer. (Cassandra calls the sort key the **clustering key**.)"
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-three-ways-11",
+              "block": {
+                "type": "compare",
+                "title": "The same day of turns, filed four ways",
+                "columns": [
+                  "Partition key",
+                  "Where the rows went",
+                  "Newest 50 of reader 42"
+                ],
+                "rows": [
+                  [
+                    "`book`",
+                    "one machine got almost twice its share",
+                    "all 20 machines, every row read"
+                  ],
+                  [
+                    "`day`",
+                    "every row on one machine",
+                    "all 20 machines asked"
+                  ],
+                  [
+                    "`time`",
+                    "spread very evenly",
+                    "all 20 machines asked"
+                  ],
+                  [
+                    "`reader`",
+                    "about even",
+                    "one machine, 50 rows"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-three-ways-12",
+              "block": {
+                "type": "prose",
+                "md": "Two things the runs couldn't show you. A hash scatters books evenly, but it **can't cut one book in two**: every turn of book 812 has the same value, so they all go into one drawer, on one machine. And with `day`, the trouble is the busiest second: all 30,000 turns of it arrive at one machine, and nineteen others wait.\n\nSo two rules come out. The store goes straight to a drawer only when the question names the **whole partition key**; otherwise it asks all twenty. And a value that many rows share makes a drawer that one machine has to carry."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-no-end-01",
+              "block": {
+                "type": "prose",
+                "title": "A drawer with no end",
+                "md": "Reader 42's drawer holds every page they ever turn. An average reader adds 52,560 rows a year, or 10.5 MB. That is nothing. But it has no end: after five years it is over 260,000 rows and 53 MB, and for someone who turns 500 pages a day, about 180 MB. Even that is small for a machine. The trouble is that it never stops.\n\nA drawer is kept together on one machine: that is the point of it, so don't count on the store to split it for you. Bookbay's team sets itself a rule: a drawer should stay at a few megabytes, and never climb year after year."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-no-end-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-wc-growth",
+                "kind": "chart",
+                "title": "One reader's drawer over a year",
+                "alt": "A line chart. With one drawer for each reader the size rises steadily to 10.5 MB in a year. With a drawer for each month the size climbs to about 0.9 MB and starts again every month.",
+                "spec": {
+                  "type": "line",
+                  "x": {
+                    "label": "Time from now",
+                    "unit": "months",
+                    "min": 0,
+                    "max": 12
+                  },
+                  "y": {
+                    "label": "Drawer size",
+                    "unit": "MB",
+                    "min": 0,
+                    "max": 12
+                  },
+                  "series": [
+                    {
+                      "label": "Drawer per reader",
+                      "points": [
+                        [
+                          0,
+                          0
+                        ],
+                        [
+                          1,
+                          0.88
+                        ],
+                        [
+                          2,
+                          1.75
+                        ],
+                        [
+                          3,
+                          2.63
+                        ],
+                        [
+                          4,
+                          3.5
+                        ],
+                        [
+                          5,
+                          4.38
+                        ],
+                        [
+                          6,
+                          5.26
+                        ],
+                        [
+                          7,
+                          6.13
+                        ],
+                        [
+                          8,
+                          7.01
+                        ],
+                        [
+                          9,
+                          7.88
+                        ],
+                        [
+                          10,
+                          8.76
+                        ],
+                        [
+                          11,
+                          9.64
+                        ],
+                        [
+                          12,
+                          10.51
+                        ]
+                      ]
                     },
                     {
-                      "from": "r",
-                      "to": "o",
-                      "step": 3
+                      "label": "Drawer per month",
+                      "points": [
+                        [
+                          0,
+                          0
+                        ],
+                        [
+                          1,
+                          0.88
+                        ],
+                        [
+                          1.02,
+                          0
+                        ],
+                        [
+                          2,
+                          0.88
+                        ],
+                        [
+                          2.02,
+                          0
+                        ],
+                        [
+                          3,
+                          0.88
+                        ],
+                        [
+                          3.02,
+                          0
+                        ],
+                        [
+                          4,
+                          0.88
+                        ],
+                        [
+                          4.02,
+                          0
+                        ],
+                        [
+                          5,
+                          0.88
+                        ],
+                        [
+                          5.02,
+                          0
+                        ],
+                        [
+                          6,
+                          0.88
+                        ],
+                        [
+                          6.02,
+                          0
+                        ],
+                        [
+                          7,
+                          0.88
+                        ],
+                        [
+                          7.02,
+                          0
+                        ],
+                        [
+                          8,
+                          0.88
+                        ],
+                        [
+                          8.02,
+                          0
+                        ],
+                        [
+                          9,
+                          0.88
+                        ],
+                        [
+                          9.02,
+                          0
+                        ],
+                        [
+                          10,
+                          0.88
+                        ],
+                        [
+                          10.02,
+                          0
+                        ],
+                        [
+                          11,
+                          0.88
+                        ],
+                        [
+                          11.02,
+                          0
+                        ],
+                        [
+                          12,
+                          0.88
+                        ]
+                      ]
                     }
                   ]
                 }
               }
             },
             {
-              "id": "blk-sd-wide-column-store-pick-the-feed-keys-01",
+              "id": "blk-sd-wide-column-store-no-end-12",
               "block": {
                 "type": "prose",
-                "title": "Pick the keys for a feed",
-                "md": "Apply the same idea to a new query."
+                "md": "The cure is to put a piece of time into the partition key: `(reader, month)`. Each month gets a new drawer, hashed to its own machine. A drawer now holds at most one month, about 1 MB for an average reader and 3 MB for the heavy one.\n\nThere is a price. The key now has a part that the question doesn't bring. Nia asks for her newest 50 and says nothing about months, so your program has to name one. On the 3rd of a month, the current drawer may hold only a few.\n\nDon't add time to every key. A drawer that is small by nature needs none: a reader's bookmarks, a few dozen in a lifetime, can share one drawer for good."
               }
             },
             {
-              "id": "blk-sd-wide-column-store-pick-the-feed-keys-03",
+              "id": "blk-sd-wide-column-store-month-code-01",
               "block": {
-                "type": "turn",
-                "id": "tn-pick-feed-keys",
-                "form": "pick",
-                "prompt_md": "A feed must show one user's 20 newest events. Which keys fit?",
-                "spec": {
-                  "options": [
+                "type": "prose",
+                "title": "Put the month in the key",
+                "md": "Today is 3 March. `history.py` files by reader alone, and it works. Give each month its own drawer, and mend `newest_fifty` so that it still returns the newest 50, even when the current month has only a few. `store.MONTHS` lists the months, newest first. Readers 7 and 5 read much less than 42, and your function must work for them too."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-month-code-11",
+              "block": {
+                "type": "steps",
+                "items": [
+                  {
+                    "md": "Press **Run**, and see how big reader 42's drawer has grown.",
+                    "when": "ran"
+                  },
+                  {
+                    "md": "Add `month` to the partition key, and run. See how many machines a read asks now.",
+                    "when": "bounded"
+                  },
+                  {
+                    "md": "Mend `newest_fifty`: ask this month's drawer, then earlier ones, until you have 50.",
+                    "when": "right"
+                  },
+                  {
+                    "md": "Make it work for readers 7 and 5, and stop as soon as you have 50.",
+                    "when": "stop"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-month-code-12",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-month",
+                "lang": "python",
+                "file": "history.py",
+                "given": [
+                  {
+                    "name": "store.py",
+                    "note_md": "Plays the store for this lesson. It is no product. Open it if you like.",
+                    "code": "\"\"\"A toy wide-column store for this lesson. It is no product.\n\nIt keeps rows in dictionaries on your computer: no network,\nno disks, no copies. It pretends to have 20 machines and counts\nwhich of them a question asks, and how many rows are read.\nAs in such stores, the partition key and the sort key together\nname a row: write the same name again and it replaces the row.\n\"\"\"\nimport hashlib\nfrom turns import NOW, one_day, three_months\n\nMONTHS = [\"2026-03\", \"2026-02\", \"2026-01\"]   # newest first\n\ndef machine_of(name):\n    digest = hashlib.md5(repr(name).encode()).hexdigest()\n    return int(digest, 16) % 20\n\nclass Table:\n    def __init__(self, partition_key, sort_key):\n        self.partition_key = list(partition_key)\n        self.sort_key = list(sort_key)\n        self.drawers = {}   # partition key -> {sort key: row}\n        self.asks = []             # one record for each read\n        self.writes = 0            # rows written into it\n\n    def add(self, row):\n        name = tuple(row[c] for c in self.partition_key)\n        place = tuple(row[c] for c in self.sort_key)\n        self.drawers.setdefault(name, {})[place] = row\n        self.writes += 1\n\n    def load(self, rows):\n        for row in rows: self.add(row)\n\n    def read(self, limit=50, **asked):\n        \"\"\"The newest `limit` rows that match, newest first.\"\"\"\n        known = all(c in asked for c in self.partition_key)\n        if known:     # the store can work out the one drawer\n            name = tuple(asked[c] for c in self.partition_key)\n            drawers, machines = [self.drawers.get(name, {})], 1\n        else:         # it can't: every machine has to look\n            drawers, machines = self.drawers.values(), 20\n        # can it walk back from the newest, or must it read all?\n        walk = known and self.sort_key[:1] == [\"time\"] and all(\n            c in self.partition_key or c in NOW for c in asked)\n        found, read = [], 0\n        for drawer in drawers:\n            rows = [drawer[place] for place in sorted(drawer)]\n            match = [r for r in rows\n                     if all(r[c] == v for c, v in asked.items())]\n            if walk:\n                match = match[-limit:]     # walk from the end\n                read += len(match)\n            else:\n                read += len(rows)          # look at them all\n            found += match\n        found.sort(key=lambda r: r[\"time\"], reverse=True)\n        found = found[:limit]\n        self.asks.append({\"machines\": machines, \"read\": read})\n        return found\n\n    def newest(self, limit=50, **asked):\n        \"\"\"read(), then say what it cost.\"\"\"\n        rows = self.read(limit, **asked)\n        cost = self.asks[-1]\n        names = \", \".join(f\"{c}={v}\" for c, v in asked.items()\n                          if c in self.partition_key or c not in NOW)\n        print(\"question:\", names)\n        print(\"  machines asked:\", cost[\"machines\"], \"of 20\")\n        print(\"  rows read:\", f\"{cost['read']:,}\",\n              \"  rows found:\", len(rows))\n        return rows\n\n    def load_on_machines(self, hour=None):\n        counts = [0] * 20\n        for name, rows in self.drawers.items():\n            counts[machine_of(name)] += len(\n                [r for r in rows.values() if hour in (None, r[\"hour\"])])\n        return counts\n\n    def show_machines(self, hour=None):\n        counts = self.load_on_machines(hour)\n        total = sum(counts)\n        if not total:\n            print(\"rows by machine: none, the table is empty\")\n            return\n        cells = []\n        for i, n in enumerate(counts, 1):\n            share = 100 * n / total\n            bar = \"#\" * min(12, round(share))\n            cells.append(f\"m{i:02} {bar:<12}{share:6.1f}%\")\n        what = f\"hour {hour[-2:]}:00\" if hour else \"the day\"\n        top = max(range(20), key=counts.__getitem__)\n        print(f\"rows of {what} by machine. Busiest: m{top + 1:02}, \"\n              f\"{100 * counts[top] / total:.1f}% (even: 5%)\")\n        for left, right in zip(cells[:10], cells[10:]):\n            print(f\"  {left}   {right}\")\n\n    def show_drawers(self, reader):\n        for name, rows in sorted(self.drawers.items(), reverse=True):\n            months = sorted({r[\"month\"] for r in rows.values()\n                             if r[\"reader\"] == reader})\n            if months:\n                label = \", \".join(str(part) for part in name)\n                print(f\"  drawer {label}: {len(rows):,} rows \"\n                      f\"({months[0]} to {months[-1]})\")"
+                  },
+                  {
+                    "name": "turns.py",
+                    "note_md": "The made-up page turns that store.py hands out.",
+                    "code": "\"\"\"Made-up page turns for store.py.\"\"\"\nimport random\n\nNOW = {\"hour\": \"2026-03-03 20\", \"day\": \"2026-03-03\", \"month\": \"2026-03\"}\n\ndef _turn(reader, book, day, second, rng):\n    mm, ss = divmod(second, 60)\n    hh, mm = divmod(mm, 60)\n    return {\"reader\": reader, \"book\": book, \"day\": day,\n            \"month\": day[:7], \"hour\": f\"{day} {hh:02}\",\n            \"time\": f\"{day} {hh:02}:{mm:02}:{ss:02}\",\n            \"page\": rng.randrange(1, 400)}\n\ndef one_day():\n    \"\"\"About 40,000 page turns, a small sample of one day.\n    Book 812 was on TV: about 5 turns in 100 are its.\"\"\"\n    rng, rows = random.Random(812), []\n    for reader in range(1, 2001):\n        turns = 144 if reader == 42 else rng.randrange(1, 40)\n        own = rng.randrange(1000, 100000)\n        # one reader, one page at a time: seconds never repeat\n        for second in rng.sample(range(21 * 3600), turns):\n            book = 812 if rng.random() < 0.05 else own\n            rows.append(_turn(reader, book, NOW[\"day\"], second, rng))\n    return rows\n\ndef three_months():\n    \"\"\"Readers 42, 7 and 5 since January. Today is 3 March.\"\"\"\n    rng, rows = random.Random(42), []\n    for reader, month, days, per_day in [\n            (42, \"2026-01\", range(1, 32), 144),\n            (42, \"2026-02\", range(1, 29), 144),\n            (42, \"2026-03\", [3], 12),\n            (7, \"2026-01\", range(1, 32), 2),   # quiet since then\n            (7, \"2026-02\", [4], 9),\n            (5, \"2026-01\", [9], 20)]:          # 20 rows ever\n        for day in days:\n            for second in rng.sample(range(86400), per_day):\n                rows.append(_turn(reader, 812, f\"{month}-{day:02}\",\n                                  second, rng))\n    return rows"
+                  }
+                ],
+                "code": "import store\n\ntable = store.Table(\n    partition_key=[\"reader\"],\n    sort_key=[\"time\"],\n)\ntable.load(store.three_months())\n\ndef newest_fifty(reader):\n    return table.newest(50, reader=reader)\n\ntable.show_drawers(42)\nrows = newest_fifty(42)\nprint(len(rows), \"rows, from\", rows[0][\"time\"])\nprint(\"          back to\", rows[-1][\"time\"])",
+                "locked": [
+                  1,
+                  2,
+                  3,
+                  5,
+                  6,
+                  7,
+                  8,
+                  11,
+                  12,
+                  13,
+                  14,
+                  15
+                ],
+                "goal_md": "Give each month its own drawer. Make `newest_fifty` return a reader's newest 50 rows, newest first, asking no more drawers than it needs.",
+                "check": {
+                  "tests": [
                     {
-                      "id": "a",
-                      "md": "Partition key user_id, clustering key event time, newest first",
-                      "why_md": "Right. One user's events share a partition, sorted, so the newest 20 sit together.",
-                      "correct": true
+                      "id": "bounded",
+                      "name": "no drawer holds more than one month",
+                      "code": "assert all(len({r[\"month\"] for r in rows}) == 1 for rows in (d.values() for d in table.drawers.values()))",
+                      "fail_md": "A drawer still holds rows of several months, so it keeps growing. Put the month into the partition key, so that each month gets a drawer of its own."
                     },
                     {
-                      "id": "b",
-                      "md": "Partition key event time, clustering key user_id",
-                      "why_md": "Each moment would become its own partition, so one user's events would scatter.",
-                      "misconception": "mc-partition-key-sorts"
+                      "id": "one",
+                      "name": "every read asks one machine",
+                      "code": "import contextlib, io\nwith contextlib.redirect_stdout(io.StringIO()):\n    table.asks.clear()\n    newest_fifty(42)\n    assert table.asks and all(a[\"machines\"] == 1 for a in table.asks)",
+                      "fail_md": "A read asked all 20 machines. The partition key is the reader and the month now, so each read has to name both: `reader=reader, month=...`. The months are in `store.MONTHS`, newest first."
                     },
                     {
-                      "id": "c",
-                      "md": "Partition key event type, clustering key user_id",
-                      "why_md": "One event type would hold millions of users' rows, and one user's events would still be spread out."
+                      "id": "right",
+                      "name": "reader 42 gets the true newest 50",
+                      "code": "import contextlib, io\nwith contextlib.redirect_stdout(io.StringIO()):\n    want = sorted((r for r in store.three_months() if r[\"reader\"] == 42), key=lambda r: r[\"time\"], reverse=True)[:50]\n    got = newest_fifty(42)\n    assert [r[\"time\"] for r in got] == [r[\"time\"] for r in want]",
+                      "fail_md": "Reader 42 has only 12 rows in March (it is the 3rd). What is missing from your list is in the month before. Ask it for as many rows as you still need, and keep the newest first."
+                    },
+                    {
+                      "id": "gap",
+                      "name": "readers who read little get all they should",
+                      "code": "import contextlib, io\nwith contextlib.redirect_stdout(io.StringIO()):\n    got = newest_fifty(7)\n    want = sorted((r for r in store.three_months() if r[\"reader\"] == 7), key=lambda r: r[\"time\"], reverse=True)[:50]\n    assert [r[\"time\"] for r in got] == [r[\"time\"] for r in want]\n    assert len(newest_fifty(5)) == 20",
+                      "fail_md": "Reader 7 read nothing in March, and reader 5 has only 20 rows, all from January. Keep going back month by month while you still have fewer than 50, and stop when the months run out."
+                    },
+                    {
+                      "id": "stop",
+                      "name": "it asks no more drawers than it needs",
+                      "code": "import contextlib, io\nwith contextlib.redirect_stdout(io.StringIO()):\n    table.asks.clear()\n    newest_fifty(42)\n    assert len(table.asks) <= 2",
+                      "fail_md": "Reader 42's newest 50 lie in March and February. Stop once you have 50: each further month is another read for nothing."
+                    }
+                  ],
+                  "errors": [
+                    {
+                      "error": "IndexError",
+                      "md": "`rows` is empty. After you add the month to the partition key, a read must name the month too, and March alone holds few rows for some readers."
+                    },
+                    {
+                      "error": "TypeError",
+                      "has": "unsupported operand",
+                      "md": "`table.newest` gives a list of rows. Add lists with `rows += ...`, and count them with `len(rows)`."
+                    },
+                    {
+                      "error": "NameError",
+                      "md": "The list of months is `store.MONTHS`. Start `rows` as an empty list before the loop."
                     }
                   ]
                 },
-                "explain_md": "The partition key must be the thing you ask by (the user). The clustering key is the thing you want in order (time)."
+                "hints": [
+                  "On 3 March, how many rows does March give you? How many are still missing, and where are they?",
+                  "Loop over `store.MONTHS`, newest first. Ask each month for only what is still missing, and stop when you have 50."
+                ],
+                "solution": "import store\n\ntable = store.Table(\n    partition_key=[\"reader\", \"month\"],\n    sort_key=[\"time\"],\n)\ntable.load(store.three_months())\n\ndef newest_fifty(reader):\n    rows = []\n    for month in store.MONTHS:\n        need = 50 - len(rows)\n        rows += table.newest(need, reader=reader,\n                             month=month)\n        if len(rows) == 50:\n            break\n    return rows\n\ntable.show_drawers(42)\nrows = newest_fifty(42)\nprint(len(rows), \"rows, from\", rows[0][\"time\"])\nprint(\"          back to\", rows[-1][\"time\"])",
+                "success_md": "Reader 42 took two reads: 12 rows from March, then 38 from February. A reader who reads little costs more reads, some of them empty. That is the price of a bound."
               }
             },
             {
-              "id": "blk-sd-wide-column-store-one-table-per-query-01",
+              "id": "blk-sd-wide-column-store-second-question-01",
               "block": {
                 "type": "prose",
-                "title": "Each query shape gets its own table",
-                "md": "Only the key is cheap to query by. \"All messages by user u7, across chats\" is a different question: that user's messages sit in many partitions. So keep a second table keyed by user and write each message to both.\n\nWide-column stores suit very high write volumes with known query shapes, so writing twice is affordable."
+                "title": "Who is reading book 812 now?",
+                "md": "A new screen is planned: *who is reading this book now?* The table is one drawer of your history, and every row in it has a book. But the drawer was chosen by reader and month, and the new screen holds a book, not a reader.\n\nA colleague has an idea: \"Add `book` to the sort key, after the time. Then we can ask by book.\""
               }
             },
             {
-              "id": "blk-sd-wide-column-store-one-table-per-query-02",
+              "id": "blk-sd-wide-column-store-second-question-11",
               "block": {
                 "type": "compare",
-                "title": "One table per query shape",
+                "title": "One drawer of the history: reader 42, March",
                 "columns": [
-                  "Table",
-                  "Partition key",
-                  "Clustering key",
-                  "Answers"
+                  "time (sort key)",
+                  "book",
+                  "page"
                 ],
                 "rows": [
                   [
-                    "messages_by_chat",
-                    "conversation_id",
-                    "sent_at",
-                    "last 50 in one chat"
+                    "3 March 21:04:11",
+                    "812",
+                    "121"
                   ],
                   [
-                    "messages_by_user",
-                    "user_id",
-                    "sent_at",
-                    "a user's latest, across chats"
+                    "3 March 21:02:40",
+                    "812",
+                    "120"
+                  ],
+                  [
+                    "3 March 08:15:03",
+                    "406",
+                    "44"
                   ]
                 ]
               }
             },
             {
-              "id": "blk-sd-wide-column-store-sort-the-workloads-01",
-              "block": {
-                "type": "prose",
-                "title": "Sort the workloads",
-                "md": "Decide which workloads match the model."
-              }
-            },
-            {
-              "id": "blk-sd-wide-column-store-sort-the-workloads-03",
+              "id": "blk-sd-wide-column-store-second-question-03",
               "block": {
                 "type": "turn",
-                "id": "tn-sort-fit",
-                "form": "sort",
-                "prompt_md": "Sort each workload by fit for a wide-column store.",
+                "id": "tn-sortkey-book",
+                "form": "pick",
+                "prompt_md": "What does adding `book` to the sort key change for the question about book 812?",
                 "spec": {
-                  "buckets": [
-                    {
-                      "id": "good",
-                      "label": "Good fit"
-                    },
-                    {
-                      "id": "poor",
-                      "label": "Poor fit"
-                    }
-                  ],
-                  "items": [
+                  "options": [
                     {
                       "id": "a",
-                      "md": "Last 50 messages in a chat",
-                      "bucket": "good",
-                      "why_md": "The query shape is known and matches the key: chat, then time."
+                      "md": "The store can now go to one drawer for book 812",
+                      "why_md": "The drawer is still picked from the partition key alone. Book is not in it."
                     },
                     {
                       "id": "b",
-                      "md": "A device's readings for the last hour",
-                      "bucket": "good",
-                      "why_md": "Partition by device, sort by time, and the hour is one range read."
+                      "md": "Each drawer now splits into one for each book read",
+                      "why_md": "Only the partition key makes drawers. A sort key orders rows inside one."
                     },
                     {
                       "id": "c",
-                      "md": "A user's activity feed, newest first",
-                      "bucket": "good",
-                      "why_md": "One partition per user, sorted by time, with heavy writes."
-                    },
-                    {
-                      "id": "d",
-                      "md": "Find messages containing a word, in any chat",
-                      "bucket": "poor",
-                      "why_md": "The word is not in the key, so the search would touch every partition."
-                    },
-                    {
-                      "id": "e",
-                      "md": "Join each order to its customer profile",
-                      "bucket": "poor",
-                      "why_md": "These stores do not join; you would copy the data into one table."
-                    },
-                    {
-                      "id": "f",
-                      "md": "Move money between two accounts atomically",
-                      "bucket": "poor",
-                      "why_md": "This needs a multi-record transaction, which these stores do not generally give."
+                      "md": "Nothing: the store still has to ask every machine",
+                      "why_md": "Yes. The partition key is still reader and month, so the store can't tell where book 812 is.",
+                      "correct": true
                     }
                   ]
                 },
-                "explain_md": "Good fits have a known query shape that matches the key and heavy writes. Ad hoc search, joins and multi-record transactions are what the model gives up."
+                "explain_md": "The partition key picks the drawer; the sort key only orders what is inside."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-second-question-04",
+              "block": {
+                "type": "prose",
+                "md": "The partition key is still the reader and month, so the store can't work out where rows about book 812 are. It asks every machine, and each looks through every drawer. Adding to the sort key only changes the order inside each drawer.\n\nCouldn't the store keep an index on the book? Some stores offer an extra index. If each machine indexes its own rows, you still ask all of them. If the index is one for the whole store, it is in effect a second copy of the data, filed another way. In one such store, Amazon's DynamoDB, that copy is filled a moment after the write.\n\nEither way, the question needs the data filed by what it asks with."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-second-table-01",
+              "block": {
+                "type": "prose",
+                "title": "The readers of book 812",
+                "md": "So file the same turns a second time, the way the second question asks. Every turn is then written twice, once into each table. This is denormalization again, as in *Denormalization and materialized views*: a copy of the same facts, and **your program** is its keeper.\n\nThe question is *which turns are the latest in book 812, now?* The app knows the book and the current time: `store.NOW` holds this hour, day and month.\n\n`by_book` is sorted by time and then reader, because two readers can turn a page of one book in the same second, and both rows must stay."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-second-table-11",
+              "block": {
+                "type": "steps",
+                "items": [
+                  {
+                    "md": "Press **Run**. It says nobody is reading book 812, though it was on television.",
+                    "when": "ran"
+                  },
+                  {
+                    "md": "Find out why, and make every turn reach `by_book`.",
+                    "when": "both"
+                  },
+                  {
+                    "md": "Give `by_book` a partition key whose drawers can't grow for ever.",
+                    "when": "bounded"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-second-table-12",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-second",
+                "lang": "python",
+                "file": "tables.py",
+                "given": [
+                  {
+                    "name": "store.py",
+                    "note_md": "Plays the store for this lesson. It is no product. Open it if you like.",
+                    "code": "\"\"\"A toy wide-column store for this lesson. It is no product.\n\nIt keeps rows in dictionaries on your computer: no network,\nno disks, no copies. It pretends to have 20 machines and counts\nwhich of them a question asks, and how many rows are read.\nAs in such stores, the partition key and the sort key together\nname a row: write the same name again and it replaces the row.\n\"\"\"\nimport hashlib\nfrom turns import NOW, one_day, three_months\n\nMONTHS = [\"2026-03\", \"2026-02\", \"2026-01\"]   # newest first\n\ndef machine_of(name):\n    digest = hashlib.md5(repr(name).encode()).hexdigest()\n    return int(digest, 16) % 20\n\nclass Table:\n    def __init__(self, partition_key, sort_key):\n        self.partition_key = list(partition_key)\n        self.sort_key = list(sort_key)\n        self.drawers = {}   # partition key -> {sort key: row}\n        self.asks = []             # one record for each read\n        self.writes = 0            # rows written into it\n\n    def add(self, row):\n        name = tuple(row[c] for c in self.partition_key)\n        place = tuple(row[c] for c in self.sort_key)\n        self.drawers.setdefault(name, {})[place] = row\n        self.writes += 1\n\n    def load(self, rows):\n        for row in rows: self.add(row)\n\n    def read(self, limit=50, **asked):\n        \"\"\"The newest `limit` rows that match, newest first.\"\"\"\n        known = all(c in asked for c in self.partition_key)\n        if known:     # the store can work out the one drawer\n            name = tuple(asked[c] for c in self.partition_key)\n            drawers, machines = [self.drawers.get(name, {})], 1\n        else:         # it can't: every machine has to look\n            drawers, machines = self.drawers.values(), 20\n        # can it walk back from the newest, or must it read all?\n        walk = known and self.sort_key[:1] == [\"time\"] and all(\n            c in self.partition_key or c in NOW for c in asked)\n        found, read = [], 0\n        for drawer in drawers:\n            rows = [drawer[place] for place in sorted(drawer)]\n            match = [r for r in rows\n                     if all(r[c] == v for c, v in asked.items())]\n            if walk:\n                match = match[-limit:]     # walk from the end\n                read += len(match)\n            else:\n                read += len(rows)          # look at them all\n            found += match\n        found.sort(key=lambda r: r[\"time\"], reverse=True)\n        found = found[:limit]\n        self.asks.append({\"machines\": machines, \"read\": read})\n        return found\n\n    def newest(self, limit=50, **asked):\n        \"\"\"read(), then say what it cost.\"\"\"\n        rows = self.read(limit, **asked)\n        cost = self.asks[-1]\n        names = \", \".join(f\"{c}={v}\" for c, v in asked.items()\n                          if c in self.partition_key or c not in NOW)\n        print(\"question:\", names)\n        print(\"  machines asked:\", cost[\"machines\"], \"of 20\")\n        print(\"  rows read:\", f\"{cost['read']:,}\",\n              \"  rows found:\", len(rows))\n        return rows\n\n    def load_on_machines(self, hour=None):\n        counts = [0] * 20\n        for name, rows in self.drawers.items():\n            counts[machine_of(name)] += len(\n                [r for r in rows.values() if hour in (None, r[\"hour\"])])\n        return counts\n\n    def show_machines(self, hour=None):\n        counts = self.load_on_machines(hour)\n        total = sum(counts)\n        if not total:\n            print(\"rows by machine: none, the table is empty\")\n            return\n        cells = []\n        for i, n in enumerate(counts, 1):\n            share = 100 * n / total\n            bar = \"#\" * min(12, round(share))\n            cells.append(f\"m{i:02} {bar:<12}{share:6.1f}%\")\n        what = f\"hour {hour[-2:]}:00\" if hour else \"the day\"\n        top = max(range(20), key=counts.__getitem__)\n        print(f\"rows of {what} by machine. Busiest: m{top + 1:02}, \"\n              f\"{100 * counts[top] / total:.1f}% (even: 5%)\")\n        for left, right in zip(cells[:10], cells[10:]):\n            print(f\"  {left}   {right}\")\n\n    def show_drawers(self, reader):\n        for name, rows in sorted(self.drawers.items(), reverse=True):\n            months = sorted({r[\"month\"] for r in rows.values()\n                             if r[\"reader\"] == reader})\n            if months:\n                label = \", \".join(str(part) for part in name)\n                print(f\"  drawer {label}: {len(rows):,} rows \"\n                      f\"({months[0]} to {months[-1]})\")"
+                  },
+                  {
+                    "name": "turns.py",
+                    "note_md": "The made-up page turns that store.py hands out.",
+                    "code": "\"\"\"Made-up page turns for store.py.\"\"\"\nimport random\n\nNOW = {\"hour\": \"2026-03-03 20\", \"day\": \"2026-03-03\", \"month\": \"2026-03\"}\n\ndef _turn(reader, book, day, second, rng):\n    mm, ss = divmod(second, 60)\n    hh, mm = divmod(mm, 60)\n    return {\"reader\": reader, \"book\": book, \"day\": day,\n            \"month\": day[:7], \"hour\": f\"{day} {hh:02}\",\n            \"time\": f\"{day} {hh:02}:{mm:02}:{ss:02}\",\n            \"page\": rng.randrange(1, 400)}\n\ndef one_day():\n    \"\"\"About 40,000 page turns, a small sample of one day.\n    Book 812 was on TV: about 5 turns in 100 are its.\"\"\"\n    rng, rows = random.Random(812), []\n    for reader in range(1, 2001):\n        turns = 144 if reader == 42 else rng.randrange(1, 40)\n        own = rng.randrange(1000, 100000)\n        # one reader, one page at a time: seconds never repeat\n        for second in rng.sample(range(21 * 3600), turns):\n            book = 812 if rng.random() < 0.05 else own\n            rows.append(_turn(reader, book, NOW[\"day\"], second, rng))\n    return rows\n\ndef three_months():\n    \"\"\"Readers 42, 7 and 5 since January. Today is 3 March.\"\"\"\n    rng, rows = random.Random(42), []\n    for reader, month, days, per_day in [\n            (42, \"2026-01\", range(1, 32), 144),\n            (42, \"2026-02\", range(1, 29), 144),\n            (42, \"2026-03\", [3], 12),\n            (7, \"2026-01\", range(1, 32), 2),   # quiet since then\n            (7, \"2026-02\", [4], 9),\n            (5, \"2026-01\", [9], 20)]:          # 20 rows ever\n        for day in days:\n            for second in rng.sample(range(86400), per_day):\n                rows.append(_turn(reader, 812, f\"{month}-{day:02}\",\n                                  second, rng))\n    return rows"
+                  }
+                ],
+                "code": "import store\n\nhistory = store.Table(partition_key=[\"reader\", \"month\"],\n                      sort_key=[\"time\"])\nby_book = store.Table(\n    partition_key=[\"book\"],\n    sort_key=[\"time\", \"reader\"],  # two share a second\n)\n\ndef save(turn):\n    history.add(turn)\n\nfor turn in store.one_day():\n    save(turn)\n\nnow = by_book.newest(20, book=812, **store.NOW)\nprint(len(now), \"of the latest turns in book 812\")\nby_book.show_machines(hour=store.NOW[\"hour\"])",
+                "locked": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  12,
+                  13,
+                  14,
+                  15,
+                  16,
+                  17,
+                  18
+                ],
+                "goal_md": "Every turn must reach both tables, the question about book 812 must ask one machine and read about 20 rows, and no drawer may grow for ever.",
+                "check": {
+                  "tests": [
+                    {
+                      "id": "both",
+                      "name": "every turn reaches the book table",
+                      "code": "assert sum(len(d) for d in by_book.drawers.values()) > 0",
+                      "fail_md": "The book table says nobody is reading book 812. A table holds only what the program writes into it: which function does every turn pass through?"
+                    },
+                    {
+                      "id": "kept",
+                      "name": "no turn is lost",
+                      "code": "assert sum(len(d) for d in by_book.drawers.values()) == sum(len(d) for d in history.drawers.values())",
+                      "fail_md": "The book table has fewer rows than the history. Two turns with the same partition key and sort key are one row. Two readers can turn a page of one book in the same second, so the sort key must tell them apart."
+                    },
+                    {
+                      "id": "one",
+                      "name": "who is reading book 812 asks one machine",
+                      "code": "by_book.asks.clear()\nr = by_book.read(20, book=812, **store.NOW)\nassert by_book.asks[-1][\"machines\"] == 1 and len(r) == 20 and all(x[\"book\"] == 812 for x in r)\nassert by_book.asks[-1][\"read\"] <= 20",
+                      "fail_md": "The question should go to one machine and read about 20 rows. It names the book and what the time is now (`hour`, `day`, `month`). Begin the partition key with what it asks about, and sort by `time`."
+                    },
+                    {
+                      "id": "bounded",
+                      "name": "no drawer can grow for ever",
+                      "code": "assert any(c in by_book.partition_key for c in (\"hour\", \"day\", \"month\"))",
+                      "fail_md": "A drawer for each book holds every turn that book ever had, and a popular book never stops. Add a piece of time to the partition key, as you did for the reader."
+                    },
+                    {
+                      "id": "hist",
+                      "name": "the history is unchanged",
+                      "code": "assert history.partition_key == [\"reader\", \"month\"]",
+                      "fail_md": "Leave the history table as it was: reader and month."
+                    }
+                  ],
+                  "errors": [
+                    {
+                      "error": "NameError",
+                      "md": "The second table is called `by_book`. Its method for one row is `by_book.add(turn)`."
+                    },
+                    {
+                      "error": "AttributeError",
+                      "md": "A table takes one row with `by_book.add(turn)`."
+                    },
+                    {
+                      "error": "KeyError",
+                      "md": "Column names are `\"reader\"`, `\"book\"`, `\"time\"`, `\"hour\"`, `\"day\"` and `\"month\"`, in quotes."
+                    }
+                  ]
+                },
+                "hints": [
+                  "Every turn passes through one function. Which tables does it write?",
+                  "The question comes with the book and the current time. Which piece of time, added to the partition key, stops a drawer growing?"
+                ],
+                "solution": "import store\n\nhistory = store.Table(partition_key=[\"reader\", \"month\"],\n                      sort_key=[\"time\"])\nby_book = store.Table(\n    partition_key=[\"book\", \"hour\"],\n    sort_key=[\"time\", \"reader\"],  # two share a second\n)\n\ndef save(turn):\n    history.add(turn)\n    by_book.add(turn)\n\nfor turn in store.one_day():\n    save(turn)\n\nnow = by_book.newest(20, book=812, **store.NOW)\nprint(len(now), \"of the latest turns in book 812\")\nby_book.show_machines(hour=store.NOW[\"hour\"])",
+                "success_md": "Answered from one machine. Before you go on, look at the bars for this hour."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-not-cool-01",
+              "block": {
+                "type": "prose",
+                "title": "A bounded drawer can still be hot",
+                "md": "In the bars for this hour, one machine takes about 10 rows in 100, twice its share. A time piece in the key stopped the book's drawer from growing, as the month did for the reader's. But it shares out nothing: **for the whole of this hour, every turn in book 812 goes to one drawer, on one machine.**\n\nAt real size the numbers are: 30,000 turns in the busiest second, 5 in 100 of them in book 812, so 1,500 writes a second to one drawer. One product, Amazon's DynamoDB, files rows by this same two-part key, and says one partition, a piece of its store on one machine, is designed for at most 1,000 writes a second (of items up to 1 KB). It can spread one busy key over more partitions by itself; other stores may not, so don't count on it. Plan to split that drawer yourself. How, and what it costs, is in *Choosing a shard key and avoiding hot shards*.\n\nSo a partition key has three jobs, worth saying aloud each time you choose one."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-not-cool-11",
+              "block": {
+                "type": "compare",
+                "title": "Three jobs of a partition key",
+                "columns": [
+                  "The job",
+                  "Ask yourself",
+                  "Broken by"
+                ],
+                "rows": [
+                  [
+                    "Be in the question",
+                    "Does the question name all of it?",
+                    "`book`, when the question names a reader"
+                  ],
+                  [
+                    "Spread the writes",
+                    "Do many rows share one value right now?",
+                    "`day`, or a book on television"
+                  ],
+                  [
+                    "Stay bounded",
+                    "Can one value collect rows for ever?",
+                    "`reader` or `book` alone"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-batch-01",
+              "block": {
+                "type": "prose",
+                "title": "Two writes, and the app stops",
+                "md": "`save` now writes twice. If the app stops between the two, one table has the turn and the other doesn't. You have met that gap before.\n\nWhat this kind of store offers is a **batch**: the app hands both writes over together. The store first writes the batch down in a log of its own, so that if something fails halfway it finishes the rest itself. Cassandra calls it a *logged batch*. It costs more than two plain writes.\n\nStep through the picture, and answer when it stops."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-batch-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-wc-batch",
+                "kind": "sequence",
+                "title": "One batch, two tables",
+                "alt": "A sequence. The app hands a batch with both rows to the store, which keeps them in its log. The log writes the history table. Then another app asks the book table for the latest readers, and the reply depends on whether the second write has happened yet. Later the store writes the book table and the next request finds the turn.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "app",
+                      "label": "App"
+                    },
+                    {
+                      "id": "st",
+                      "label": "Store's log"
+                    },
+                    {
+                      "id": "hi",
+                      "label": "History table"
+                    },
+                    {
+                      "id": "bk",
+                      "label": "Book table"
+                    },
+                    {
+                      "id": "rd",
+                      "label": "Other app"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "app",
+                      "to": "st",
+                      "label": "keep both rows"
+                    },
+                    {
+                      "from": "st",
+                      "to": "hi",
+                      "label": "write the turn"
+                    },
+                    {
+                      "from": "rd",
+                      "to": "bk",
+                      "label": "who is reading?"
+                    },
+                    {
+                      "from": "bk",
+                      "to": "rd",
+                      "label": "not there yet",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "st",
+                      "to": "bk",
+                      "label": "write the turn"
+                    },
+                    {
+                      "from": "rd",
+                      "to": "bk",
+                      "label": "who is reading?"
+                    },
+                    {
+                      "from": "bk",
+                      "to": "rd",
+                      "label": "now it is",
+                      "kind": "reply"
+                    }
+                  ]
+                },
+                "start": 1,
+                "pauses": [
+                  {
+                    "before": 3,
+                    "turn": {
+                      "type": "turn",
+                      "id": "tn-batch-between",
+                      "form": "pick",
+                      "prompt_md": "The store has written the history but not yet the book table. Another app asks the book table. What can it see?",
+                      "spec": {
+                        "options": [
+                          {
+                            "id": "a",
+                            "md": "Nothing: the store makes it wait for both writes",
+                            "why_md": "A batch doesn't hold readers back."
+                          },
+                          {
+                            "id": "b",
+                            "md": "Both rows, since a batch puts them in at one instant",
+                            "why_md": "The writes are promised, not made at the same instant."
+                          },
+                          {
+                            "id": "c",
+                            "md": "A table still without this turn, for the moment",
+                            "why_md": "Yes. The second write happens, but a moment later.",
+                            "correct": true
+                          }
+                        ]
+                      },
+                      "explain_md": "A batch promises that both writes happen, not that they appear together. For *who is reading now*, a name a moment late harms nobody. Where it would, keep such rows in one partition, or use a relational database."
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-stay-01",
+              "block": {
+                "type": "prose",
+                "title": "Could Bookbay stay with its table?",
+                "md": "Be fair to the database Bookbay already has. A relational table with an index on (reader, time) is your drawer of sorted turns, on one machine. (MySQL's InnoDB even keeps the table itself in primary-key order.) The newest 50 are a few pages away, with no second table and no months to loop over.\n\nWhat tips it is not the question but two numbers: the writes in your busiest second, against what one machine takes (Bookbay plans on 5,000), and the data you add in a year, against what one machine holds. While both are far smaller, **stay**. Bookbay's history, at 30,000 writes and 31.5 TB a year (*NoSQL and the BASE trade-off*), is past both.\n\nNow ask what happens next month, when somebody wants something nobody planned: the table compares the two. A wide-column store wants questions you know, and writing that is large. Orders arrive at 8 a second, change with stock in one transaction and are asked in many ways, so they stay."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-stay-11",
+              "block": {
+                "type": "compare",
+                "title": "A new question: \"Which books were read most in March?\"",
+                "columns": [
+                  "",
+                  "Relational database",
+                  "Wide-column store"
+                ],
+                "rows": [
+                  [
+                    "First",
+                    "write a query",
+                    "design a table for it"
+                  ],
+                  [
+                    "Then",
+                    "perhaps add an index",
+                    "write it, and copy in the old turns once"
+                  ],
+                  [
+                    "Cost",
+                    "one slow query until indexed",
+                    "one more write on every turn"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-design-01",
+              "block": {
+                "type": "prose",
+                "title": "Design one: a country's tolls",
+                "md": "Now design a table of your own. Fellgate collects road tolls for a whole country. Every time a car passes a toll point, a row is written: number plate, toll point, time, charge. There are 40,000,000 passes a day.\n\nDrivers open the app all day to see **their car's passes this month**, newest first, to check a bill. The table shows a few rows as they arrive. Paper and pen first."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-design-11",
+              "block": {
+                "type": "compare",
+                "title": "Rows as they arrive at Fellgate",
+                "columns": [
+                  "Plate",
+                  "Toll point",
+                  "Time",
+                  "Charge"
+                ],
+                "rows": [
+                  [
+                    "KA05 4471",
+                    "P7",
+                    "09:14:02",
+                    "85"
+                  ],
+                  [
+                    "DL8C 2290",
+                    "P7",
+                    "09:14:02",
+                    "85"
+                  ],
+                  [
+                    "KA05 4471",
+                    "P12",
+                    "09:47:55",
+                    "60"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-design-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-fellgate",
+                "form": "open",
+                "prompt_md": "Give the partition key and the sort key, say why, and name one question your table can't answer well.",
+                "spec": {
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "The plate is in the partition key, because the driver's question brings it."
+                    },
+                    {
+                      "id": "r2",
+                      "md": "The month is in the key too, so a car's drawer stops growing."
+                    },
+                    {
+                      "id": "r3",
+                      "md": "Rows are sorted by time, newest at one end."
+                    },
+                    {
+                      "id": "r4",
+                      "md": "A question it can't answer: one that names no plate, such as a toll point's cars."
+                    },
+                    {
+                      "id": "r5",
+                      "md": "Says a relational table could do while one machine carries the load."
+                    }
+                  ],
+                  "model_md": "Partition key: the number plate and the month. Sort key: the time of the pass; one car can't be at two points in one second, so no pass replaces another. A driver's question names both parts, so one machine reads one short run, and a car's drawer holds at most a month. Plates are many, so the writes spread. It can't answer *which cars passed toll point 7 yesterday*, since that names no plate: every machine would be asked. And 40 million a day is about 460 a second: a relational table with an index on (plate, time) could carry that for a while, so choose this store when the load outgrows it.",
+                  "pushback": {
+                    "md": "The police want the cars that passed one toll point between 5 and 6 pm. What would you build, and what must you keep an eye on?",
+                    "model_md": "A second table written from the same place: partition key the toll point and the hour, sorted by time **and plate**, since two cars in two lanes can pass in one second and time alone would replace one. One drawer holds an hour, so it stays bounded. It costs a second write on every pass, a batch or a repair for a gap, and a busy toll point can make one drawer hot."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-card-01",
+              "block": {
+                "type": "prose",
+                "title": "The card you keep",
+                "md": "Bookbay's card gains a row, and the history now has its home: a table filed by reader and month, sorted by time. The readers of a book are a second table, filed by book and hour, written by the same program."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-card-11",
+              "block": {
+                "type": "compare",
+                "title": "Bookbay's card",
+                "columns": [
+                  "Data",
+                  "What is asked",
+                  "How often",
+                  "What you hold"
+                ],
+                "rows": [
+                  [
+                    "Page turns (**filled today**)",
+                    "this reader's last pages",
+                    "written 5,000 a second (30,000 busiest)",
+                    "the reader's number"
+                  ],
+                  [
+                    "Readers now (**new**)",
+                    "latest turns in this book",
+                    "written with every turn, asked now and then",
+                    "the book's number and the time"
+                  ],
+                  [
+                    "Latest page",
+                    "where this reader was in this book",
+                    "written about 5,000 a second (30,000 busiest), read when a book opens",
+                    "the reader's and the book's numbers"
+                  ],
+                  [
+                    "Basket",
+                    "this reader's basket, to show or change",
+                    "a few times in a visit (once a night, with no key: which baskets hold a book)",
+                    "the reader's number"
+                  ],
+                  [
+                    "Book page",
+                    "this book's page; the books of one author",
+                    "read 100 times a second for a hit; a new review now and then",
+                    "the book's number; the author's number"
+                  ],
+                  [
+                    "E-book files",
+                    "?",
+                    "?",
+                    "?"
+                  ],
+                  [
+                    "Orders and payments",
+                    "?",
+                    "?",
+                    "?"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-card-12",
+              "block": {
+                "type": "prose",
+                "md": "Read the first two rows across. Same facts, two questions, two tables. And notice what none of these stores is for: Bookbay also sells e-books of about 5 MB each. A file is not rows at all, with no columns to sort by. Next: *Object storage for files and media*."
               }
             },
             {
               "id": "blk-sd-wide-column-store-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "Which key puts a chat's messages together, and which key puts them in time order?",
+                "ask": "Given a question, how do you choose the key, and what can't it answer?",
                 "points": [
-                  "The partition key decides which servers hold a row; rows sharing it stay together.",
-                  "The clustering key sorts rows inside a partition, so a range read there is fast.",
-                  "Give each query shape its own table; copy the data when a new question needs a new key."
+                  "Design the table from the question. The partition key puts rows together on one machine; the sort key orders them, and the two name a row.",
+                  "The question must name the whole partition key, and that key must spread the writes and stay bounded.",
+                  "Another question needs a second table, which your program keeps the same."
                 ],
-                "pitfall": "Do not plan queries on columns outside the key. They are slow or refused, so each query shape needs its own table."
+                "pitfall": "Expecting one table to answer every question."
               }
             },
             {
@@ -794,8 +2573,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "When one partition grows without end",
-                "md": "A group chat keeps 1,000 messages a day for 5 years, about 200 bytes each. That is 1,000 × 365 × 5 = 1,825,000 messages, and 1,825,000 × 200 bytes is about 365 MB in one partition. That is a rough figure, but it is large for one partition. A common fix is to add a time bucket to the partition key, such as the month, so each partition stays bounded. The query then reads one bucket, or a few in turn, instead of one huge partition."
+                "title": "The same table written in Cassandra (not run here)",
+                "md": "Cassandra writes a table with its two-part key like this. We have not run it; the lesson's `store.py` is a toy.\n\n```text\nCREATE TABLE history (\n  reader_id int, month text, turned_at timestamp,\n  book_id int, page int,\n  PRIMARY KEY ((reader_id, month), turned_at)\n) WITH CLUSTERING ORDER BY (turned_at DESC);\n\nCREATE TABLE readers_by_book (\n  book_id int, hour text, turned_at timestamp,\n  reader_id int, page int,\n  PRIMARY KEY ((book_id, hour), turned_at, reader_id)\n);\n```\n\nThe inner brackets are the partition key. What follows is the sort key, which Cassandra calls **clustering columns**. In the second table `reader_id` ends it, so two readers in one moment stay two rows. Writing a row whose whole key is already there updates it: Cassandra does not check first."
               }
             },
             {
@@ -803,8 +2582,35 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "The interview angle",
-                "md": "For 1 million writes per second, one SQL leader takes every write, so it becomes the limit. A wide-column store spreads writes across servers by partition key. Say what you give up: joins, ad hoc queries on non-key columns and multi-record transactions. Then state the query shapes first and design the keys from them. Bigtable and HBase sort rows by a single row key; the idea of keeping related rows together and sorted is the same."
+                "title": "Reading without the partition key",
+                "md": "Cassandra refuses a query that doesn't name the partition key, unless you add `ALLOW FILTERING`, which its documentation calls an explicit full scan."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "How big a partition may be",
+                "md": "Cassandra has a hard limit of 2 billion cells in one partition, and its documentation warns that trouble comes long before that. Choose your own much lower limit from what one machine handles comfortably."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-deeper4-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Batches in Cassandra",
+                "md": "A logged batch ensures its writes eventually all complete, or none will. Writes in one partition are isolated from readers; writes across partitions are not, and atomicity across partitions costs performance."
+              }
+            },
+            {
+              "id": "blk-sd-wide-column-store-deeper5-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Writing only if nothing changed",
+                "md": "For a change that must not overwrite another, as in *Key-value stores*, Cassandra offers conditional writes. They use a more costly agreement between machines, and its documentation says to use them sparingly."
               }
             }
           ]
