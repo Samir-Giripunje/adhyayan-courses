@@ -1,23 +1,24 @@
 {
   "schema": "adhy.topic/2",
   "id": "sd-consensus",
-  "version": 1,
+  "version": 2,
   "title": "Consensus in one idea: Raft and coordination services",
   "size": "standard",
-  "est_min": 20,
+  "est_min": 16,
   "kcs": [
     {
       "id": "kc-consensus-def",
-      "version": 1,
-      "statement": "Consensus algorithms such as Raft and Paxos let a cluster agree on a value or log order; a cluster of 2f+1 nodes tolerates f failures, so 5 nodes survive 2."
+      "version": 2,
+      "statement": "Consensus lets several machines agree on one ordered list of changes while some of them are down. A change counts once a majority has it, so a cluster of five carries on with two down."
     },
     {
       "id": "kc-consensus-use",
-      "version": 1,
-      "statement": "Designs rarely implement consensus directly; they use a coordination service built on it, such as ZooKeeper or etcd, for leader election, locks and configuration."
+      "version": 2,
+      "statement": "Designs seldom write consensus themselves; they use a coordination service built on it, for a lease with a growing number, small settings and the list of who is alive, not as their database."
     }
   ],
   "mode_hint": "quiz",
+  "mode": "quiz",
   "requires": [
     "sd-leader-election",
     "sd-quorum"
@@ -30,6 +31,7 @@
   "introduces": [
     "consensus",
     "raft",
+    "term",
     "coordination service"
   ],
   "uses": [
@@ -37,6 +39,809 @@
     "quorum",
     "split brain",
     "network partition"
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-consensus-more-is-faster",
+      "statement": "More machines make a consensus cluster faster.",
+      "tags": [
+        "kc-consensus-def"
+      ]
+    },
+    {
+      "id": "mc-consensus-always-up",
+      "statement": "A consensus cluster keeps accepting changes whatever fails.",
+      "tags": [
+        "kc-consensus-def"
+      ]
+    },
+    {
+      "id": "mc-consensus-as-database",
+      "statement": "A coordination service is a good home for the application's own data.",
+      "tags": [
+        "kc-consensus-use"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "raft",
+      "md": "A way of reaching consensus that was made to be easy to follow: a leader for each term, and a change counts when a majority has it."
+    },
+    {
+      "term": "consensus",
+      "md": "Several machines agreeing on one ordered list of changes, even while some are down."
+    },
+    {
+      "term": "term",
+      "md": "A numbered period with at most one leader. The number only grows."
+    },
+    {
+      "term": "coordination service",
+      "md": "A small agreed store, built on consensus, for leases, settings and liveness."
+    }
+  ],
+  "format": "clear-explanation",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-quorum",
+      "form": "pick",
+      "prompt_md": "In *Quorum reads and writes: R + W > N*, what does R + W > N make sure of?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Every save is put in one order on every copy",
+            "why_md": "Nothing orders two saves that arrive together."
+          },
+          {
+            "id": "b",
+            "md": "A read meets at least one copy that has the save",
+            "why_md": "Yes. The two groups share a copy.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "A save that failed is taken back everywhere",
+            "why_md": "A copy that got it keeps it."
+          }
+        ]
+      },
+      "explain_md": "The groups overlap; that is all."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-token",
+      "form": "pick",
+      "prompt_md": "In *Leader election, split brain and fencing*, what does the table being written to do with a token?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Refuses a number smaller than one it has seen",
+            "why_md": "Yes. So an old holder that wakes up is turned away.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "Gives each new holder its number",
+            "why_md": "The holder's lease gives the number; the table checks it."
+          },
+          {
+            "id": "c",
+            "md": "Tells the old holder that it has lost the lease",
+            "why_md": "Nothing tells it. It is refused when it writes."
+          }
+        ]
+      },
+      "explain_md": "The thing written to checks the number."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-the-number-came-back",
+      "title": "Number 8, given out twice",
+      "md": "*Leader election, split brain and fencing* warned you: a lease kept in a database whose follower copies it a moment later can hand a number out twice. At 02:00:00 machine B takes the payouts job's lease, and the token goes from 7 to 8. The leader database dies before the follower has copied that. (Every figure here is invented.)",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "What the lease row says",
+          "columns": [
+            "",
+            "Holder",
+            "Token"
+          ],
+          "rows": [
+            [
+              "The database's old leader, at 02:00:00",
+              "machine B",
+              "8"
+            ],
+            [
+              "The new leader, a moment later",
+              "machine A (lease ended)",
+              "7"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Now machine C asks. The new leader says the lease is free, so C gets number **8**. B has 8 too and still thinks it is in charge, and the table being written to lets an equal number pass (`token <= ?`). **The fence is only as good as the numbers.**\n\nWaiting for the follower before saying *taken* mends this, but then a slow or dead follower stops every lease. What we need is several machines that **agree** on every change, even when some are down."
+        }
+      ]
+    },
+    {
+      "id": "s-copies-are-not-enough",
+      "title": "Copies alone don't agree",
+      "introduces": [
+        "consensus",
+        "raft"
+      ],
+      "md": "Why not keep the row in three copies, save to two and read from two? R + W > N makes a read meet a save. It does not make two saves happen in one order, as you saw when two devices saved Nia's page at almost the same moment. A lease needs something a save cannot give: **\"is it free? then it is mine\"**, decided once, and seen the same by everyone.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Two kinds of agreement",
+          "columns": [
+            "",
+            "Quorum copies",
+            "What a lease needs"
+          ],
+          "rows": [
+            [
+              "Each machine stores",
+              "what it happens to be sent",
+              "the same changes, in the same order"
+            ],
+            [
+              "Two who ask at once",
+              "both can be told yes",
+              "one is first, the other is refused"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Getting several machines to agree on one ordered list of changes, even while some are down, is called **consensus**. *Quorum reads and writes: R + W > N* left this as the harder problem. There is one well known way that is made to be followed by people, called **Raft**, and this lesson follows it with five machines and no boss."
+        }
+      ]
+    },
+    {
+      "id": "s-two-majorities",
+      "title": "The one sentence that carries it",
+      "md": "Five machines, and two decisions, **A** and **B**. A machine that takes part in a decision knows of it, so it can refuse another that clashes. A **majority** is three or more of the five.\n\nTry to keep A and B apart, so that no machine hears of both. Step through: first each decision takes only two machines, then three.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-two-decisions",
+          "kind": "flow",
+          "title": "Which machines each decision takes",
+          "alt": "Decision A takes machines 1 and 2 and decision B takes machines 4 and 5, so they share none. Then each needs a third machine, and A takes machine 3.",
+          "spec": {
+            "nodes": [
+              {
+                "id": "a",
+                "label": "Decision A",
+                "shape": "pill"
+              },
+              {
+                "id": "b",
+                "label": "Decision B",
+                "shape": "pill"
+              },
+              {
+                "id": "m1",
+                "label": "Machine 1"
+              },
+              {
+                "id": "m2",
+                "label": "Machine 2"
+              },
+              {
+                "id": "m3",
+                "label": "Machine 3"
+              },
+              {
+                "id": "m4",
+                "label": "Machine 4"
+              },
+              {
+                "id": "m5",
+                "label": "Machine 5"
+              }
+            ],
+            "edges": [
+              {
+                "from": "a",
+                "to": "m1"
+              },
+              {
+                "from": "a",
+                "to": "m2"
+              },
+              {
+                "from": "b",
+                "to": "m4"
+              },
+              {
+                "from": "b",
+                "to": "m5"
+              },
+              {
+                "from": "a",
+                "to": "m3"
+              },
+              {
+                "from": "b",
+                "to": "m3"
+              }
+            ]
+          },
+          "start": 1,
+          "pauses": [
+            {
+              "before": 5,
+              "note_md": "Two each, and no machine is in both. **Two decisions of two can miss each other.** Now make each of them three: A takes a third first."
+            },
+            {
+              "before": 6,
+              "turn": {
+                "type": "turn",
+                "id": "tn-keep-apart",
+                "form": "pick",
+                "prompt_md": "A has 1, 2 and 3. B has 4 and 5 and needs a third. Which one keeps B apart from A?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Machine 1, the farthest from B's pair",
+                      "why_md": "1 took part in A, so it knows of A."
+                    },
+                    {
+                      "id": "b",
+                      "md": "None: all three left are in A",
+                      "why_md": "Yes. Only 1, 2 and 3 are left, and each of them took part in A.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Machine 2, which joined A early on",
+                      "why_md": "2 took part in A, so it knows of A."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Machine 3, which joined A after those",
+                      "why_md": "3 took part in A too, so it knows of A."
+                    }
+                  ]
+                },
+                "explain_md": "Three and three make six, and there are only five. So **any two majorities share at least one machine**, and that one knows of both. All that follows uses this twice."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-a-leader-per-term",
+      "title": "One leader in each term",
+      "introduces": [
+        "term"
+      ],
+      "md": "Raft gives the five one **leader** at a time, which puts changes in order. Time is cut into **terms**, numbered 1, 2, 3 and so on. The number only goes up, the same idea as the fencing number.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Terms, one after another",
+          "columns": [
+            "Term",
+            "Leader",
+            "How it ended"
+          ],
+          "rows": [
+            [
+              "7",
+              "machine 2",
+              "machine 2 died"
+            ],
+            [
+              "8",
+              "nobody",
+              "nobody was elected"
+            ],
+            [
+              "9",
+              "machine 4",
+              "it is still leading"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "The leader sends the others a small *still here* message all the time, a **heartbeat**. A machine that hears none for a while guesses that the leader is gone. It waits a **random** time, moves to the next term, and asks the others to vote for it. A machine votes **at most once in each term**, for the first that asks (and, as you will see, only if that one is not behind). Three votes out of five, counting its own, make a leader.\n\nThat one vote per term is why there can't be two leaders in a term: each would need three votes, and the two groups of three share a machine that voted only once.\n\n*Why the random wait?* If every follower woke at the same instant, they would all ask at once, each voting for itself, and nobody would get three. Different waits make it likely that one machine asks first and wins before the others wake."
+        }
+      ]
+    },
+    {
+      "id": "s-one-election",
+      "title": "Follow one election",
+      "md": "Machine 1 led term 3, and it has died. Machines 3 and 5 wake at almost the same moment. Each also asks the other two, who say no because they have voted; the picture leaves those out. Step through, and see why term 4 ends with no leader.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-election",
+          "kind": "sequence",
+          "title": "Two ask at once",
+          "alt": "Machines 2 to 5, after machine 1 has died. Machines 3 and 5 ask for votes for term 4, and the picture follows what happens.",
+          "spec": {
+            "participants": [
+              {
+                "id": "m2",
+                "label": "Machine 2"
+              },
+              {
+                "id": "m3",
+                "label": "Machine 3"
+              },
+              {
+                "id": "m4",
+                "label": "Machine 4"
+              },
+              {
+                "id": "m5",
+                "label": "Machine 5"
+              }
+            ],
+            "messages": [
+              {
+                "from": "m3",
+                "to": "m2",
+                "label": "vote me, term 4"
+              },
+              {
+                "from": "m5",
+                "to": "m4",
+                "label": "vote me, term 4"
+              },
+              {
+                "from": "m2",
+                "to": "m3",
+                "label": "yes",
+                "kind": "reply"
+              },
+              {
+                "from": "m4",
+                "to": "m5",
+                "label": "yes",
+                "kind": "reply"
+              },
+              {
+                "from": "m3",
+                "label": "2 each: no leader",
+                "kind": "note"
+              },
+              {
+                "from": "m3",
+                "to": "m4",
+                "label": "vote me, term 5"
+              },
+              {
+                "from": "m4",
+                "to": "m3",
+                "label": "yes",
+                "kind": "reply"
+              },
+              {
+                "from": "m3",
+                "to": "m2",
+                "label": "vote me, term 5"
+              },
+              {
+                "from": "m2",
+                "to": "m3",
+                "label": "yes",
+                "kind": "reply"
+              },
+              {
+                "from": "m3",
+                "label": "3 votes of 5: leader",
+                "kind": "note"
+              }
+            ]
+          },
+          "start": 1,
+          "pauses": [
+            {
+              "before": 7,
+              "turn": {
+                "type": "turn",
+                "id": "tn-vote-again",
+                "form": "pick",
+                "prompt_md": "Machine 3 waits and asks again, now for term 5. Machine 4 voted for machine 5 in term 4. What can it answer?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "No, because its one vote has been spent",
+                      "why_md": "That vote was for term 4 only."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Yes, because term 5 has a new vote of its own",
+                      "why_md": "Yes. One vote per term, not one for ever.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "No, until machine 5 says it has given up",
+                      "why_md": "Nobody has to ask 5. A new term starts fresh."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Yes, but only if machine 5 agrees to it",
+                      "why_md": "Machines don't need each other's permission to vote."
+                    }
+                  ]
+                },
+                "explain_md": "A higher term is a new election."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-when-a-change-counts",
+      "title": "A change counts when three have it",
+      "md": "Machine 3 leads term 5. A program asks it to record *the lease: machine B, number 8*. Machine 3 writes it in its own list, sends it to the others, and waits until **two of them** have it too. With its own that is three of five. Only then does it answer *done*. Then machine 3 dies.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Who has the change, when machine 3 dies",
+          "columns": [
+            "Machine",
+            "State",
+            "Has number 8?"
+          ],
+          "rows": [
+            [
+              "1",
+              "still dead",
+              "no"
+            ],
+            [
+              "2",
+              "alive",
+              "yes"
+            ],
+            [
+              "3",
+              "just died",
+              "yes"
+            ],
+            [
+              "4",
+              "alive",
+              "yes"
+            ],
+            [
+              "5",
+              "alive",
+              "no"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Could the next leader forget number 8 and hand it out again? Only 2, 4 and 5 are alive, so a winner needs all three votes, its own included. A machine refuses to vote for one whose list is **behind** its own (the Raft paper: *\"the voter denies its vote if its own log is more up-to-date than that of the candidate\"*). So 2 and 4 turn 5 down, and the new leader is 2 or 4, which has number 8.\n\nThis is the general case too. A counted change sits on three machines, an election needs three, so at least one voter has it, and that voter won't elect anyone who lacks it. **So a counted change is never lost, and number 8 is never given twice.** Two dead of five is as many as this can take."
+        }
+      ]
+    },
+    {
+      "id": "s-the-leader-on-the-wrong-side",
+      "title": "The old leader doesn't know",
+      "md": "Another day all five are up, machine 3 leads term 5, and a link breaks. Machines 2 and 3 can reach each other and nobody else. Machines 1, 4 and 5 can do the same on their side. The three elect machine 4, for term 6. Machine 3 has heard nothing, and still believes it leads.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-broken-link",
+          "kind": "architecture",
+          "title": "The link between them breaks",
+          "alt": "Machines 1, 4 and 5 can reach each other, and machines 2 and 3 can reach each other. The link between the two groups is broken. Machine 4 leads term 6 and machine 3 believes it leads term 5.",
+          "spec": {
+            "nodes": [
+              {
+                "id": "m1",
+                "type": "server",
+                "label": "Machine 1"
+              },
+              {
+                "id": "m5",
+                "type": "server",
+                "label": "Machine 5"
+              },
+              {
+                "id": "m4",
+                "type": "server",
+                "label": "Machine 4",
+                "sub": "leads term 6"
+              },
+              {
+                "id": "m3",
+                "type": "server",
+                "label": "Machine 3",
+                "sub": "leads term 5"
+              },
+              {
+                "id": "m2",
+                "type": "server",
+                "label": "Machine 2"
+              }
+            ],
+            "edges": [
+              {
+                "from": "m1",
+                "to": "m4",
+                "dir": "none"
+              },
+              {
+                "from": "m5",
+                "to": "m4",
+                "dir": "none"
+              },
+              {
+                "from": "m3",
+                "to": "m2",
+                "dir": "none"
+              },
+              {
+                "from": "m4",
+                "to": "m3",
+                "dir": "none",
+                "async": true,
+                "label": "link broken"
+              }
+            ],
+            "zones": [
+              {
+                "label": "Three machines",
+                "nodes": [
+                  "m1",
+                  "m4",
+                  "m5"
+                ]
+              },
+              {
+                "label": "Two machines",
+                "nodes": [
+                  "m2",
+                  "m3"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-old-leader-write",
+        "form": "pick",
+        "prompt_md": "A program on machine 3's side asks it to record a new lease for machine C. What happens to that change?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "It counts, since machine 3 is a leader and 2 agrees",
+              "why_md": "Two of five is short of a majority."
+            },
+            {
+              "id": "b",
+              "md": "It never counts, and is dropped when the link mends",
+              "why_md": "Yes. Only two machines have it, and 3 can't say done.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "It counts later, added after the new leader's changes",
+              "why_md": "Nothing carries it over. Machine 4 never had it."
+            },
+            {
+              "id": "d",
+              "md": "Machine 2 passes it across to machine 4's side",
+              "why_md": "The link is broken, so nothing crosses."
+            }
+          ]
+        },
+        "explain_md": "No majority, no change."
+      },
+      "after_md": "**It never counts.** Machine 3 has only itself and 2, so it can't answer *done*, and the program waits and gives up. It has had no answer, and no answer is not a no: it can't know whether the change counted, so it has to ask again, with the same request, on the side with three. If the break lies between them, that must wait until the link mends. When the link mends, machine 3 hears of **term 6**, which is higher than its own, steps down, and makes its list match machine 4's, dropping the change it could not count.\n\nSo one side keeps working, the one with a majority, and the other can only wait. A side of two can't agree on anything, which is the price of never having two answers."
+    },
+    {
+      "id": "s-why-five",
+      "title": "Five, not four, and what it costs",
+      "md": "How many machines should agree? The sum is the whole argument.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Majorities and how many may be down",
+          "columns": [
+            "Machines",
+            "A majority is",
+            "May be down"
+          ],
+          "rows": [
+            [
+              "3",
+              "2",
+              "1"
+            ],
+            [
+              "4",
+              "3",
+              "1"
+            ],
+            [
+              "5",
+              "3",
+              "2"
+            ],
+            [
+              "6",
+              "4",
+              "2"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "A fourth machine buys nothing: it raises what a majority is and still tolerates one. So clusters have odd numbers, usually three or five. Where they stand matters too. With two sites, one holds three of the five, and losing that site stops everything. With three sites, holding two, two and one, losing any one site leaves at least three.\n\n**The price is waiting.** Every change waits until a majority has it. If the nearest two other machines are in the same datacenter, a round trip is about 0.5 ms; if they are across an ocean, about 150 ms. And more machines mean more copies to send. The etcd documentation says it in one line: *\"Although larger clusters provide better fault tolerance, the write performance suffers\"*."
+        }
+      ]
+    },
+    {
+      "id": "s-a-coordination-service",
+      "title": "You choose one; you don't write it",
+      "introduces": [
+        "coordination service"
+      ],
+      "md": "Raft is not something you write. You run a **coordination service** that already does it, such as **etcd**: three or five machines that offer a small store whose every change is agreed.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "What you ask such a service for",
+          "columns": [
+            "You ask for",
+            "What you get",
+            "Where you met it"
+          ],
+          "rows": [
+            [
+              "a lock that expires",
+              "a lease with a number that only grows",
+              "the payouts job"
+            ],
+            [
+              "a small setting",
+              "the same value for every reader",
+              "switching a feature off everywhere"
+            ],
+            [
+              "who is alive",
+              "a list that entries leave when they stop renewing",
+              "*Service discovery and registries*"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "For a lease, etcd's own documentation says that *\"a lease expires if the etcd cluster does not receive a keepAlive within a given TTL period\"*, and its *\"distributed shared locks use the creation revision\"*, a number that only grows. That is your lease and your token, now kept by machines that agree.\n\nIt is **not** your database, and not something to ask once per page view: each change waits for a majority. Orders, books and counts of requests stay where they are. A rate limiter that agreed on every request this way would make every request wait.\n\nIt is also how copies keep a number in step, as *Rate limiting: why and where* promised: one leader puts the changes in order, and each counts when a majority has it.\n\nFive machines can now agree who is in charge. Nobody outside them can tell whether readers are being served. How you would find out is where *SLAs, SLOs, SLIs and error budgets* begins."
+        }
+      ]
+    }
+  ],
+  "recap": {
+    "ask": "Five machines, two of them cut off. What makes sure that two clashing decisions can't both be taken?",
+    "points": [
+      "Any two majorities of the same machines share one, so a decision that needs a majority is seen by the next.",
+      "A leader for each term; one vote per term; a change counts when a majority has it; a behind machine can't win.",
+      "You use a coordination service for leases, settings and who is alive, not for your data or for every request."
+    ],
+    "pitfall": "Thinking more machines make it faster, or that it stays available without a majority."
+  },
+  "deeper": [
+    {
+      "title": "Reading can be old",
+      "md": "A leader cut off from the others may not know it has been replaced, and its answer may be stale. A careful system has it check with a majority before answering a read, which costs a round trip."
+    },
+    {
+      "title": "Paxos",
+      "md": "Paxos is the older protocol for the same problem and is well known in research and in some products. Raft was designed to be easier to follow. You are asked about the idea, rarely the steps of either."
+    }
+  ],
+  "exit_ticket": [
+    "sd-consensus/exit-1",
+    "sd-consensus/exit-2"
+  ],
+  "depth_threads": [],
+  "anticipated_doubts": [
+    {
+      "id": "d-consensus-even",
+      "beat": "b-lesson",
+      "question": "Why not use four machines instead of five?",
+      "match": [
+        "four machines",
+        "even number",
+        "why odd"
+      ],
+      "answer_md": "A majority of four is three, so only one may be down, the same as with three machines. A fourth costs more copies and tolerates nothing extra.",
+      "deeper_md": "Count the majority first, and then what is left over.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "Four is three with extra cost",
+        "md": "Three machines need two, so one may be down. Four need three, so again only one may be down.",
+        "verify": {
+          "id": "q-br-consensus-even",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-consensus-def"
+          ],
+          "prompt_md": "How many of six machines may be down?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Three",
+              "why_md": "Three left out of six is not more than half."
+            },
+            {
+              "id": "b",
+              "md": "Two",
+              "why_md": "Right. A majority of six is four.",
+              "correct": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-consensus-paxos",
+      "beat": "b-lesson",
+      "question": "Is Raft the same as Paxos?",
+      "match": [
+        "paxos",
+        "raft or paxos"
+      ],
+      "answer_md": "They solve the same problem, getting machines to agree on an ordered list of changes. Raft was designed to be easier to follow.",
+      "deeper_md": "Interviewers ask for the idea, rarely the steps of either.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Two ways, one promise",
+        "md": "Both promise that what a majority has agreed stays agreed. They differ in how the steps are laid out.",
+        "verify": {
+          "id": "q-br-consensus-paxos",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-consensus-def"
+          ],
+          "prompt_md": "What do Raft and Paxos both rely on?",
+          "options": [
+            {
+              "id": "a",
+              "md": "All machines being up",
+              "why_md": "Both go on while a majority is up."
+            },
+            {
+              "id": "b",
+              "md": "Any two majorities sharing a machine",
+              "why_md": "Right. That is what carries a decision forward.",
+              "correct": true
+            }
+          ]
+        }
+      }
+    }
   ],
   "problem_ideas": [
     "How many node failures does a 3-node etcd cluster tolerate? A 4-node one?",
@@ -56,5 +861,773 @@
       "entry": "examples-15/apache-zookeeper"
     }
   ],
-  "status": "stub"
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "sd-u22-build-theory",
+    "note": "Rebuilt as a screen lesson from the adopted design and the build notes. The first-pass stub is retired."
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Consensus in one idea: Raft and coordination services",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Consensus in one idea: Raft and coordination services",
+          "kcs": [
+            "kc-consensus-def",
+            "kc-consensus-use"
+          ],
+          "est_minutes": 13,
+          "blocks": [
+            {
+              "id": "blk-sd-consensus-recall-01",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-quorum",
+                "form": "pick",
+                "prompt_md": "In *Quorum reads and writes: R + W > N*, what does R + W > N make sure of?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Every save is put in one order on every copy",
+                      "why_md": "Nothing orders two saves that arrive together."
+                    },
+                    {
+                      "id": "b",
+                      "md": "A read meets at least one copy that has the save",
+                      "why_md": "Yes. The two groups share a copy.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "A save that failed is taken back everywhere",
+                      "why_md": "A copy that got it keeps it."
+                    }
+                  ]
+                },
+                "explain_md": "The groups overlap; that is all."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-token",
+                "form": "pick",
+                "prompt_md": "In *Leader election, split brain and fencing*, what does the table being written to do with a token?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Refuses a number smaller than one it has seen",
+                      "why_md": "Yes. So an old holder that wakes up is turned away.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Gives each new holder its number",
+                      "why_md": "The holder's lease gives the number; the table checks it."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Tells the old holder that it has lost the lease",
+                      "why_md": "Nothing tells it. It is refused when it writes."
+                    }
+                  ]
+                },
+                "explain_md": "The thing written to checks the number."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-the-number-came-back-01",
+              "block": {
+                "type": "prose",
+                "title": "Number 8, given out twice",
+                "md": "*Leader election, split brain and fencing* warned you: a lease kept in a database whose follower copies it a moment later can hand a number out twice. At 02:00:00 machine B takes the payouts job's lease, and the token goes from 7 to 8. The leader database dies before the follower has copied that. (Every figure here is invented.)"
+              }
+            },
+            {
+              "id": "blk-sd-consensus-the-number-came-back-11",
+              "block": {
+                "type": "compare",
+                "title": "What the lease row says",
+                "columns": [
+                  "",
+                  "Holder",
+                  "Token"
+                ],
+                "rows": [
+                  [
+                    "The database's old leader, at 02:00:00",
+                    "machine B",
+                    "8"
+                  ],
+                  [
+                    "The new leader, a moment later",
+                    "machine A (lease ended)",
+                    "7"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-consensus-the-number-came-back-12",
+              "block": {
+                "type": "prose",
+                "md": "Now machine C asks. The new leader says the lease is free, so C gets number **8**. B has 8 too and still thinks it is in charge, and the table being written to lets an equal number pass (`token <= ?`). **The fence is only as good as the numbers.**\n\nWaiting for the follower before saying *taken* mends this, but then a slow or dead follower stops every lease. What we need is several machines that **agree** on every change, even when some are down."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-copies-are-not-enough-01",
+              "block": {
+                "type": "prose",
+                "title": "Copies alone don't agree",
+                "md": "Why not keep the row in three copies, save to two and read from two? R + W > N makes a read meet a save. It does not make two saves happen in one order, as you saw when two devices saved Nia's page at almost the same moment. A lease needs something a save cannot give: **\"is it free? then it is mine\"**, decided once, and seen the same by everyone."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-copies-are-not-enough-11",
+              "block": {
+                "type": "compare",
+                "title": "Two kinds of agreement",
+                "columns": [
+                  "",
+                  "Quorum copies",
+                  "What a lease needs"
+                ],
+                "rows": [
+                  [
+                    "Each machine stores",
+                    "what it happens to be sent",
+                    "the same changes, in the same order"
+                  ],
+                  [
+                    "Two who ask at once",
+                    "both can be told yes",
+                    "one is first, the other is refused"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-consensus-copies-are-not-enough-12",
+              "block": {
+                "type": "prose",
+                "md": "Getting several machines to agree on one ordered list of changes, even while some are down, is called **consensus**. *Quorum reads and writes: R + W > N* left this as the harder problem. There is one well known way that is made to be followed by people, called **Raft**, and this lesson follows it with five machines and no boss."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-two-majorities-01",
+              "block": {
+                "type": "prose",
+                "title": "The one sentence that carries it",
+                "md": "Five machines, and two decisions, **A** and **B**. A machine that takes part in a decision knows of it, so it can refuse another that clashes. A **majority** is three or more of the five.\n\nTry to keep A and B apart, so that no machine hears of both. Step through: first each decision takes only two machines, then three."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-two-majorities-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-two-decisions",
+                "kind": "flow",
+                "title": "Which machines each decision takes",
+                "alt": "Decision A takes machines 1 and 2 and decision B takes machines 4 and 5, so they share none. Then each needs a third machine, and A takes machine 3.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "a",
+                      "label": "Decision A",
+                      "shape": "pill"
+                    },
+                    {
+                      "id": "b",
+                      "label": "Decision B",
+                      "shape": "pill"
+                    },
+                    {
+                      "id": "m1",
+                      "label": "Machine 1"
+                    },
+                    {
+                      "id": "m2",
+                      "label": "Machine 2"
+                    },
+                    {
+                      "id": "m3",
+                      "label": "Machine 3"
+                    },
+                    {
+                      "id": "m4",
+                      "label": "Machine 4"
+                    },
+                    {
+                      "id": "m5",
+                      "label": "Machine 5"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "a",
+                      "to": "m1"
+                    },
+                    {
+                      "from": "a",
+                      "to": "m2"
+                    },
+                    {
+                      "from": "b",
+                      "to": "m4"
+                    },
+                    {
+                      "from": "b",
+                      "to": "m5"
+                    },
+                    {
+                      "from": "a",
+                      "to": "m3"
+                    },
+                    {
+                      "from": "b",
+                      "to": "m3"
+                    }
+                  ]
+                },
+                "start": 1,
+                "pauses": [
+                  {
+                    "before": 5,
+                    "note_md": "Two each, and no machine is in both. **Two decisions of two can miss each other.** Now make each of them three: A takes a third first."
+                  },
+                  {
+                    "before": 6,
+                    "turn": {
+                      "type": "turn",
+                      "id": "tn-keep-apart",
+                      "form": "pick",
+                      "prompt_md": "A has 1, 2 and 3. B has 4 and 5 and needs a third. Which one keeps B apart from A?",
+                      "spec": {
+                        "options": [
+                          {
+                            "id": "a",
+                            "md": "Machine 1, the farthest from B's pair",
+                            "why_md": "1 took part in A, so it knows of A."
+                          },
+                          {
+                            "id": "b",
+                            "md": "None: all three left are in A",
+                            "why_md": "Yes. Only 1, 2 and 3 are left, and each of them took part in A.",
+                            "correct": true
+                          },
+                          {
+                            "id": "c",
+                            "md": "Machine 2, which joined A early on",
+                            "why_md": "2 took part in A, so it knows of A."
+                          },
+                          {
+                            "id": "d",
+                            "md": "Machine 3, which joined A after those",
+                            "why_md": "3 took part in A too, so it knows of A."
+                          }
+                        ]
+                      },
+                      "explain_md": "Three and three make six, and there are only five. So **any two majorities share at least one machine**, and that one knows of both. All that follows uses this twice."
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-consensus-a-leader-per-term-01",
+              "block": {
+                "type": "prose",
+                "title": "One leader in each term",
+                "md": "Raft gives the five one **leader** at a time, which puts changes in order. Time is cut into **terms**, numbered 1, 2, 3 and so on. The number only goes up, the same idea as the fencing number."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-a-leader-per-term-11",
+              "block": {
+                "type": "compare",
+                "title": "Terms, one after another",
+                "columns": [
+                  "Term",
+                  "Leader",
+                  "How it ended"
+                ],
+                "rows": [
+                  [
+                    "7",
+                    "machine 2",
+                    "machine 2 died"
+                  ],
+                  [
+                    "8",
+                    "nobody",
+                    "nobody was elected"
+                  ],
+                  [
+                    "9",
+                    "machine 4",
+                    "it is still leading"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-consensus-a-leader-per-term-12",
+              "block": {
+                "type": "prose",
+                "md": "The leader sends the others a small *still here* message all the time, a **heartbeat**. A machine that hears none for a while guesses that the leader is gone. It waits a **random** time, moves to the next term, and asks the others to vote for it. A machine votes **at most once in each term**, for the first that asks (and, as you will see, only if that one is not behind). Three votes out of five, counting its own, make a leader.\n\nThat one vote per term is why there can't be two leaders in a term: each would need three votes, and the two groups of three share a machine that voted only once.\n\n*Why the random wait?* If every follower woke at the same instant, they would all ask at once, each voting for itself, and nobody would get three. Different waits make it likely that one machine asks first and wins before the others wake."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-one-election-01",
+              "block": {
+                "type": "prose",
+                "title": "Follow one election",
+                "md": "Machine 1 led term 3, and it has died. Machines 3 and 5 wake at almost the same moment. Each also asks the other two, who say no because they have voted; the picture leaves those out. Step through, and see why term 4 ends with no leader."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-one-election-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-election",
+                "kind": "sequence",
+                "title": "Two ask at once",
+                "alt": "Machines 2 to 5, after machine 1 has died. Machines 3 and 5 ask for votes for term 4, and the picture follows what happens.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "m2",
+                      "label": "Machine 2"
+                    },
+                    {
+                      "id": "m3",
+                      "label": "Machine 3"
+                    },
+                    {
+                      "id": "m4",
+                      "label": "Machine 4"
+                    },
+                    {
+                      "id": "m5",
+                      "label": "Machine 5"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "m3",
+                      "to": "m2",
+                      "label": "vote me, term 4"
+                    },
+                    {
+                      "from": "m5",
+                      "to": "m4",
+                      "label": "vote me, term 4"
+                    },
+                    {
+                      "from": "m2",
+                      "to": "m3",
+                      "label": "yes",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "m4",
+                      "to": "m5",
+                      "label": "yes",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "m3",
+                      "label": "2 each: no leader",
+                      "kind": "note"
+                    },
+                    {
+                      "from": "m3",
+                      "to": "m4",
+                      "label": "vote me, term 5"
+                    },
+                    {
+                      "from": "m4",
+                      "to": "m3",
+                      "label": "yes",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "m3",
+                      "to": "m2",
+                      "label": "vote me, term 5"
+                    },
+                    {
+                      "from": "m2",
+                      "to": "m3",
+                      "label": "yes",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "m3",
+                      "label": "3 votes of 5: leader",
+                      "kind": "note"
+                    }
+                  ]
+                },
+                "start": 1,
+                "pauses": [
+                  {
+                    "before": 7,
+                    "turn": {
+                      "type": "turn",
+                      "id": "tn-vote-again",
+                      "form": "pick",
+                      "prompt_md": "Machine 3 waits and asks again, now for term 5. Machine 4 voted for machine 5 in term 4. What can it answer?",
+                      "spec": {
+                        "options": [
+                          {
+                            "id": "a",
+                            "md": "No, because its one vote has been spent",
+                            "why_md": "That vote was for term 4 only."
+                          },
+                          {
+                            "id": "b",
+                            "md": "Yes, because term 5 has a new vote of its own",
+                            "why_md": "Yes. One vote per term, not one for ever.",
+                            "correct": true
+                          },
+                          {
+                            "id": "c",
+                            "md": "No, until machine 5 says it has given up",
+                            "why_md": "Nobody has to ask 5. A new term starts fresh."
+                          },
+                          {
+                            "id": "d",
+                            "md": "Yes, but only if machine 5 agrees to it",
+                            "why_md": "Machines don't need each other's permission to vote."
+                          }
+                        ]
+                      },
+                      "explain_md": "A higher term is a new election."
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-consensus-when-a-change-counts-01",
+              "block": {
+                "type": "prose",
+                "title": "A change counts when three have it",
+                "md": "Machine 3 leads term 5. A program asks it to record *the lease: machine B, number 8*. Machine 3 writes it in its own list, sends it to the others, and waits until **two of them** have it too. With its own that is three of five. Only then does it answer *done*. Then machine 3 dies."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-when-a-change-counts-11",
+              "block": {
+                "type": "compare",
+                "title": "Who has the change, when machine 3 dies",
+                "columns": [
+                  "Machine",
+                  "State",
+                  "Has number 8?"
+                ],
+                "rows": [
+                  [
+                    "1",
+                    "still dead",
+                    "no"
+                  ],
+                  [
+                    "2",
+                    "alive",
+                    "yes"
+                  ],
+                  [
+                    "3",
+                    "just died",
+                    "yes"
+                  ],
+                  [
+                    "4",
+                    "alive",
+                    "yes"
+                  ],
+                  [
+                    "5",
+                    "alive",
+                    "no"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-consensus-when-a-change-counts-12",
+              "block": {
+                "type": "prose",
+                "md": "Could the next leader forget number 8 and hand it out again? Only 2, 4 and 5 are alive, so a winner needs all three votes, its own included. A machine refuses to vote for one whose list is **behind** its own (the Raft paper: *\"the voter denies its vote if its own log is more up-to-date than that of the candidate\"*). So 2 and 4 turn 5 down, and the new leader is 2 or 4, which has number 8.\n\nThis is the general case too. A counted change sits on three machines, an election needs three, so at least one voter has it, and that voter won't elect anyone who lacks it. **So a counted change is never lost, and number 8 is never given twice.** Two dead of five is as many as this can take."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-the-leader-on-the-wrong-side-01",
+              "block": {
+                "type": "prose",
+                "title": "The old leader doesn't know",
+                "md": "Another day all five are up, machine 3 leads term 5, and a link breaks. Machines 2 and 3 can reach each other and nobody else. Machines 1, 4 and 5 can do the same on their side. The three elect machine 4, for term 6. Machine 3 has heard nothing, and still believes it leads."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-the-leader-on-the-wrong-side-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-broken-link",
+                "kind": "architecture",
+                "title": "The link between them breaks",
+                "alt": "Machines 1, 4 and 5 can reach each other, and machines 2 and 3 can reach each other. The link between the two groups is broken. Machine 4 leads term 6 and machine 3 believes it leads term 5.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "m1",
+                      "type": "server",
+                      "label": "Machine 1"
+                    },
+                    {
+                      "id": "m5",
+                      "type": "server",
+                      "label": "Machine 5"
+                    },
+                    {
+                      "id": "m4",
+                      "type": "server",
+                      "label": "Machine 4",
+                      "sub": "leads term 6"
+                    },
+                    {
+                      "id": "m3",
+                      "type": "server",
+                      "label": "Machine 3",
+                      "sub": "leads term 5"
+                    },
+                    {
+                      "id": "m2",
+                      "type": "server",
+                      "label": "Machine 2"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "m1",
+                      "to": "m4",
+                      "dir": "none"
+                    },
+                    {
+                      "from": "m5",
+                      "to": "m4",
+                      "dir": "none"
+                    },
+                    {
+                      "from": "m3",
+                      "to": "m2",
+                      "dir": "none"
+                    },
+                    {
+                      "from": "m4",
+                      "to": "m3",
+                      "dir": "none",
+                      "async": true,
+                      "label": "link broken"
+                    }
+                  ],
+                  "zones": [
+                    {
+                      "label": "Three machines",
+                      "nodes": [
+                        "m1",
+                        "m4",
+                        "m5"
+                      ]
+                    },
+                    {
+                      "label": "Two machines",
+                      "nodes": [
+                        "m2",
+                        "m3"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-consensus-the-leader-on-the-wrong-side-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-old-leader-write",
+                "form": "pick",
+                "prompt_md": "A program on machine 3's side asks it to record a new lease for machine C. What happens to that change?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "It counts, since machine 3 is a leader and 2 agrees",
+                      "why_md": "Two of five is short of a majority."
+                    },
+                    {
+                      "id": "b",
+                      "md": "It never counts, and is dropped when the link mends",
+                      "why_md": "Yes. Only two machines have it, and 3 can't say done.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "It counts later, added after the new leader's changes",
+                      "why_md": "Nothing carries it over. Machine 4 never had it."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Machine 2 passes it across to machine 4's side",
+                      "why_md": "The link is broken, so nothing crosses."
+                    }
+                  ]
+                },
+                "explain_md": "No majority, no change."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-the-leader-on-the-wrong-side-04",
+              "block": {
+                "type": "prose",
+                "md": "**It never counts.** Machine 3 has only itself and 2, so it can't answer *done*, and the program waits and gives up. It has had no answer, and no answer is not a no: it can't know whether the change counted, so it has to ask again, with the same request, on the side with three. If the break lies between them, that must wait until the link mends. When the link mends, machine 3 hears of **term 6**, which is higher than its own, steps down, and makes its list match machine 4's, dropping the change it could not count.\n\nSo one side keeps working, the one with a majority, and the other can only wait. A side of two can't agree on anything, which is the price of never having two answers."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-why-five-01",
+              "block": {
+                "type": "prose",
+                "title": "Five, not four, and what it costs",
+                "md": "How many machines should agree? The sum is the whole argument."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-why-five-11",
+              "block": {
+                "type": "compare",
+                "title": "Majorities and how many may be down",
+                "columns": [
+                  "Machines",
+                  "A majority is",
+                  "May be down"
+                ],
+                "rows": [
+                  [
+                    "3",
+                    "2",
+                    "1"
+                  ],
+                  [
+                    "4",
+                    "3",
+                    "1"
+                  ],
+                  [
+                    "5",
+                    "3",
+                    "2"
+                  ],
+                  [
+                    "6",
+                    "4",
+                    "2"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-consensus-why-five-12",
+              "block": {
+                "type": "prose",
+                "md": "A fourth machine buys nothing: it raises what a majority is and still tolerates one. So clusters have odd numbers, usually three or five. Where they stand matters too. With two sites, one holds three of the five, and losing that site stops everything. With three sites, holding two, two and one, losing any one site leaves at least three.\n\n**The price is waiting.** Every change waits until a majority has it. If the nearest two other machines are in the same datacenter, a round trip is about 0.5 ms; if they are across an ocean, about 150 ms. And more machines mean more copies to send. The etcd documentation says it in one line: *\"Although larger clusters provide better fault tolerance, the write performance suffers\"*."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-a-coordination-service-01",
+              "block": {
+                "type": "prose",
+                "title": "You choose one; you don't write it",
+                "md": "Raft is not something you write. You run a **coordination service** that already does it, such as **etcd**: three or five machines that offer a small store whose every change is agreed."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-a-coordination-service-11",
+              "block": {
+                "type": "compare",
+                "title": "What you ask such a service for",
+                "columns": [
+                  "You ask for",
+                  "What you get",
+                  "Where you met it"
+                ],
+                "rows": [
+                  [
+                    "a lock that expires",
+                    "a lease with a number that only grows",
+                    "the payouts job"
+                  ],
+                  [
+                    "a small setting",
+                    "the same value for every reader",
+                    "switching a feature off everywhere"
+                  ],
+                  [
+                    "who is alive",
+                    "a list that entries leave when they stop renewing",
+                    "*Service discovery and registries*"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-consensus-a-coordination-service-12",
+              "block": {
+                "type": "prose",
+                "md": "For a lease, etcd's own documentation says that *\"a lease expires if the etcd cluster does not receive a keepAlive within a given TTL period\"*, and its *\"distributed shared locks use the creation revision\"*, a number that only grows. That is your lease and your token, now kept by machines that agree.\n\nIt is **not** your database, and not something to ask once per page view: each change waits for a majority. Orders, books and counts of requests stay where they are. A rate limiter that agreed on every request this way would make every request wait.\n\nIt is also how copies keep a number in step, as *Rate limiting: why and where* promised: one leader puts the changes in order, and each counts when a majority has it.\n\nFive machines can now agree who is in charge. Nobody outside them can tell whether readers are being served. How you would find out is where *SLAs, SLOs, SLIs and error budgets* begins."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "Five machines, two of them cut off. What makes sure that two clashing decisions can't both be taken?",
+                "points": [
+                  "Any two majorities of the same machines share one, so a decision that needs a majority is seen by the next.",
+                  "A leader for each term; one vote per term; a change counts when a majority has it; a behind machine can't win.",
+                  "You use a coordination service for leases, settings and who is alive, not for your data or for every request."
+                ],
+                "pitfall": "Thinking more machines make it faster, or that it stays available without a majority."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Reading can be old",
+                "md": "A leader cut off from the others may not know it has been replaced, and its answer may be stale. A careful system has it check with a majority before answering a read, which costs a round trip."
+              }
+            },
+            {
+              "id": "blk-sd-consensus-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Paxos",
+                "md": "Paxos is the older protocol for the same problem and is well known in research and in some products. Raft was designed to be easier to follow. You are asked about the idea, rarely the steps of either."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
