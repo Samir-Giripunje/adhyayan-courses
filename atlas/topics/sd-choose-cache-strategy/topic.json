@@ -389,11 +389,8 @@
     {
       "id": "s-going-to-the-source",
       "title": "Going to the source",
-      "introduces": [
-        "the window"
-      ],
       "layout": "wide",
-      "md": "The first way is the plainest. For a while after the partner saves, their own reads skip every copy. Their browser already holds the page from before the save, so the partner's page must ask the server again rather than show the page it kept, and the page it gets is not kept either. The instance does not look in its own memory or in the shared cache. The read goes to the database that took the write. Everyone else reads as before; a late 20 in the shared cache does not matter.\n\nHow long is “a while”? A copy already in the shared cache at the save, or copied from one, lives ten minutes there, a minute in an instance's memory and a minute in a browser. The clocks add: 10 + 1 + 1 = twelve minutes. But one reader can still be late. The library gives up on a load longer than two seconds (suppose), so no old read is stored later than two seconds after the save. That store starts a fresh ten minutes; an instance and a browser can copy it for a minute each. So the longest life of an old 20 is 10 min + 1 min + 1 min + 2 s = 12 min 2 s after the save. Call it **the window**: the time for which the writer's own reads skip every copy. It is the age an old copy can reach after the save, the slow reader's 2 seconds included. A team would round it up, to thirteen minutes.",
+      "md": "The first way is the plainest. For a while after the partner saves, their own reads skip every copy. Their browser already holds the page from before the save, so the partner's page must ask the server again rather than show the page it kept, and the page it gets is not kept either. The instance does not look in its own memory or in the shared cache. The read goes to the database that took the write. Everyone else reads as before; a late 20 in the shared cache does not matter.",
       "blocks": [
         {
           "type": "diagram",
@@ -455,10 +452,53 @@
               }
             ]
           }
-        },
+        }
+      ]
+    },
+    {
+      "id": "s-how-long-is-a-while",
+      "title": "How long is “a while”?",
+      "introduces": [
+        "the window"
+      ],
+      "layout": "wide",
+      "md": "The first way has the writer skip every copy “for a while”. A copy in the shared cache can be copied into an instance’s memory, and from there into a browser. Each of them holds it on its own clock, so the clocks add up.\n\nOne reader can also still be late. The library gives up on a load longer than two seconds (suppose), so an old read can be stored up to two seconds after the save, and that store starts the clocks afresh.\n\nAll of it together is **the window**: the time for which the writer’s own reads skip every copy. It is also the oldest an old copy can get after the save. A team would round it up, to thirteen minutes.\n\nWhat does it cost? The window is 12 min 2 s, which is 722 seconds, so at 2 saves a second from Bookbay's partners up to 2 × 722 = 1,444 of them are inside their windows at once; reloading every half minute, that is about 48 database reads a second, under 1% of 5,000 (about 0.96%).\n\nOne more condition: a database must have taken the write. Write-behind has none until the next flush, so this way cannot serve it.",
+      "blocks": [
         {
-          "type": "prose",
-          "md": "What does it cost? The window is 12 min 2 s, which is 722 seconds, so at 2 saves a second from Bookbay's partners up to 2 × 722 = 1,444 of them are inside their windows at once; reloading every half minute, that is about 48 database reads a second, under 1% of 5,000 (about 0.96%).\n\nOne more condition: a database must have taken the write. Write-behind has none until the next flush, so this way cannot serve it."
+          "type": "compare",
+          "title": "The window, part by part",
+          "columns": [
+            "Part",
+            "How long",
+            "Why it counts"
+          ],
+          "rows": [
+            [
+              "Shared cache",
+              "10 min",
+              "a copy stored there lives this long"
+            ],
+            [
+              "Instance memory",
+              "1 min",
+              "it can copy just before that ends"
+            ],
+            [
+              "Browser",
+              "1 min",
+              "it can copy just as late"
+            ],
+            [
+              "The slow reader’s store",
+              "2 s",
+              "an old 20 can arrive this late"
+            ],
+            [
+              "**Together**",
+              "**12 min 2 s**",
+              "the window"
+            ]
+          ]
         }
       ]
     },
@@ -600,13 +640,26 @@
       "beside": "s-saying-how-new",
       "title": "The version on every read",
       "layout": "wide",
-      "md": "Now the writer's side. The save is answered with its version: “saved, version 8”, a number from the database, so the database has taken the write before the person is told. The partner's page remembers 8, and every read asks for “version 8 or newer”. Who compares, in each place?\n\n- **In the browser:** the page's own code asks for version 8 or newer and does not show a kept page that is older.\n- **In the instance:** the library compares its own-memory copy, and any copy the shared cache returns, against the version the read needs. An older one is skipped and the read goes on. It never sees the browser's copy.\n- **In the shared cache:** the cache machine compares on a store and refuses a store whose version is not newer than the copy it holds.\n\nThe compare and the store must be one step inside the cache; otherwise another instance's library can overtake it. The cache holds 7; one library looks and sees 7; the other looks, sees 7, and stores 9; the first then stores its 8, and the 8 ends up on top. Many cache products offer a compare-and-set that does both in one step; a plain cache has no such check and takes whatever store arrives last. Without such a step, let one program do all the comparing and storing, so that nobody can slip in between.\n\nThe price: every read and every store carries a version and is checked. The first way costs the writer's reads a database trip for the window; this one costs every read a little, for everybody. Either gives read-your-writes, as long as the database took the write before the person was told. Delete does not, and a shorter TTL does not."
+      "md": "Now the writer's side. The save is answered with its version: “saved, version 8”, a number from the database, so the database has taken the write before the person is told. The partner's page remembers 8, and every read asks for “version 8 or newer”. Who compares, in each place?\n\n- **In the browser:** the page's own code asks for version 8 or newer and does not show a kept page that is older.\n- **In the instance:** the library compares its own-memory copy, and any copy the shared cache returns, against the version the read needs. An older one is skipped and the read goes on. It never sees the browser's copy.\n- **In the shared cache:** the cache machine compares on a store and refuses a store whose version is not newer than the copy it holds."
+    },
+    {
+      "id": "s-compare-and-store-in-one-step",
+      "title": "Compare and store in one step",
+      "layout": "wide",
+      "beside": "s-saying-how-new",
+      "md": "The compare and the store must be one step inside the cache; otherwise another instance's library can overtake it. The cache holds 7; one library looks and sees 7; the other looks, sees 7, and stores 9; the first then stores its 8, and the 8 ends up on top. Many cache products offer a compare-and-set that does both in one step; a plain cache has no such check and takes whatever store arrives last. Without such a step, let one program do all the comparing and storing, so that nobody can slip in between.\n\nThe price: every read and every store carries a version and is checked. The first way costs the writer's reads a database trip for the window; this one costs every read a little, for everybody. Either gives read-your-writes, as long as the database took the write before the person was told. Delete does not, and a shorter TTL does not."
     },
     {
       "id": "s-three-questions-about-the-data",
       "title": "Three questions about the data",
       "layout": "wide",
-      "md": "The whole lesson in three questions, asked of the data before choosing any pattern.\n\n**How old may an answer be, and to whom?** This sets the TTL from what a wrong answer costs, as in *Cache invalidation and TTLs*, and the clocks of every place a copy passes: they add, so the shared cache may keep only what the nearer places leave of the age you allow. The window for a writer's own reads is the age an old copy can reach after the save, the slow reader's 2 seconds included.\n\n**What may be lost if a machine stops at that moment?** Nothing, or an amount you can bound: the rate times the flush interval. “Nothing” rules write-behind out. Ask as in *Write-behind and write-around*: what is lost and who would mind?\n\n**Must the writer see their own change at once?** If yes, use one of the two ways just shown: no pattern promises it by itself. Own reads need a database that has taken the write, so not write-behind before its flush. Versions need the save to come back with its version, also from the database, so the database must have the write before the person is told. That is what is new.\n\nAnd the read-to-write ratio? It answers a fourth, smaller question: will copies pay? A hundred reads for each change says a copy will be used. It does not choose a pattern. A profile bio and a stock count can each be read 100 times per change and need opposite things: the bio may be a minute old, while the stock count must be right at checkout and no change to it may be lost.\n\nYou need not memorise patterns. By the end you will have chosen for data you have not seen."
+      "md": "The whole lesson in three questions, asked of the data before choosing any pattern.\n\n**How old may an answer be, and to whom?** This sets the TTL from what a wrong answer costs, as in *Cache invalidation and TTLs*, and the clocks of every place a copy passes: they add, so the shared cache may keep only what the nearer places leave of the age you allow. The window for a writer's own reads is the age an old copy can reach after the save, the slow reader's 2 seconds included.\n\n**What may be lost if a machine stops at that moment?** Nothing, or an amount you can bound: the rate times the flush interval. “Nothing” rules write-behind out. Ask as in *Write-behind and write-around*: what is lost and who would mind?\n\n**Must the writer see their own change at once?** If yes, use one of the two ways just shown: no pattern promises it by itself. Own reads need a database that has taken the write, so not write-behind before its flush. Versions need the save to come back with its version, also from the database, so the database must have the write before the person is told. That is what is new."
+    },
+    {
+      "id": "s-what-the-ratio-tells-you",
+      "title": "What the ratio tells you",
+      "layout": "wide",
+      "md": "What about the read-to-write ratio? It answers a fourth, smaller question: will copies pay? A hundred reads for each change says a copy will be used. It does not choose a pattern. A profile bio and a stock count can each be read 100 times per change and need opposite things: the bio may be a minute old, while the stock count must be right at checkout and no change to it may be lost.\n\nYou need not memorise patterns. By the end you will have chosen for data you have not seen."
     },
     {
       "id": "s-where-each-way-fits",
@@ -616,7 +669,7 @@
         "recap_md": "A partner saves a price, reloads and is shown the old one. The patterns change only the database and shared cache; the old price is in a browser, in an instance's memory, or returned by a slow reader's late store. Read-your-writes is a promise to one person about their own reads. Two ways give it: their own reads go to the database that took the write for the window, or reads and stores carry versions. Three questions now guide every choice of the data."
       },
       "layout": "wide",
-      "md": "Before choosing for anything new, look back at the ways of this unit with three pieces of Bookbay's data. Each has its own facts (suppose):\n\n- **Page views.** 2,000 a second are counted for a report that may be slightly low; a few lost views harm nobody. Saving 2,000 separate updates a second would push the database past its plan.\n- **Audit lines.** 90 a second, each written once and never changed, none may be lost, opened about once a second by support.\n- **Saved orders.** 40 a second; once a customer is told “order placed”, the order must never be lost.\n\nThe four ways of writing differ first on when the database hears: write-behind answers before the database has the change; the other three answer after it. The other three differ only in what happens to the copy: kept (write-through), deleted (cache-aside), or none made (write-around).\n\nYou are not being asked to memorise a list. Read each piece of data and say which way of writing fits it.",
+      "md": "Before choosing for anything new, look back at the ways of this unit with three pieces of Bookbay's data. Each has its own facts (suppose):\n\n- **Page views.** 2,000 a second are counted for a report that may be slightly low; a few lost views harm nobody. Saving 2,000 separate updates a second would push the database past its plan.\n- **Audit lines.** 90 a second, each written once and never changed, none may be lost, opened about once a second by support.\n- **Saved orders.** 40 a second; once a customer is told “order placed”, the order must never be lost.\n\nThe four ways of writing differ first on when the database hears: write-behind answers before the database has the change; the other three answer after it. The other three differ only in what happens to the copy: kept (write-through), deleted (cache-aside), or none made (write-around).\n\nRead each piece of data and say which way of writing fits it.",
       "turn": {
         "type": "turn",
         "id": "tn-decide-write-fits",
@@ -885,7 +938,7 @@
       "id": "s-what-you-hold",
       "title": "What you hold",
       "layout": "wide",
-      "md": "Two units of caching meet here. At the start a cache was a copy your code looked after. Then the work moved to a library, to the cache, to a flusher that carries writes later, and to a database that is the only one told. Each time the same question came back: when is something “written”, and what is left when a machine stops at that moment? Today a third companion joined it: the person who made the change.\n\nYou can now do this with data you have not seen. Ask three questions of it: how old may an answer be, and to whom; what may be lost if a machine stops at that moment; and must the writer see their own change at once. You can say the whole choice in five parts, tied to facts, name the two ways that give read-your-writes, and say what would settle two good answers. You know the traps: a delete reaches no browser or instance, write-through is not a promise to one person, a shorter TTL narrows a gap and never closes it, and the read-to-write ratio only says whether copies pay.\n\nHere is a case to argue tomorrow. A clinic's appointment list is read all day by patients and changed by reception, who must see a change on their next screen; nothing may be lost once a patient is told “booked”. Say your choice in five parts, then ask what would settle the part where two good answers stand.\n\nNext comes the unit's project, *Markly, two years later*: a whole product you have not seen, and what decides each part. Then the next unit asks what happens when memory fills, when several cache machines exist, and when many readers miss one key at once.",
+      "md": "Two units of caching meet here. At the start a cache was a copy your code looked after. Then the work moved to a library, to the cache, to a flusher that carries writes later, and to a database that is the only one told. Each time the same question came back: when is something “written”, and what is left when a machine stops at that moment? Today a third companion joined it: the person who made the change.\n\nYou can now do this with data you have not seen. Ask three questions of it: how old may an answer be, and to whom; what may be lost if a machine stops at that moment; and must the writer see their own change at once. You can say the whole choice in five parts, tied to facts, name the two ways that give read-your-writes, and say what would settle two good answers. You know the traps: a delete reaches no browser or instance, write-through is not a promise to one person, a shorter TTL narrows a gap and never closes it, and the read-to-write ratio only says whether copies pay.",
       "blocks": [
         {
           "type": "compare",
@@ -924,6 +977,12 @@
           ]
         }
       ]
+    },
+    {
+      "id": "s-one-to-argue-tomorrow",
+      "title": "One to argue tomorrow",
+      "layout": "wide",
+      "md": "Here is a case to argue tomorrow. A clinic's appointment list is read all day by patients and changed by reception, who must see a change on their next screen; nothing may be lost once a patient is told “booked”. Say your choice in five parts, then ask what would settle the part where two good answers stand.\n\nNext comes the unit's project, *Markly, two years later*: a whole product you have not seen, and what decides each part. Then the next unit asks what happens when memory fills, when several cache machines exist, and when many readers miss one key at once."
     }
   ],
   "recap": {
@@ -1608,7 +1667,7 @@
               "block": {
                 "type": "prose",
                 "title": "Going to the source",
-                "md": "The first way is the plainest. For a while after the partner saves, their own reads skip every copy. Their browser already holds the page from before the save, so the partner's page must ask the server again rather than show the page it kept, and the page it gets is not kept either. The instance does not look in its own memory or in the shared cache. The read goes to the database that took the write. Everyone else reads as before; a late 20 in the shared cache does not matter.\n\nHow long is “a while”? A copy already in the shared cache at the save, or copied from one, lives ten minutes there, a minute in an instance's memory and a minute in a browser. The clocks add: 10 + 1 + 1 = twelve minutes. But one reader can still be late. The library gives up on a load longer than two seconds (suppose), so no old read is stored later than two seconds after the save. That store starts a fresh ten minutes; an instance and a browser can copy it for a minute each. So the longest life of an old 20 is 10 min + 1 min + 1 min + 2 s = 12 min 2 s after the save. Call it **the window**: the time for which the writer's own reads skip every copy. It is the age an old copy can reach after the save, the slow reader's 2 seconds included. A team would round it up, to thirteen minutes."
+                "md": "The first way is the plainest. For a while after the partner saves, their own reads skip every copy. Their browser already holds the page from before the save, so the partner's page must ask the server again rather than show the page it kept, and the page it gets is not kept either. The instance does not look in its own memory or in the shared cache. The read goes to the database that took the write. Everyone else reads as before; a late 20 in the shared cache does not matter."
               }
             },
             {
@@ -1676,10 +1735,50 @@
               }
             },
             {
-              "id": "blk-sd-choose-cache-strategy-going-to-the-source-12",
+              "id": "blk-sd-choose-cache-strategy-how-long-is-a-while-01",
               "block": {
                 "type": "prose",
-                "md": "What does it cost? The window is 12 min 2 s, which is 722 seconds, so at 2 saves a second from Bookbay's partners up to 2 × 722 = 1,444 of them are inside their windows at once; reloading every half minute, that is about 48 database reads a second, under 1% of 5,000 (about 0.96%).\n\nOne more condition: a database must have taken the write. Write-behind has none until the next flush, so this way cannot serve it."
+                "title": "How long is “a while”?",
+                "md": "The first way has the writer skip every copy “for a while”. A copy in the shared cache can be copied into an instance’s memory, and from there into a browser. Each of them holds it on its own clock, so the clocks add up.\n\nOne reader can also still be late. The library gives up on a load longer than two seconds (suppose), so an old read can be stored up to two seconds after the save, and that store starts the clocks afresh.\n\nAll of it together is **the window**: the time for which the writer’s own reads skip every copy. It is also the oldest an old copy can get after the save. A team would round it up, to thirteen minutes.\n\nWhat does it cost? The window is 12 min 2 s, which is 722 seconds, so at 2 saves a second from Bookbay's partners up to 2 × 722 = 1,444 of them are inside their windows at once; reloading every half minute, that is about 48 database reads a second, under 1% of 5,000 (about 0.96%).\n\nOne more condition: a database must have taken the write. Write-behind has none until the next flush, so this way cannot serve it."
+              }
+            },
+            {
+              "id": "blk-sd-choose-cache-strategy-how-long-is-a-while-11",
+              "block": {
+                "type": "compare",
+                "title": "The window, part by part",
+                "columns": [
+                  "Part",
+                  "How long",
+                  "Why it counts"
+                ],
+                "rows": [
+                  [
+                    "Shared cache",
+                    "10 min",
+                    "a copy stored there lives this long"
+                  ],
+                  [
+                    "Instance memory",
+                    "1 min",
+                    "it can copy just before that ends"
+                  ],
+                  [
+                    "Browser",
+                    "1 min",
+                    "it can copy just as late"
+                  ],
+                  [
+                    "The slow reader’s store",
+                    "2 s",
+                    "an old 20 can arrive this late"
+                  ],
+                  [
+                    "**Together**",
+                    "**12 min 2 s**",
+                    "the window"
+                  ]
+                ]
               }
             },
             {
@@ -1823,7 +1922,15 @@
               "block": {
                 "type": "prose",
                 "title": "The version on every read",
-                "md": "Now the writer's side. The save is answered with its version: “saved, version 8”, a number from the database, so the database has taken the write before the person is told. The partner's page remembers 8, and every read asks for “version 8 or newer”. Who compares, in each place?\n\n- **In the browser:** the page's own code asks for version 8 or newer and does not show a kept page that is older.\n- **In the instance:** the library compares its own-memory copy, and any copy the shared cache returns, against the version the read needs. An older one is skipped and the read goes on. It never sees the browser's copy.\n- **In the shared cache:** the cache machine compares on a store and refuses a store whose version is not newer than the copy it holds.\n\nThe compare and the store must be one step inside the cache; otherwise another instance's library can overtake it. The cache holds 7; one library looks and sees 7; the other looks, sees 7, and stores 9; the first then stores its 8, and the 8 ends up on top. Many cache products offer a compare-and-set that does both in one step; a plain cache has no such check and takes whatever store arrives last. Without such a step, let one program do all the comparing and storing, so that nobody can slip in between.\n\nThe price: every read and every store carries a version and is checked. The first way costs the writer's reads a database trip for the window; this one costs every read a little, for everybody. Either gives read-your-writes, as long as the database took the write before the person was told. Delete does not, and a shorter TTL does not."
+                "md": "Now the writer's side. The save is answered with its version: “saved, version 8”, a number from the database, so the database has taken the write before the person is told. The partner's page remembers 8, and every read asks for “version 8 or newer”. Who compares, in each place?\n\n- **In the browser:** the page's own code asks for version 8 or newer and does not show a kept page that is older.\n- **In the instance:** the library compares its own-memory copy, and any copy the shared cache returns, against the version the read needs. An older one is skipped and the read goes on. It never sees the browser's copy.\n- **In the shared cache:** the cache machine compares on a store and refuses a store whose version is not newer than the copy it holds."
+              }
+            },
+            {
+              "id": "blk-sd-choose-cache-strategy-compare-and-store-in-one-step-01",
+              "block": {
+                "type": "prose",
+                "title": "Compare and store in one step",
+                "md": "The compare and the store must be one step inside the cache; otherwise another instance's library can overtake it. The cache holds 7; one library looks and sees 7; the other looks, sees 7, and stores 9; the first then stores its 8, and the 8 ends up on top. Many cache products offer a compare-and-set that does both in one step; a plain cache has no such check and takes whatever store arrives last. Without such a step, let one program do all the comparing and storing, so that nobody can slip in between.\n\nThe price: every read and every store carries a version and is checked. The first way costs the writer's reads a database trip for the window; this one costs every read a little, for everybody. Either gives read-your-writes, as long as the database took the write before the person was told. Delete does not, and a shorter TTL does not."
               }
             },
             {
@@ -1831,7 +1938,15 @@
               "block": {
                 "type": "prose",
                 "title": "Three questions about the data",
-                "md": "The whole lesson in three questions, asked of the data before choosing any pattern.\n\n**How old may an answer be, and to whom?** This sets the TTL from what a wrong answer costs, as in *Cache invalidation and TTLs*, and the clocks of every place a copy passes: they add, so the shared cache may keep only what the nearer places leave of the age you allow. The window for a writer's own reads is the age an old copy can reach after the save, the slow reader's 2 seconds included.\n\n**What may be lost if a machine stops at that moment?** Nothing, or an amount you can bound: the rate times the flush interval. “Nothing” rules write-behind out. Ask as in *Write-behind and write-around*: what is lost and who would mind?\n\n**Must the writer see their own change at once?** If yes, use one of the two ways just shown: no pattern promises it by itself. Own reads need a database that has taken the write, so not write-behind before its flush. Versions need the save to come back with its version, also from the database, so the database must have the write before the person is told. That is what is new.\n\nAnd the read-to-write ratio? It answers a fourth, smaller question: will copies pay? A hundred reads for each change says a copy will be used. It does not choose a pattern. A profile bio and a stock count can each be read 100 times per change and need opposite things: the bio may be a minute old, while the stock count must be right at checkout and no change to it may be lost.\n\nYou need not memorise patterns. By the end you will have chosen for data you have not seen."
+                "md": "The whole lesson in three questions, asked of the data before choosing any pattern.\n\n**How old may an answer be, and to whom?** This sets the TTL from what a wrong answer costs, as in *Cache invalidation and TTLs*, and the clocks of every place a copy passes: they add, so the shared cache may keep only what the nearer places leave of the age you allow. The window for a writer's own reads is the age an old copy can reach after the save, the slow reader's 2 seconds included.\n\n**What may be lost if a machine stops at that moment?** Nothing, or an amount you can bound: the rate times the flush interval. “Nothing” rules write-behind out. Ask as in *Write-behind and write-around*: what is lost and who would mind?\n\n**Must the writer see their own change at once?** If yes, use one of the two ways just shown: no pattern promises it by itself. Own reads need a database that has taken the write, so not write-behind before its flush. Versions need the save to come back with its version, also from the database, so the database must have the write before the person is told. That is what is new."
+              }
+            },
+            {
+              "id": "blk-sd-choose-cache-strategy-what-the-ratio-tells-you-01",
+              "block": {
+                "type": "prose",
+                "title": "What the ratio tells you",
+                "md": "What about the read-to-write ratio? It answers a fourth, smaller question: will copies pay? A hundred reads for each change says a copy will be used. It does not choose a pattern. A profile bio and a stock count can each be read 100 times per change and need opposite things: the bio may be a minute old, while the stock count must be right at checkout and no change to it may be lost.\n\nYou need not memorise patterns. By the end you will have chosen for data you have not seen."
               }
             },
             {
@@ -1852,7 +1967,7 @@
               "block": {
                 "type": "prose",
                 "title": "Where each way of writing fits",
-                "md": "Before choosing for anything new, look back at the ways of this unit with three pieces of Bookbay's data. Each has its own facts (suppose):\n\n- **Page views.** 2,000 a second are counted for a report that may be slightly low; a few lost views harm nobody. Saving 2,000 separate updates a second would push the database past its plan.\n- **Audit lines.** 90 a second, each written once and never changed, none may be lost, opened about once a second by support.\n- **Saved orders.** 40 a second; once a customer is told “order placed”, the order must never be lost.\n\nThe four ways of writing differ first on when the database hears: write-behind answers before the database has the change; the other three answer after it. The other three differ only in what happens to the copy: kept (write-through), deleted (cache-aside), or none made (write-around).\n\nYou are not being asked to memorise a list. Read each piece of data and say which way of writing fits it."
+                "md": "Before choosing for anything new, look back at the ways of this unit with three pieces of Bookbay's data. Each has its own facts (suppose):\n\n- **Page views.** 2,000 a second are counted for a report that may be slightly low; a few lost views harm nobody. Saving 2,000 separate updates a second would push the database past its plan.\n- **Audit lines.** 90 a second, each written once and never changed, none may be lost, opened about once a second by support.\n- **Saved orders.** 40 a second; once a customer is told “order placed”, the order must never be lost.\n\nThe four ways of writing differ first on when the database hears: write-behind answers before the database has the change; the other three answer after it. The other three differ only in what happens to the copy: kept (write-through), deleted (cache-aside), or none made (write-around).\n\nRead each piece of data and say which way of writing fits it."
               }
             },
             {
@@ -2179,7 +2294,7 @@
               "block": {
                 "type": "prose",
                 "title": "What you hold",
-                "md": "Two units of caching meet here. At the start a cache was a copy your code looked after. Then the work moved to a library, to the cache, to a flusher that carries writes later, and to a database that is the only one told. Each time the same question came back: when is something “written”, and what is left when a machine stops at that moment? Today a third companion joined it: the person who made the change.\n\nYou can now do this with data you have not seen. Ask three questions of it: how old may an answer be, and to whom; what may be lost if a machine stops at that moment; and must the writer see their own change at once. You can say the whole choice in five parts, tied to facts, name the two ways that give read-your-writes, and say what would settle two good answers. You know the traps: a delete reaches no browser or instance, write-through is not a promise to one person, a shorter TTL narrows a gap and never closes it, and the read-to-write ratio only says whether copies pay.\n\nHere is a case to argue tomorrow. A clinic's appointment list is read all day by patients and changed by reception, who must see a change on their next screen; nothing may be lost once a patient is told “booked”. Say your choice in five parts, then ask what would settle the part where two good answers stand.\n\nNext comes the unit's project, *Markly, two years later*: a whole product you have not seen, and what decides each part. Then the next unit asks what happens when memory fills, when several cache machines exist, and when many readers miss one key at once."
+                "md": "Two units of caching meet here. At the start a cache was a copy your code looked after. Then the work moved to a library, to the cache, to a flusher that carries writes later, and to a database that is the only one told. Each time the same question came back: when is something “written”, and what is left when a machine stops at that moment? Today a third companion joined it: the person who made the change.\n\nYou can now do this with data you have not seen. Ask three questions of it: how old may an answer be, and to whom; what may be lost if a machine stops at that moment; and must the writer see their own change at once. You can say the whole choice in five parts, tied to facts, name the two ways that give read-your-writes, and say what would settle two good answers. You know the traps: a delete reaches no browser or instance, write-through is not a promise to one person, a shorter TTL narrows a gap and never closes it, and the read-to-write ratio only says whether copies pay."
               }
             },
             {
@@ -2219,6 +2334,14 @@
                     "A person who saves and reads all day"
                   ]
                 ]
+              }
+            },
+            {
+              "id": "blk-sd-choose-cache-strategy-one-to-argue-tomorrow-01",
+              "block": {
+                "type": "prose",
+                "title": "One to argue tomorrow",
+                "md": "Here is a case to argue tomorrow. A clinic's appointment list is read all day by patients and changed by reception, who must see a change on their next screen; nothing may be lost once a patient is told “booked”. Say your choice in five parts, then ask what would settle the part where two good answers stand.\n\nNext comes the unit's project, *Markly, two years later*: a whole product you have not seen, and what decides each part. Then the next unit asks what happens when memory fills, when several cache machines exist, and when many readers miss one key at once."
               }
             },
             {
