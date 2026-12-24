@@ -1,60 +1,615 @@
 {
   "schema": "adhy.topic/2",
   "id": "sd-case-kv-store",
-  "version": 1,
-  "title": "Case study: distributed key-value store",
+  "version": 2,
+  "title": "Case study: key-value store",
   "size": "standard",
-  "est_min": 28,
+  "est_min": 23,
   "kcs": [
     {
-      "id": "kc-kv-ring-replicas",
+      "id": "kc-kv-conflict-repair",
       "version": 1,
-      "statement": "A Dynamo-style key-value store places each key on a hash ring and replicates it to the next N distinct nodes clockwise. Virtual nodes spread load evenly when nodes join or leave."
+      "statement": "A removal has to be written down. A deleted row leaves nothing that can be newer than an old copy, so repair brings the thing back. The note that says removed is kept longer than any copy may be away."
     },
     {
       "id": "kc-kv-tunable-quorum",
       "version": 1,
-      "statement": "With N replicas, choosing R + W > N makes every read overlap the latest write. Choosing R = W = 1 maximises availability and speed but allows stale reads."
+      "statement": "R + W > N lets a read meet the newest saved row. It can't compare with a row that isn't there, and a spare that counts towards W breaks the overlap until it has passed the save on."
     },
     {
-      "id": "kc-kv-conflict-repair",
+      "id": "kc-kv-ring-replicas",
       "version": 1,
-      "statement": "In a leaderless store, concurrent writes to one key can conflict. They are resolved by last-write-wins timestamps or by returning sibling versions, and replicas converge through read repair and background anti-entropy."
+      "statement": "One row for each item, all placed by the customer's number: two devices adding two items make two rows and neither is lost, and one basket is still read from one set of machines."
     }
   ],
   "mode_hint": "quiz",
-  "requires": [
-    "sd-virtual-nodes",
-    "sd-quorum"
-  ],
-  "suggests": [
-    "sd-cap-theorem",
-    "sd-multi-leader-replication"
-  ],
+  "mode": "quiz",
   "confusable_with": [
     "sd-distributed-cache"
   ],
-  "introduces": [
-    "key-value store design",
-    "read repair"
+  "format": "design-walkthrough",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-overlap",
+      "form": "pick",
+      "prompt_md": "In *Quorum reads and writes: R + W > N*, there are three copies, W = 2 and R = 2. What is a read sure of?",
+      "spec": {
+        "options": [
+          {
+            "id": "b",
+            "md": "That it asks a copy that has the last completed save",
+            "why_md": "Yes. Two of three and two of three must share one.",
+            "correct": true
+          },
+          {
+            "id": "a",
+            "md": "That all three copies answer the same",
+            "why_md": "Two are asked, and they may differ."
+          },
+          {
+            "id": "c",
+            "md": "That the last save reached every copy",
+            "why_md": "W = 2 waits for two. The third may still lack it."
+          }
+        ]
+      },
+      "explain_md": "The copies that a save waited for and the copies that a read asks share at least one."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-lost",
+      "form": "pick",
+      "prompt_md": "In *Key-value stores*, a phone and a laptop each read a basket, add a book and write the whole value back. What happens?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "The store merges the two lists by itself",
+            "why_md": "The store never looks inside a value."
+          },
+          {
+            "id": "b",
+            "md": "The second write is refused as out of date",
+            "why_md": "Only a conditional write can be refused, and these are plain ones."
+          },
+          {
+            "id": "c",
+            "md": "One of the two books is lost, with no error",
+            "why_md": "Yes. The later write replaces the earlier one.",
+            "correct": true
+          }
+        ]
+      },
+      "explain_md": "A plain write replaces the value. What it was built from may be old."
+    }
   ],
-  "uses": [
-    "consistent hashing",
-    "hash ring",
-    "virtual nodes",
-    "quorum",
-    "leaderless replication",
-    "last-write-wins",
-    "write conflict",
-    "eventual consistency"
+  "screens": [
+    {
+      "id": "s-one-page",
+      "title": "One page to sign",
+      "md": "Rhys sits next to you at Curlew Foods, an online grocer. He has built a new store for shopping baskets, and on Friday afternoon he puts one page on your desk. *\"It goes live on Monday. Would you read it and sign?\"* (Curlew Foods, its people and its figures are invented.)\n\nA signature says: *I looked for the way this breaks, and I didn't find it.* So read the page as the person who will be rung if it does. It is a sensible page. Most of it you have met: rows, three copies on a ring, two of three.\n\n**Read all of it, then decide on paper:** sign, sign with changes, or not yet. Write down the one line that you would ask him about. Keep the paper.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "text",
+          "code": "BasketStore, version 1          Rhys, Friday\n\nHolds        One row for each item in a basket:\n             customer, item, how many, time of change.\nWhere        Three copies. The ring picks them by customer.\nSave         Sent to all three. Done when two say yes.\nRead         Ask two. For each item the newer row wins.\n             So a read meets the last save (2 + 2 > 3).\nRemove       Delete the row. Done when two say yes.\nCopy down    Only when fewer than two of the three can be\n             reached, a spare takes writes for a missing\n             one, counts as one of the two, and passes\n             them on later. The store stays correct.\nCatching up  A copy that lacks a row is given it by\n             another, on a read and in a nightly compare.\nSize         4 million customers, about 6 items each.",
+          "kind": "file",
+          "name": "BasketStore 1"
+        }
+      ]
+    },
+    {
+      "id": "s-saturday",
+      "title": "Saturday: one basket",
+      "md": "A reviewer doesn't argue with a whole page. They pick one awkward moment and follow one thing through every copy.\n\nWanda's basket holds eggs, bread and milk, and all three copies agree. On Saturday copy C is being restarted, for twenty minutes. Just then Wanda takes the milk out. A and B say yes, so the removal is done, as the page says. Two of the three are there, so no spare is asked. C comes back, having heard nothing.\n\nOn Sunday Wanda opens her basket. The app asks two copies, and they happen to be B and C. **Step through it, then guess.**",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-saturday",
+          "kind": "sequence",
+          "title": "The milk, on Saturday and Sunday",
+          "alt": "The app removes the milk row on copies A and B while copy C restarts. A and B say yes. On Sunday the app asks copies B and C for the basket.",
+          "spec": {
+            "participants": [
+              {
+                "id": "app",
+                "label": "App"
+              },
+              {
+                "id": "a",
+                "label": "Copy A"
+              },
+              {
+                "id": "b",
+                "label": "Copy B"
+              },
+              {
+                "id": "c",
+                "label": "Copy C"
+              }
+            ],
+            "messages": [
+              {
+                "from": "c",
+                "label": "restarting",
+                "kind": "note"
+              },
+              {
+                "from": "app",
+                "to": "a",
+                "label": "remove milk"
+              },
+              {
+                "from": "app",
+                "to": "b",
+                "label": "remove milk"
+              },
+              {
+                "from": "a",
+                "to": "app",
+                "label": "yes",
+                "kind": "reply"
+              },
+              {
+                "from": "b",
+                "to": "app",
+                "label": "yes: done",
+                "kind": "reply"
+              },
+              {
+                "from": "c",
+                "label": "up again",
+                "kind": "note"
+              },
+              {
+                "from": "app",
+                "to": "b",
+                "label": "Sunday: basket?"
+              },
+              {
+                "from": "app",
+                "to": "c",
+                "label": "Sunday: basket?"
+              }
+            ]
+          },
+          "start": 1
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-sunday",
+        "form": "pick",
+        "prompt_md": "For each item the newer row wins. What is in Wanda's basket on Sunday?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "Eggs and bread: two copies removed the milk",
+              "why_md": "Only one of those two is asked, and B has no milk row to show for it."
+            },
+            {
+              "id": "c",
+              "md": "Eggs, bread and milk, as if never removed",
+              "why_md": "Yes. C sends a milk row, and B sends nothing that could be newer.",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "md": "An error, because the two copies don't agree",
+              "why_md": "The page has no such step. It takes the newer row, and carries on."
+            },
+            {
+              "id": "d",
+              "md": "Eggs and bread, but only when A is asked too",
+              "why_md": "Asking A adds a second copy with no milk row. C's row is still the only one."
+            }
+          ]
+        },
+        "explain_md": "A removal that leaves nothing can't outvote a row that is still there."
+      },
+      "after_md": "**The milk is back.** C has the old row. B has nothing to say about milk, and nothing is not a row: it has no time, so it can't be the newer one.\n\nThen the store does what the page asks of it. B lacks a row that C has, so B is given the milk. At night the compare gives it to A. By Monday all three copies agree, and the milk is in Wanda's basket for good.",
+      "guess": true
+    },
+    {
+      "id": "s-rules-kept",
+      "title": "Every rule was kept",
+      "md": "Check the rules before you blame one. There were three copies, W = 2 and R = 2. The read did ask a copy that took the removal: B. *Quorum reads and writes: R + W > N* promised that, and the promise held.\n\nBut it was a promise about **rows**: a read meets the newest one. A removal that deletes the row leaves nothing that could be newest. Look at what the copies can tell you afterwards.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Two different weekends, the same copies",
+          "columns": [
+            "What happened",
+            "B has",
+            "C has",
+            "Right answer"
+          ],
+          "rows": [
+            [
+              "Wanda added milk while B was down",
+              "no milk row",
+              "a milk row",
+              "milk"
+            ],
+            [
+              "Wanda removed milk while C was down",
+              "no milk row",
+              "a milk row",
+              "no milk"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Nobody reading B and C can tell these apart. The repair has to pick one, and it was built to fill in what is missing. A compare that deleted instead would throw away real additions."
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-what-remove-writes",
+        "form": "open",
+        "prompt_md": "So what should a removal do instead? Say what is written, and how a read uses it.",
+        "spec": {
+          "lines": 3,
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "Something is written, not deleted: a row for the item that says it was removed."
+            },
+            {
+              "id": "r2",
+              "md": "That row carries a time, so it is newer than the old one and wins."
+            },
+            {
+              "id": "r3",
+              "md": "The app doesn't show an item whose newest row says removed."
+            }
+          ],
+          "model_md": "**Write the removal down.** For the milk, write a row that says *removed*, with the time. It is newer than Friday's row, so it wins wherever the two meet, and the repair now carries the removal to C. The app simply shows no item whose newest row says removed."
+        }
+      }
+    },
+    {
+      "id": "s-the-note",
+      "title": "A removal is written down",
+      "md": "Such a row is usually called a **tombstone**. The store deletes nothing when Wanda removes the milk. It writes, like any other save.\n\nPlay the same weekend again. B now has something to say, and it is newer than what C has.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-note",
+          "kind": "sequence",
+          "title": "The same weekend, with a note",
+          "alt": "On Saturday the app writes a note, milk removed, on copies A and B while C restarts. On Sunday B answers with the note and C with the old milk row. The note is newer, so the milk is not shown, and the app sends the note to C.",
+          "spec": {
+            "participants": [
+              {
+                "id": "app",
+                "label": "App"
+              },
+              {
+                "id": "a",
+                "label": "Copy A"
+              },
+              {
+                "id": "b",
+                "label": "Copy B"
+              },
+              {
+                "id": "c",
+                "label": "Copy C"
+              }
+            ],
+            "messages": [
+              {
+                "from": "c",
+                "label": "restarting",
+                "kind": "note"
+              },
+              {
+                "from": "app",
+                "to": "a",
+                "label": "milk: removed 10:02"
+              },
+              {
+                "from": "app",
+                "to": "b",
+                "label": "milk: removed 10:02"
+              },
+              {
+                "from": "c",
+                "label": "up again",
+                "kind": "note"
+              },
+              {
+                "from": "b",
+                "to": "app",
+                "label": "removed 10:02",
+                "kind": "reply"
+              },
+              {
+                "from": "c",
+                "to": "app",
+                "label": "milk, Friday",
+                "kind": "reply"
+              },
+              {
+                "from": "app",
+                "to": "c",
+                "label": "milk: removed 10:02"
+              }
+            ]
+          },
+          "start": 1
+        },
+        {
+          "type": "prose",
+          "md": "Cassandra, a store that works this way, calls a removed row that returns a **zombie**, and says: \"To prevent the reappearance of zombies, Cassandra gives each tombstone a grace period.\" Amazon's paper on its Dynamo store warns of the same thing: \"deleted items can resurface.\"\n\nA **grace period** is how long the note is kept. That is the next thing Rhys asks about."
+        }
+      ]
+    },
+    {
+      "id": "s-how-long",
+      "title": "How long to keep the note",
+      "md": "Rhys is pleased, and then not. *\"These notes pile up. Can I delete them every night?\"*\n\nCurlew's customers remove about 600,000 items a day. A note takes about 100 bytes, and there are three copies of it. So one day of notes is 180 MB, and ten days are 1.8 GB, on machines that hold hundreds of gigabytes.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "What a swept note does",
+          "columns": [
+            "Copy C was away for",
+            "Notes are kept for",
+            "When C returns"
+          ],
+          "rows": [
+            [
+              "20 minutes",
+              "1 day",
+              "B still has the note: the milk stays out"
+            ],
+            [
+              "3 days",
+              "1 day",
+              "B's note is gone: the milk comes back"
+            ],
+            [
+              "3 days",
+              "10 days",
+              "B still has the note: the milk stays out"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "A swept note can stop nothing, so the note has to be there when the copy comes back. **Keep notes longer than a copy may be away, and enforce it.** Ten days will do: a restart takes minutes and a new disk a few days, and ten days of notes are only 1.8 GB.\n\nA copy that was away longer is not trusted with a single row. It is emptied and filled from the other two, or its old milk walks back in."
+        }
+      ]
+    },
+    {
+      "id": "s-the-promise",
+      "title": "A promise that says too much",
+      "md": "Now the line about the spare: *only when fewer than two of the three can be reached, a spare takes writes for a missing one, counts as one of the two, and passes them on later. The store stays correct.*\n\nYou met this in *Quorum reads and writes: R + W > N*. Here it is with Wanda. On Friday evening her app can't reach B or C, so only one of the three can be reached. It sends the milk to A and to the spare D. Two answer, and Wanda reads *added*. A minute later the link is back, D has not passed anything on yet, and a read asks B and C.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The milk, a minute later",
+          "columns": [
+            "Copy",
+            "Took the save",
+            "Asked by the read"
+          ],
+          "rows": [
+            [
+              "A",
+              "yes",
+              "no"
+            ],
+            [
+              "B",
+              "no",
+              "yes"
+            ],
+            [
+              "C",
+              "no",
+              "yes"
+            ],
+            [
+              "D (spare)",
+              "yes",
+              "no"
+            ]
+          ]
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-promise",
+        "form": "pick",
+        "prompt_md": "What should Rhys write in place of *The store stays correct*?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "The spare's answer counts, so reads stay correct",
+              "why_md": "The overlap holds only when save and read choose from the same three copies."
+            },
+            {
+              "id": "b",
+              "md": "Reads are right again as soon as the link is back",
+              "why_md": "In your own minute after the link came back they were not: D had not passed the milk on, and B and C answered without it."
+            },
+            {
+              "id": "d",
+              "md": "Reads stay correct if the spare is a fast machine",
+              "why_md": "A fast spare passes on sooner. There is still a moment when a read misses the save."
+            },
+            {
+              "id": "c",
+              "md": "Saves still go through, but a read can miss one",
+              "why_md": "Yes. That is what a spare gives, and what it costs.",
+              "correct": true
+            }
+          ]
+        }
+      },
+      "after_md": "For a basket this can be a good bargain: a customer can add milk while machines are unreachable, and sees it a little later. It is not a reason to refuse the page. It is a reason to write what is true, so that nobody builds the payment on a promise that isn't there."
+    },
+    {
+      "id": "s-the-odd-line",
+      "title": "The line that looks wasteful",
+      "md": "One line made you stop, perhaps: *one row for each item*. Why six rows for a basket, when a key-value store could keep the whole basket as one value?\n\nBecause of the lost book in *Key-value stores*. With one value, Wanda's phone adds eggs and her laptop adds bread, each writes the whole basket back, and the later write wipes out the earlier one.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Two devices, one basket",
+          "columns": [
+            "Kept as",
+            "Phone adds eggs, laptop adds bread",
+            "A removal"
+          ],
+          "rows": [
+            [
+              "one value",
+              "one of the two is lost",
+              "rewrite the whole value"
+            ],
+            [
+              "one row for each item",
+              "two rows, both kept",
+              "a note on one row"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "The cost is small. The ring places rows by the **customer** (*Consistent hashing*), so all of Wanda's rows live on the same three copies, and reading her basket is still one request to each of the two that are asked.\n\nSo this line stays. A review that only lists faults teaches the writer nothing about what to keep, so say when something is right."
+        }
+      ]
+    },
+    {
+      "id": "s-say-it",
+      "title": "Now tell Rhys",
+      "md": "You have what you need. Look at your paper from Friday: your line, your verdict.\n\nRhys is proud of his nightly compare, which did exactly what he built it to do. The comment that helps him tells what happens, to whom, and what you would change. It asks where you are not sure, and it says what is good.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-the-comment",
+        "form": "open",
+        "prompt_md": "Write your comments to Rhys, as you would put them on his page.",
+        "spec": {
+          "lines": 6,
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "Says what happens to a customer: the removed milk returns. Not only that something is wrong."
+            },
+            {
+              "id": "r2",
+              "md": "Proposes the note, with a time, and says how long it is kept."
+            },
+            {
+              "id": "r3",
+              "md": "Asks him to reword the spare's promise, and separates that from what must change."
+            },
+            {
+              "id": "r4",
+              "md": "Says something that is right, such as one row for each item."
+            }
+          ],
+          "model_md": "**Say what happens, then what you would do.** *Rhys, one row per item is a good call: two devices can't wipe each other out. One thing I think breaks. If C is down when someone removes an item, the delete leaves nothing behind, and the compare copies C's old row back, so the milk returns. Could a removal write a row marked removed, kept for longer than a copy may be away? And \"stays correct\" is more than the spare can give: could it say that saves still go through? Happy to look again on Monday.*"
+        },
+        "carry": "Your comment"
+      },
+      "beside": "s-one-page"
+    },
+    {
+      "id": "s-second-reader",
+      "title": "A second reader",
+      "md": "Before you send yours, here are the comments of Mrs. Amadi, who has signed many such pages.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Her notes in the margin",
+          "columns": [
+            "Line",
+            "Her note",
+            "Change?"
+          ],
+          "rows": [
+            [
+              "Remove",
+              "What happens to a delete that C misses? I think the item returns. Write a note.",
+              "yes"
+            ],
+            [
+              "Copy down",
+              "Saves go through. \"Stays correct\" is more than you can promise.",
+              "reword"
+            ],
+            [
+              "Read: newer wins",
+              "Whose clock? For a basket I can live with it. Say so on the page.",
+              "no"
+            ],
+            [
+              "One row for each item",
+              "Good. Two devices can't wipe each other out.",
+              "keep it"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Set yours beside hers. Did you name a line? Did you say what a customer would see? You may also have found something that she did not: a second reader is not the answer key. The note on the clock is one that many people miss, and it is the trouble of the tablet whose clock ran fast, from *Quorum reads and writes: R + W > N*."
+        },
+        {
+          "type": "carried",
+          "title": "Yours, to set beside hers",
+          "turns": [
+            "tn-the-comment"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-version-two",
+      "title": "Version 2, signed",
+      "md": "Rhys rewrites the page on Monday morning, and you sign it. Tell it to someone in five minutes: rows by customer on three copies, two of three, a removal is a row, swept after ten days, a spare keeps saves going and can hide one for a while.\n\nWhat found the fault? Not reading harder. You **took a copy away at the worst moment, brought it back, and followed the thing that had been removed**. Do that to any design with copies.\n\nWrite one line in your notebook: *what I missed, and the question that would have found it.*\n\nNext, *Case study: search autocomplete* has a box that must answer between two keystrokes, and a long word that is not the slow one.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "text",
+          "code": "BasketStore, version 2          Rhys, Monday\n\nHolds        One row for each item in a basket:\n             customer, item, how many, time, removed?\nWhere        Three copies. The ring picks them by customer.\nSave         Sent to all three. Done when two say yes.\nRead         Ask two. For each item the newer row wins.\n             Rows marked removed are not shown.\nRemove       Write a row marked removed. Done when two\n             say yes.\nSweeping     A removed row is deleted after 10 days. A copy\n             away longer is emptied and filled again.\nCopy down    Only when fewer than two of the three can be\n             reached, a spare takes writes and passes them\n             on later. Saves still go through. Until then\n             a read can miss one.\nCatching up  A copy that lacks a row, or has an older one,\n             is given the newer, on reads and nightly.",
+          "kind": "file",
+          "name": "BasketStore 2"
+        }
+      ]
+    }
   ],
-  "problem_ideas": [
-    "With N = 3, list the (R, W) pairs that give strong reads and say which one favours write latency.",
-    "Draw where key 'user:42' and its two replicas land on a ring of 4 nodes with 3 virtual nodes each.",
-    "A node is down for 10 minutes during writes. Explain how the data catches up afterwards.",
-    "Two clients write the same cart key concurrently. Compare last-write-wins with keeping both versions.",
-    "Estimate the node count for 50 TB of data at replication factor 3 and 2 TB usable per node.",
-    "Say whether this store is CP or AP under a network partition with R = W = 1."
+  "recap": {
+    "ask": "A colleague's page says that a removal deletes the row, with W = 2 and R = 2. What do you ask?",
+    "points": [
+      "A copy that missed the removal still has the row, and nothing is not newer than something, so the repair brings it back.",
+      "Write the removal as a row with a time, and keep it longer than a copy may be away.",
+      "A spare that counts towards W keeps saves going, and a read can miss one until it is passed on."
+    ],
+    "pitfall": "Thinking that R + W > N covers a removal. It covers rows that exist."
+  },
+  "deeper": [
+    {
+      "title": "How two copies find the one basket that differs",
+      "md": "Comparing 4 million baskets row by row every night would be slow. Instead each copy makes a checksum of its rows, then checksums of pairs of checksums, and so on up to one. Two copies compare the top one and go down only where they differ. With 24 million rows that is about 25 steps to find one that differs. Such a tree is called a **Merkle tree**."
+    },
+    {
+      "title": "Another way: keep both",
+      "md": "Some stores keep both versions of a basket and join them. A join can't know that a missing item was removed, so it brings the item back: the same trouble, met from another side. A note for each removal is needed there too."
+    }
+  ],
+  "exit_ticket": [
+    "sd-case-kv-store/exit-1",
+    "sd-case-kv-store/exit-2",
+    "sd-case-kv-store/exit-3"
   ],
   "sources": [
     {
@@ -66,5 +621,866 @@
       "entry": "data-replication/data-replication"
     }
   ],
-  "status": "stub"
+  "status": "drafted",
+  "introduces": [
+    "tombstone",
+    "grace period"
+  ],
+  "provenance": {
+    "origin": "static",
+    "job": "sd-u24-build-milk-box",
+    "note": "Built from the design as read by the lead. The stub is retired."
+  },
+  "requires": [
+    "sd-consistent-hashing",
+    "sd-quorum",
+    "sd-key-value-store"
+  ],
+  "suggests": [
+    "sd-cap-theorem",
+    "sd-multi-leader-replication"
+  ],
+  "uses": [
+    "quorum",
+    "consistent hashing"
+  ],
+  "misconceptions": [
+    {
+      "id": "mc-kv-overlap-covers-delete",
+      "statement": "If R + W > N, a removal can't be missed by a read.",
+      "tags": [
+        "kc-kv-conflict-repair"
+      ]
+    },
+    {
+      "id": "mc-kv-delete-is-enough",
+      "statement": "Deleting the row is all that a removal needs to do.",
+      "tags": [
+        "kc-kv-conflict-repair"
+      ]
+    },
+    {
+      "id": "mc-kv-note-can-go",
+      "statement": "A note of a removal can be dropped once two copies have it.",
+      "tags": [
+        "kc-kv-conflict-repair"
+      ]
+    },
+    {
+      "id": "mc-kv-spare-keeps-reads",
+      "statement": "A spare that counts towards W keeps reads right as well as saves.",
+      "tags": [
+        "kc-kv-tunable-quorum"
+      ]
+    },
+    {
+      "id": "mc-kv-one-value",
+      "statement": "One value for a whole basket is as safe as one row for each item.",
+      "tags": [
+        "kc-kv-ring-replicas"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "tombstone",
+      "md": "A row written to say that something was removed, so that the removal can win against an old copy."
+    },
+    {
+      "term": "grace period",
+      "md": "How long a note of a removal is kept before it may be swept away."
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-kv-delete-all",
+      "beat": "b-lesson",
+      "question": "Can't a removal just wait until all three copies have deleted the row?",
+      "match": [
+        "all three",
+        "wait for all",
+        "w = 3",
+        "every copy"
+      ],
+      "answer_md": "It can, and then nobody can remove anything while one copy is down, which is why the page asks for two.",
+      "deeper_md": "A written note lets the removal be accepted by two and reach the third later.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Waiting for all, or writing it down",
+        "md": "Waiting for all refuses removals while a copy is away. A note accepts them and carries them on.",
+        "verify": {
+          "id": "q-br-kv-all",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-kv-conflict-repair"
+          ],
+          "prompt_md": "A removal waits for all three copies, and one is down. What happens?",
+          "options": [
+            {
+              "id": "a",
+              "md": "It can't be done until the copy is back",
+              "correct": true,
+              "why_md": "Right: the third answer never comes."
+            },
+            {
+              "id": "b",
+              "md": "It is done by the two that are up",
+              "correct": false,
+              "why_md": "Two are not three."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-kv-compare",
+      "beat": "b-lesson",
+      "question": "Couldn't the nightly compare delete the extra row instead of copying it?",
+      "match": [
+        "compare",
+        "delete instead",
+        "nightly",
+        "which copy is right"
+      ],
+      "answer_md": "It can't tell which side is right. A row that one copy has and another lacks may be an addition that one missed, or a removal that the other missed.",
+      "deeper_md": "A note of the removal is what tells the two apart.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Added or removed",
+        "md": "Both leave one copy with the row and one without. Only a written note says which it was.",
+        "verify": {
+          "id": "q-br-kv-compare",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-kv-conflict-repair"
+          ],
+          "prompt_md": "Copy B lacks a row that copy C has. What does the compare know?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Only that they differ",
+              "correct": true,
+              "why_md": "Right: it could be a missed save or a missed removal."
+            },
+            {
+              "id": "b",
+              "md": "That the row was removed",
+              "correct": false,
+              "why_md": "Nothing on B says so, if a removal deletes."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-kv-merkle",
+      "kind": "implementation",
+      "title": "Finding the rows that differ",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
+  "problem_ideas": [
+    "Review a page whose removal deletes a row, and say what a customer sees",
+    "Choose how long to keep a note of a removal",
+    "Rewrite a promise about a spare so that it is true",
+    "Say what two devices do to a basket kept as one value",
+    "Take a copy away at the worst moment and follow one item",
+    "Write a comment that says what happens and what to change"
+  ],
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Case study: key-value store",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Case study: key-value store",
+          "kcs": [
+            "kc-kv-conflict-repair",
+            "kc-kv-tunable-quorum",
+            "kc-kv-ring-replicas"
+          ],
+          "est_minutes": 20,
+          "blocks": [
+            {
+              "id": "blk-sd-case-kv-store-recall-01",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-overlap",
+                "form": "pick",
+                "prompt_md": "In *Quorum reads and writes: R + W > N*, there are three copies, W = 2 and R = 2. What is a read sure of?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "b",
+                      "md": "That it asks a copy that has the last completed save",
+                      "why_md": "Yes. Two of three and two of three must share one.",
+                      "correct": true
+                    },
+                    {
+                      "id": "a",
+                      "md": "That all three copies answer the same",
+                      "why_md": "Two are asked, and they may differ."
+                    },
+                    {
+                      "id": "c",
+                      "md": "That the last save reached every copy",
+                      "why_md": "W = 2 waits for two. The third may still lack it."
+                    }
+                  ]
+                },
+                "explain_md": "The copies that a save waited for and the copies that a read asks share at least one."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-lost",
+                "form": "pick",
+                "prompt_md": "In *Key-value stores*, a phone and a laptop each read a basket, add a book and write the whole value back. What happens?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The store merges the two lists by itself",
+                      "why_md": "The store never looks inside a value."
+                    },
+                    {
+                      "id": "b",
+                      "md": "The second write is refused as out of date",
+                      "why_md": "Only a conditional write can be refused, and these are plain ones."
+                    },
+                    {
+                      "id": "c",
+                      "md": "One of the two books is lost, with no error",
+                      "why_md": "Yes. The later write replaces the earlier one.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "A plain write replaces the value. What it was built from may be old."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-one-page-01",
+              "block": {
+                "type": "prose",
+                "title": "One page to sign",
+                "md": "Rhys sits next to you at Curlew Foods, an online grocer. He has built a new store for shopping baskets, and on Friday afternoon he puts one page on your desk. *\"It goes live on Monday. Would you read it and sign?\"* (Curlew Foods, its people and its figures are invented.)\n\nA signature says: *I looked for the way this breaks, and I didn't find it.* So read the page as the person who will be rung if it does. It is a sensible page. Most of it you have met: rows, three copies on a ring, two of three.\n\n**Read all of it, then decide on paper:** sign, sign with changes, or not yet. Write down the one line that you would ask him about. Keep the paper."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-one-page-11",
+              "block": {
+                "type": "code",
+                "lang": "text",
+                "code": "BasketStore, version 1          Rhys, Friday\n\nHolds        One row for each item in a basket:\n             customer, item, how many, time of change.\nWhere        Three copies. The ring picks them by customer.\nSave         Sent to all three. Done when two say yes.\nRead         Ask two. For each item the newer row wins.\n             So a read meets the last save (2 + 2 > 3).\nRemove       Delete the row. Done when two say yes.\nCopy down    Only when fewer than two of the three can be\n             reached, a spare takes writes for a missing\n             one, counts as one of the two, and passes\n             them on later. The store stays correct.\nCatching up  A copy that lacks a row is given it by\n             another, on a read and in a nightly compare.\nSize         4 million customers, about 6 items each.",
+                "kind": "file",
+                "name": "BasketStore 1"
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-saturday-01",
+              "block": {
+                "type": "prose",
+                "title": "Saturday: one basket",
+                "md": "A reviewer doesn't argue with a whole page. They pick one awkward moment and follow one thing through every copy.\n\nWanda's basket holds eggs, bread and milk, and all three copies agree. On Saturday copy C is being restarted, for twenty minutes. Just then Wanda takes the milk out. A and B say yes, so the removal is done, as the page says. Two of the three are there, so no spare is asked. C comes back, having heard nothing.\n\nOn Sunday Wanda opens her basket. The app asks two copies, and they happen to be B and C. **Step through it, then guess.**"
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-saturday-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-saturday",
+                "kind": "sequence",
+                "title": "The milk, on Saturday and Sunday",
+                "alt": "The app removes the milk row on copies A and B while copy C restarts. A and B say yes. On Sunday the app asks copies B and C for the basket.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "app",
+                      "label": "App"
+                    },
+                    {
+                      "id": "a",
+                      "label": "Copy A"
+                    },
+                    {
+                      "id": "b",
+                      "label": "Copy B"
+                    },
+                    {
+                      "id": "c",
+                      "label": "Copy C"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "c",
+                      "label": "restarting",
+                      "kind": "note"
+                    },
+                    {
+                      "from": "app",
+                      "to": "a",
+                      "label": "remove milk"
+                    },
+                    {
+                      "from": "app",
+                      "to": "b",
+                      "label": "remove milk"
+                    },
+                    {
+                      "from": "a",
+                      "to": "app",
+                      "label": "yes",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "b",
+                      "to": "app",
+                      "label": "yes: done",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "c",
+                      "label": "up again",
+                      "kind": "note"
+                    },
+                    {
+                      "from": "app",
+                      "to": "b",
+                      "label": "Sunday: basket?"
+                    },
+                    {
+                      "from": "app",
+                      "to": "c",
+                      "label": "Sunday: basket?"
+                    }
+                  ]
+                },
+                "start": 1
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-saturday-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sunday",
+                "form": "pick",
+                "prompt_md": "For each item the newer row wins. What is in Wanda's basket on Sunday?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Eggs and bread: two copies removed the milk",
+                      "why_md": "Only one of those two is asked, and B has no milk row to show for it."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Eggs, bread and milk, as if never removed",
+                      "why_md": "Yes. C sends a milk row, and B sends nothing that could be newer.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "An error, because the two copies don't agree",
+                      "why_md": "The page has no such step. It takes the newer row, and carries on."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Eggs and bread, but only when A is asked too",
+                      "why_md": "Asking A adds a second copy with no milk row. C's row is still the only one."
+                    }
+                  ]
+                },
+                "explain_md": "A removal that leaves nothing can't outvote a row that is still there."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-saturday-04",
+              "block": {
+                "type": "prose",
+                "md": "**The milk is back.** C has the old row. B has nothing to say about milk, and nothing is not a row: it has no time, so it can't be the newer one.\n\nThen the store does what the page asks of it. B lacks a row that C has, so B is given the milk. At night the compare gives it to A. By Monday all three copies agree, and the milk is in Wanda's basket for good."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-rules-kept-01",
+              "block": {
+                "type": "prose",
+                "title": "Every rule was kept",
+                "md": "Check the rules before you blame one. There were three copies, W = 2 and R = 2. The read did ask a copy that took the removal: B. *Quorum reads and writes: R + W > N* promised that, and the promise held.\n\nBut it was a promise about **rows**: a read meets the newest one. A removal that deletes the row leaves nothing that could be newest. Look at what the copies can tell you afterwards."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-rules-kept-11",
+              "block": {
+                "type": "compare",
+                "title": "Two different weekends, the same copies",
+                "columns": [
+                  "What happened",
+                  "B has",
+                  "C has",
+                  "Right answer"
+                ],
+                "rows": [
+                  [
+                    "Wanda added milk while B was down",
+                    "no milk row",
+                    "a milk row",
+                    "milk"
+                  ],
+                  [
+                    "Wanda removed milk while C was down",
+                    "no milk row",
+                    "a milk row",
+                    "no milk"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-rules-kept-12",
+              "block": {
+                "type": "prose",
+                "md": "Nobody reading B and C can tell these apart. The repair has to pick one, and it was built to fill in what is missing. A compare that deleted instead would throw away real additions."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-rules-kept-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-what-remove-writes",
+                "form": "open",
+                "prompt_md": "So what should a removal do instead? Say what is written, and how a read uses it.",
+                "spec": {
+                  "lines": 3,
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "Something is written, not deleted: a row for the item that says it was removed."
+                    },
+                    {
+                      "id": "r2",
+                      "md": "That row carries a time, so it is newer than the old one and wins."
+                    },
+                    {
+                      "id": "r3",
+                      "md": "The app doesn't show an item whose newest row says removed."
+                    }
+                  ],
+                  "model_md": "**Write the removal down.** For the milk, write a row that says *removed*, with the time. It is newer than Friday's row, so it wins wherever the two meet, and the repair now carries the removal to C. The app simply shows no item whose newest row says removed."
+                }
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-the-note-01",
+              "block": {
+                "type": "prose",
+                "title": "A removal is written down",
+                "md": "Such a row is usually called a **tombstone**. The store deletes nothing when Wanda removes the milk. It writes, like any other save.\n\nPlay the same weekend again. B now has something to say, and it is newer than what C has."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-the-note-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-note",
+                "kind": "sequence",
+                "title": "The same weekend, with a note",
+                "alt": "On Saturday the app writes a note, milk removed, on copies A and B while C restarts. On Sunday B answers with the note and C with the old milk row. The note is newer, so the milk is not shown, and the app sends the note to C.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "app",
+                      "label": "App"
+                    },
+                    {
+                      "id": "a",
+                      "label": "Copy A"
+                    },
+                    {
+                      "id": "b",
+                      "label": "Copy B"
+                    },
+                    {
+                      "id": "c",
+                      "label": "Copy C"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "c",
+                      "label": "restarting",
+                      "kind": "note"
+                    },
+                    {
+                      "from": "app",
+                      "to": "a",
+                      "label": "milk: removed 10:02"
+                    },
+                    {
+                      "from": "app",
+                      "to": "b",
+                      "label": "milk: removed 10:02"
+                    },
+                    {
+                      "from": "c",
+                      "label": "up again",
+                      "kind": "note"
+                    },
+                    {
+                      "from": "b",
+                      "to": "app",
+                      "label": "removed 10:02",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "c",
+                      "to": "app",
+                      "label": "milk, Friday",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "app",
+                      "to": "c",
+                      "label": "milk: removed 10:02"
+                    }
+                  ]
+                },
+                "start": 1
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-the-note-12",
+              "block": {
+                "type": "prose",
+                "md": "Cassandra, a store that works this way, calls a removed row that returns a **zombie**, and says: \"To prevent the reappearance of zombies, Cassandra gives each tombstone a grace period.\" Amazon's paper on its Dynamo store warns of the same thing: \"deleted items can resurface.\"\n\nA **grace period** is how long the note is kept. That is the next thing Rhys asks about."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-how-long-01",
+              "block": {
+                "type": "prose",
+                "title": "How long to keep the note",
+                "md": "Rhys is pleased, and then not. *\"These notes pile up. Can I delete them every night?\"*\n\nCurlew's customers remove about 600,000 items a day. A note takes about 100 bytes, and there are three copies of it. So one day of notes is 180 MB, and ten days are 1.8 GB, on machines that hold hundreds of gigabytes."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-how-long-11",
+              "block": {
+                "type": "compare",
+                "title": "What a swept note does",
+                "columns": [
+                  "Copy C was away for",
+                  "Notes are kept for",
+                  "When C returns"
+                ],
+                "rows": [
+                  [
+                    "20 minutes",
+                    "1 day",
+                    "B still has the note: the milk stays out"
+                  ],
+                  [
+                    "3 days",
+                    "1 day",
+                    "B's note is gone: the milk comes back"
+                  ],
+                  [
+                    "3 days",
+                    "10 days",
+                    "B still has the note: the milk stays out"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-how-long-12",
+              "block": {
+                "type": "prose",
+                "md": "A swept note can stop nothing, so the note has to be there when the copy comes back. **Keep notes longer than a copy may be away, and enforce it.** Ten days will do: a restart takes minutes and a new disk a few days, and ten days of notes are only 1.8 GB.\n\nA copy that was away longer is not trusted with a single row. It is emptied and filled from the other two, or its old milk walks back in."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-the-promise-01",
+              "block": {
+                "type": "prose",
+                "title": "A promise that says too much",
+                "md": "Now the line about the spare: *only when fewer than two of the three can be reached, a spare takes writes for a missing one, counts as one of the two, and passes them on later. The store stays correct.*\n\nYou met this in *Quorum reads and writes: R + W > N*. Here it is with Wanda. On Friday evening her app can't reach B or C, so only one of the three can be reached. It sends the milk to A and to the spare D. Two answer, and Wanda reads *added*. A minute later the link is back, D has not passed anything on yet, and a read asks B and C."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-the-promise-11",
+              "block": {
+                "type": "compare",
+                "title": "The milk, a minute later",
+                "columns": [
+                  "Copy",
+                  "Took the save",
+                  "Asked by the read"
+                ],
+                "rows": [
+                  [
+                    "A",
+                    "yes",
+                    "no"
+                  ],
+                  [
+                    "B",
+                    "no",
+                    "yes"
+                  ],
+                  [
+                    "C",
+                    "no",
+                    "yes"
+                  ],
+                  [
+                    "D (spare)",
+                    "yes",
+                    "no"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-the-promise-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-promise",
+                "form": "pick",
+                "prompt_md": "What should Rhys write in place of *The store stays correct*?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "The spare's answer counts, so reads stay correct",
+                      "why_md": "The overlap holds only when save and read choose from the same three copies."
+                    },
+                    {
+                      "id": "b",
+                      "md": "Reads are right again as soon as the link is back",
+                      "why_md": "In your own minute after the link came back they were not: D had not passed the milk on, and B and C answered without it."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Reads stay correct if the spare is a fast machine",
+                      "why_md": "A fast spare passes on sooner. There is still a moment when a read misses the save."
+                    },
+                    {
+                      "id": "c",
+                      "md": "Saves still go through, but a read can miss one",
+                      "why_md": "Yes. That is what a spare gives, and what it costs.",
+                      "correct": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-the-promise-04",
+              "block": {
+                "type": "prose",
+                "md": "For a basket this can be a good bargain: a customer can add milk while machines are unreachable, and sees it a little later. It is not a reason to refuse the page. It is a reason to write what is true, so that nobody builds the payment on a promise that isn't there."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-the-odd-line-01",
+              "block": {
+                "type": "prose",
+                "title": "The line that looks wasteful",
+                "md": "One line made you stop, perhaps: *one row for each item*. Why six rows for a basket, when a key-value store could keep the whole basket as one value?\n\nBecause of the lost book in *Key-value stores*. With one value, Wanda's phone adds eggs and her laptop adds bread, each writes the whole basket back, and the later write wipes out the earlier one."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-the-odd-line-11",
+              "block": {
+                "type": "compare",
+                "title": "Two devices, one basket",
+                "columns": [
+                  "Kept as",
+                  "Phone adds eggs, laptop adds bread",
+                  "A removal"
+                ],
+                "rows": [
+                  [
+                    "one value",
+                    "one of the two is lost",
+                    "rewrite the whole value"
+                  ],
+                  [
+                    "one row for each item",
+                    "two rows, both kept",
+                    "a note on one row"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-the-odd-line-12",
+              "block": {
+                "type": "prose",
+                "md": "The cost is small. The ring places rows by the **customer** (*Consistent hashing*), so all of Wanda's rows live on the same three copies, and reading her basket is still one request to each of the two that are asked.\n\nSo this line stays. A review that only lists faults teaches the writer nothing about what to keep, so say when something is right."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-say-it-01",
+              "block": {
+                "type": "prose",
+                "title": "Now tell Rhys",
+                "md": "You have what you need. Look at your paper from Friday: your line, your verdict.\n\nRhys is proud of his nightly compare, which did exactly what he built it to do. The comment that helps him tells what happens, to whom, and what you would change. It asks where you are not sure, and it says what is good."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-say-it-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-the-comment",
+                "form": "open",
+                "prompt_md": "Write your comments to Rhys, as you would put them on his page.",
+                "spec": {
+                  "lines": 6,
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "Says what happens to a customer: the removed milk returns. Not only that something is wrong."
+                    },
+                    {
+                      "id": "r2",
+                      "md": "Proposes the note, with a time, and says how long it is kept."
+                    },
+                    {
+                      "id": "r3",
+                      "md": "Asks him to reword the spare's promise, and separates that from what must change."
+                    },
+                    {
+                      "id": "r4",
+                      "md": "Says something that is right, such as one row for each item."
+                    }
+                  ],
+                  "model_md": "**Say what happens, then what you would do.** *Rhys, one row per item is a good call: two devices can't wipe each other out. One thing I think breaks. If C is down when someone removes an item, the delete leaves nothing behind, and the compare copies C's old row back, so the milk returns. Could a removal write a row marked removed, kept for longer than a copy may be away? And \"stays correct\" is more than the spare can give: could it say that saves still go through? Happy to look again on Monday.*"
+                },
+                "carry": "Your comment"
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-second-reader-01",
+              "block": {
+                "type": "prose",
+                "title": "A second reader",
+                "md": "Before you send yours, here are the comments of Mrs. Amadi, who has signed many such pages."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-second-reader-11",
+              "block": {
+                "type": "compare",
+                "title": "Her notes in the margin",
+                "columns": [
+                  "Line",
+                  "Her note",
+                  "Change?"
+                ],
+                "rows": [
+                  [
+                    "Remove",
+                    "What happens to a delete that C misses? I think the item returns. Write a note.",
+                    "yes"
+                  ],
+                  [
+                    "Copy down",
+                    "Saves go through. \"Stays correct\" is more than you can promise.",
+                    "reword"
+                  ],
+                  [
+                    "Read: newer wins",
+                    "Whose clock? For a basket I can live with it. Say so on the page.",
+                    "no"
+                  ],
+                  [
+                    "One row for each item",
+                    "Good. Two devices can't wipe each other out.",
+                    "keep it"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-second-reader-12",
+              "block": {
+                "type": "prose",
+                "md": "Set yours beside hers. Did you name a line? Did you say what a customer would see? You may also have found something that she did not: a second reader is not the answer key. The note on the clock is one that many people miss, and it is the trouble of the tablet whose clock ran fast, from *Quorum reads and writes: R + W > N*."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-second-reader-13",
+              "block": {
+                "type": "carried",
+                "title": "Yours, to set beside hers",
+                "turns": [
+                  "tn-the-comment"
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-version-two-01",
+              "block": {
+                "type": "prose",
+                "title": "Version 2, signed",
+                "md": "Rhys rewrites the page on Monday morning, and you sign it. Tell it to someone in five minutes: rows by customer on three copies, two of three, a removal is a row, swept after ten days, a spare keeps saves going and can hide one for a while.\n\nWhat found the fault? Not reading harder. You **took a copy away at the worst moment, brought it back, and followed the thing that had been removed**. Do that to any design with copies.\n\nWrite one line in your notebook: *what I missed, and the question that would have found it.*\n\nNext, *Case study: search autocomplete* has a box that must answer between two keystrokes, and a long word that is not the slow one."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-version-two-11",
+              "block": {
+                "type": "code",
+                "lang": "text",
+                "code": "BasketStore, version 2          Rhys, Monday\n\nHolds        One row for each item in a basket:\n             customer, item, how many, time, removed?\nWhere        Three copies. The ring picks them by customer.\nSave         Sent to all three. Done when two say yes.\nRead         Ask two. For each item the newer row wins.\n             Rows marked removed are not shown.\nRemove       Write a row marked removed. Done when two\n             say yes.\nSweeping     A removed row is deleted after 10 days. A copy\n             away longer is emptied and filled again.\nCopy down    Only when fewer than two of the three can be\n             reached, a spare takes writes and passes them\n             on later. Saves still go through. Until then\n             a read can miss one.\nCatching up  A copy that lacks a row, or has an older one,\n             is given the newer, on reads and nightly.",
+                "kind": "file",
+                "name": "BasketStore 2"
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A colleague's page says that a removal deletes the row, with W = 2 and R = 2. What do you ask?",
+                "points": [
+                  "A copy that missed the removal still has the row, and nothing is not newer than something, so the repair brings it back.",
+                  "Write the removal as a row with a time, and keep it longer than a copy may be away.",
+                  "A spare that counts towards W keeps saves going, and a read can miss one until it is passed on."
+                ],
+                "pitfall": "Thinking that R + W > N covers a removal. It covers rows that exist."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "How two copies find the one basket that differs",
+                "md": "Comparing 4 million baskets row by row every night would be slow. Instead each copy makes a checksum of its rows, then checksums of pairs of checksums, and so on up to one. Two copies compare the top one and go down only where they differ. With 24 million rows that is about 25 steps to find one that differs. Such a tree is called a **Merkle tree**."
+              }
+            },
+            {
+              "id": "blk-sd-case-kv-store-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Another way: keep both",
+                "md": "Some stores keep both versions of a basket and join them. A join can't know that a missing item was removed, so it brings the item back: the same trouble, met from another side. A note for each removal is needed there too."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
