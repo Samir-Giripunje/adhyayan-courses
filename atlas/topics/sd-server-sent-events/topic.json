@@ -1,48 +1,748 @@
 {
   "schema": "adhy.topic/2",
   "id": "sd-server-sent-events",
-  "version": 1,
-  "title": "Server-sent events and choosing a push method",
+  "version": 2,
+  "title": "Server-sent events: a stream you can pick up again",
   "size": "standard",
-  "est_min": 20,
+  "est_min": 23,
   "kcs": [
     {
-      "id": "kc-sse-one-way",
+      "id": "kc-sse-stream",
       "version": 1,
-      "statement": "Server-sent events stream one-way messages from server to client over a single long-lived HTTP response (text/event-stream), and the browser reconnects automatically, resuming with the Last-Event-ID header."
+      "statement": "A server-sent events stream is one ordinary HTTP reply (text/event-stream) that the server keeps adding to; the browser reads it with EventSource and reconnects by itself when the line breaks."
     },
     {
-      "id": "kc-choose-push-method",
+      "id": "kc-sse-resume",
       "version": 1,
-      "statement": "Use server-sent events when only the server pushes (notifications, live scores, streamed tokens), WebSockets when both sides send frequently with low latency (chat, games), and long polling as a fallback where neither is supported."
+      "statement": "Reconnecting does not bring back what was missed. The browser sends the number of the last message it got (Last-Event-ID); the server must keep the news, numbered by the record, and send what came after, or send a fresh snapshot when something needed is gone."
+    },
+    {
+      "id": "kc-keep-or-latest",
+      "version": 1,
+      "statement": "Some news must all arrive (each event counts); of other news only the newest matters, so on reconnect send the current value and no history."
     }
   ],
-  "mode_hint": "quiz",
+  "mode_hint": "prediction",
+  "mode": "prediction",
   "requires": [
+    "sd-polling-long-polling"
+  ],
+  "suggests": [],
+  "confusable_with": [
+    "sd-polling-long-polling",
     "sd-websockets"
   ],
-  "suggests": [
-    "sd-polling-long-polling"
-  ],
-  "confusable_with": [
-    "sd-websockets",
-    "sd-polling-long-polling"
-  ],
   "introduces": [
-    "server-sent events"
+    "stream",
+    "server-sent events",
+    "last number",
+    "snapshot"
   ],
   "uses": [
     "http",
-    "websockets",
     "long polling"
   ],
+  "misconceptions": [
+    {
+      "id": "mc-sse-reconnect-is-catch-up",
+      "statement": "A stream that reconnects by itself brings back what was missed.",
+      "tags": [
+        "kc-sse-resume"
+      ]
+    },
+    {
+      "id": "mc-sse-server-knows",
+      "statement": "The server knows what each reader has received.",
+      "tags": [
+        "kc-sse-resume"
+      ]
+    },
+    {
+      "id": "mc-sse-count-kept",
+      "statement": "A reader misses as many messages as the server still keeps.",
+      "tags": [
+        "kc-sse-resume"
+      ]
+    },
+    {
+      "id": "mc-sse-ends-of-range",
+      "statement": "The range of missed numbers starts and ends at the number itself.",
+      "tags": [
+        "kc-sse-resume"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "stream",
+      "md": "A reply that the server keeps adding to, instead of ending."
+    },
+    {
+      "term": "server-sent events",
+      "md": "A standard way to send messages down such a reply, read in the browser by `EventSource`."
+    },
+    {
+      "term": "last number",
+      "md": "The `id` of the last message a reader got; the browser sends it as `Last-Event-ID` when it reconnects."
+    },
+    {
+      "term": "snapshot",
+      "md": "The current state sent whole, for a reader too far behind to be caught up message by message."
+    }
+  ],
+  "format": "tinker-lab",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-timeout",
+      "form": "pick",
+      "prompt_md": "In *HTTP: requests, status codes and the lost reply*, what does a browser's timeout tell you about the server?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Nothing about what the server did",
+            "why_md": "Yes. The browser only stopped waiting.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "That the server has stopped working on it",
+            "why_md": "The server may be halfway through, or finished."
+          },
+          {
+            "id": "c",
+            "md": "That the request never reached the server",
+            "why_md": "It may have, and the reply was lost."
+          }
+        ]
+      },
+      "explain_md": "A timeout is the browser's own decision to stop waiting."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-held",
+      "form": "pick",
+      "prompt_md": "In *Short polling vs long polling*, what does the server do with a long-polling request when it has no news yet?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "It answers at once, saying there is nothing",
+            "why_md": "That is short polling: ask, get an empty answer, ask again."
+          },
+          {
+            "id": "b",
+            "md": "It drops the request and waits for the next",
+            "why_md": "The browser would be left waiting for nothing."
+          },
+          {
+            "id": "c",
+            "md": "It holds the request until news or a time limit",
+            "why_md": "Yes. So the answer goes out the moment there is news.",
+            "correct": true
+          }
+        ]
+      },
+      "explain_md": "A held request answers when there is news, or after its time limit."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-a-reply-that-does-not-end",
+      "title": "A reply that does not end",
+      "introduces": [
+        "stream",
+        "server-sent events"
+      ],
+      "md": "Ines Vale is answering readers' questions live on Bookbay, and 60,000 people are watching. (Bookbay, Ines Vale and every figure here are invented.) With long polling, every answer she gives ends 60,000 requests, and all of them ask again at once. What if the request simply didn't end?\n\nThis is what one reader's browser sends, and what comes back.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "http",
+          "code": "GET /events/qa/7 HTTP/1.1\n\nHTTP/1.1 200 OK\nContent-Type: text/event-stream\n\nid: 38\ndata: Yes, the orchard is real.\n\nid: 39\ndata: I wrote the ending first.",
+          "caption_md": "The browser asked once. These answers came minutes apart, inside this one reply."
+        },
+        {
+          "type": "prose",
+          "md": "This is a **stream** of **server-sent events**. It is ordinary HTTP: one request, then a reply whose body the server keeps adding to. Each message is a few lines of text. `data:` is what it says, `id:` is its number, and an empty line ends it. When Ines Vale answers the next question, the server writes three more lines into the reply that is already open. Nobody asks again. The connection that stays open for this we will mostly call a **line**."
+        },
+        {
+          "type": "diagram",
+          "id": "dg-stream",
+          "kind": "sequence",
+          "title": "One request, many answers",
+          "alt": "Nia's browser asks once; the server sends answers 38, 39 and 40 later, over the same line.",
+          "spec": {
+            "participants": [
+              {
+                "id": "b",
+                "label": "Nia's browser"
+              },
+              {
+                "id": "s",
+                "label": "Server"
+              }
+            ],
+            "messages": [
+              {
+                "from": "b",
+                "to": "s",
+                "label": "open the stream"
+              },
+              {
+                "from": "s",
+                "to": "b",
+                "label": "answer 38",
+                "kind": "reply"
+              },
+              {
+                "from": "s",
+                "to": "b",
+                "label": "answer 39",
+                "kind": "reply"
+              },
+              {
+                "from": "s",
+                "to": "b",
+                "label": "answer 40",
+                "kind": "reply"
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "Browsers can read this by themselves, with `EventSource`. The page gives it an address, and it calls the page's function for every message:"
+        },
+        {
+          "type": "code",
+          "lang": "text",
+          "code": "const stream = new EventSource(\"/events/qa/7\");\nstream.onmessage = (event) => show(event.data);"
+        },
+        {
+          "type": "prose",
+          "md": "Here the line stays, and only the news travels. What happens when a line breaks is the rest of this lesson."
+        }
+      ]
+    },
+    {
+      "id": "s-ninety-seconds-in-a-tunnel",
+      "title": "Ninety seconds in a tunnel",
+      "guess": true,
+      "md": "Nia is watching on the train. At 19:05 her page shows the answers up to number 40. Then the train enters a tunnel, and for 90 seconds her phone has no signal. The author does not wait: answers 41 to 45 are said in that time.\n\nOut of the tunnel, the browser finds the line broken and opens the stream again, by itself. A few seconds later the author says answer 46. Bookbay's programmer has written nothing for this case.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-tunnel",
+        "form": "pick",
+        "prompt_md": "What does Nia's page show a minute after the tunnel?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "All of 41 to 46, in order, since the browser reconnects",
+              "why_md": "It does reconnect, and that is all it does. A new line carries what is sent on it from now on."
+            },
+            {
+              "id": "b",
+              "md": "46 and what comes later, with no sign of 41 to 45",
+              "why_md": "Yes. Nothing on her screen says that five answers are missing.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "Nothing further, until she reloads the page herself",
+              "why_md": "The stream reconnects without a reload."
+            },
+            {
+              "id": "d",
+              "md": "Every answer of the evening again, starting from 1",
+              "why_md": "A new line replays nothing unless the server decides to."
+            }
+          ]
+        },
+        "explain_md": "Reconnecting opens a new line. It does not bring back what was said while there was none."
+      },
+      "after_md": "**46 and what comes later. 41 to 45 are gone.** *It reconnects by itself* is true, and it is only half of it. The server wrote those answers to nobody, or into a line that was already dead. They are not waiting anywhere on the new one."
+    },
+    {
+      "id": "s-where-did-you-get-to",
+      "title": "Where did you get to?",
+      "introduces": [
+        "last number"
+      ],
+      "md": "Who knows what Nia is missing? Not the server. When it wrote 41 into a dead line, that write looked like any other.\n\n*Couldn't it remember what it sent each reader?* It can remember what it sent, not what arrived. The one who knows is Nia's browser, and it says so. Here is the request it sends when it opens the stream again:",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "http",
+          "code": "GET /events/qa/7 HTTP/1.1\nLast-Event-ID: 40"
+        },
+        {
+          "type": "prose",
+          "md": "The browser kept the `id:` of the last message it got, and puts it in the header `Last-Event-ID`. We call it her **last number**. With a held request, the page wrote its number into the address itself; here the browser does it for you, and you write no code. It is also all the browser does: a server that ignores the header behaves as before. **Answering it is your job**, and it takes two things. The server must still *have* the answers, and it must send the ones after her number."
+        },
+        {
+          "type": "prose",
+          "md": "Where do the numbers come from? Bookbay has several servers, and the reconnect may land on another one. If each counted in its own memory, 40 would mean something else there, and a restart would begin again at 1. So an answer's number is the one its row got when it was saved, in the database: **the record**. Every server reads the same one."
+        },
+        {
+          "type": "prose",
+          "md": "*Couldn't the server send the whole evening again each time?* It would work, if the page threw away what it already has. But an evening is about 360 answers, 180 KB, and you would send it again to every phone that went through a tunnel. The number lets you send only what is missing."
+        }
+      ]
+    },
+    {
+      "id": "s-send-what-she-missed",
+      "title": "Send her what she missed",
+      "md": "Now write the server's half, on a toy. `feed.py` keeps the numbered answers, as the answers table would, and `tunnel.py` plays Nia's evening: she gets 38 to 40 live, loses the line while 41 to 45 are said, and comes back saying `40`. The last two lines of your file start it, and your `resume` runs at that moment.\n\n`feed.after(n)` gives the kept answers numbered above `n`, each as a `(number, text)` pair. `send(row)` writes one to her. `feed.listen(send)` passes every new answer to `send`. When it works, she has 38 to 47, none missing and none twice.",
+      "blocks": [
+        {
+          "type": "steps",
+          "items": [
+            {
+              "md": "Press Run, and read what reaches Nia.",
+              "when": "ran"
+            },
+            {
+              "md": "Change `resume` so that she gets 41 to 45 too, none twice, and still gets new ones.",
+              "when": "missed"
+            }
+          ]
+        },
+        {
+          "type": "code_cell",
+          "id": "cc-resume",
+          "lang": "python",
+          "file": "resume.py",
+          "given": [
+            {
+              "name": "feed.py",
+              "code": "\"\"\"A toy of the server's record of answers, for this lesson.\n\nNo network and no database. It keeps the numbered answers in a\nlist, as the answers table would, and it hands each new one to\neverybody who is listening.\n\"\"\"\n\n\nclass Feed:\n    def __init__(self, keep=100):\n        self.rows = []          # (number, text), oldest first\n        self.keep = keep        # how many answers it still has\n        self.listeners = []\n\n    def publish(self, text):\n        last = self.rows[-1][0] if self.rows else 0\n        row = (last + 1, text)\n        self.rows.append(row)\n        del self.rows[:-self.keep]\n        for send in list(self.listeners):\n            send(row)\n\n    def after(self, last):\n        \"\"\"The kept answers with a number bigger than last.\"\"\"\n        return [row for row in self.rows if row[0] > last]\n\n    def oldest(self):\n        \"\"\"The number of the oldest answer still kept.\"\"\"\n        return self.rows[0][0]\n\n    def snapshot(self):\n        \"\"\"The whole page as it is now, as one row.\"\"\"\n        return (self.rows[-1][0], \"the page as it is now\")\n\n    def listen(self, send):\n        self.listeners.append(send)\n",
+              "note_md": "A toy of the server's record of answers for this lesson. It is no product."
+            },
+            {
+              "name": "tunnel.py",
+              "code": "\"\"\"Nia on the train: the line breaks, then she is back.\"\"\"\nfrom feed import Feed\n\n\ndef run(resume):\n    feed = Feed()\n    for n in range(1, 38):\n        feed.publish(f\"answer {n}\")\n\n    screen = []                       # what reaches Nia's phone\n    feed.listen(screen.append)\n    for n in range(38, 41):\n        feed.publish(f\"answer {n}\")\n\n    feed.listeners.clear()            # into the tunnel\n    for n in range(41, 46):\n        feed.publish(f\"answer {n}\")\n\n    resume(feed, 40, screen.append)   # out: her last number is 40\n\n    for n in range(46, 48):\n        feed.publish(f\"answer {n}\")\n\n    print(\"Nia has:\", \" \".join(str(n) for n, _ in screen))\n",
+              "note_md": "Plays Nia's evening with the tunnel and prints what reaches her."
+            }
+          ],
+          "code": "def resume(feed, last_id, send):\n    # last_id: the number of the last answer she has\n    feed.listen(send)\n\n\nimport tunnel\ntunnel.run(resume)",
+          "check": {
+            "tests": [
+              {
+                "id": "missed",
+                "name": "she gets every answer she missed",
+                "code": "from feed import Feed\nf = Feed(keep=100)\nfor i in range(1, 46):\n    f.publish(f'answer {i}')\ngot = []\nresume(f, 40, got.append)\nassert {41, 42, 43, 44, 45} <= {r[0] for r in got}\ngot.clear()\nresume(f, 22, got.append)\nassert set(range(23, 46)) <= {r[0] for r in got}",
+                "fail_md": "Some of the answers after her last number never reach her. The record still has them: ask it for them."
+              },
+              {
+                "id": "no-repeat",
+                "name": "nothing old, nothing twice, in order",
+                "code": "from feed import Feed\nf = Feed(keep=100)\nfor i in range(1, 46):\n    f.publish(f'answer {i}')\ngot = []\nresume(f, 40, got.append)\nassert [r[0] for r in got] == [41, 42, 43, 44, 45], str([r[0] for r in got])",
+                "fail_md": "She gets something she already has, or gets one twice, or out of order. Send only the numbers above her last one."
+              },
+              {
+                "id": "live",
+                "name": "a new answer still reaches her",
+                "code": "from feed import Feed\nf = Feed(keep=100)\nfor i in range(1, 46):\n    f.publish(f'answer {i}')\ngot = []\nresume(f, 40, got.append)\nf.publish('next')\nassert [r[0] for r in got].count(46) == 1",
+                "fail_md": "Answer 46, published after you finished, never arrived. Are you still listening for new ones?"
+              }
+            ]
+          },
+          "hints": [
+            "Which answers does the record hold that she does not have? `feed.after` gives them.",
+            "Send those first, one by one, and only then call `feed.listen(send)`."
+          ],
+          "solution": "def resume(feed, last_id, send):\n    for row in feed.after(last_id):\n        send(row)\n    feed.listen(send)\n\n\nimport tunnel\ntunnel.run(resume)",
+          "success_md": "That is catching up. In this toy nothing is published while your function runs. A real server has no such luck, and then the order of these lines matters: *Routing messages to millions of open connections* comes back to it."
+        }
+      ]
+    },
+    {
+      "id": "s-too-far-behind",
+      "title": "When her number is too old",
+      "introduces": [
+        "snapshot"
+      ],
+      "md": "A server cannot keep every message ready for ever. A reading room's chat runs for months, and resending months of chat is no way to catch up. So a server keeps a stretch of recent news, and older news stays in the database. Here the toy keeps only the latest five, to make the point.\n\nNia's phone slept for an hour. It says her last number is 12. The oldest answer the server still keeps is 41.",
+      "blocks": [
+        {
+          "type": "prose",
+          "md": "A catch-up that sends whatever is still kept looks right and is not: she would get a few late answers, with nothing to say that others are gone. A hole she cannot see is worse than being told she is behind. So the server sends a **snapshot** instead: the page as it stands now, numbered with the newest answer, so that her next reconnect starts from the right place. `feed.snapshot()` gives that as one row, and `feed.oldest()` gives the number of the oldest kept answer."
+        },
+        {
+          "type": "steps",
+          "items": [
+            {
+              "md": "Press Run. Which answers should she have had, and would she know they are gone?",
+              "when": "ran"
+            },
+            {
+              "md": "If something she needs is no longer kept, send only the snapshot. Nothing is missing when the oldest kept answer is the one right after hers.",
+              "when": "far"
+            }
+          ]
+        },
+        {
+          "type": "code_cell",
+          "id": "cc-resume-far",
+          "lang": "python",
+          "file": "resume.py",
+          "given": [
+            {
+              "name": "feed.py",
+              "code": "\"\"\"A toy of the server's record of answers, for this lesson.\n\nNo network and no database. It keeps the numbered answers in a\nlist, as the answers table would, and it hands each new one to\neverybody who is listening.\n\"\"\"\n\n\nclass Feed:\n    def __init__(self, keep=100):\n        self.rows = []          # (number, text), oldest first\n        self.keep = keep        # how many answers it still has\n        self.listeners = []\n\n    def publish(self, text):\n        last = self.rows[-1][0] if self.rows else 0\n        row = (last + 1, text)\n        self.rows.append(row)\n        del self.rows[:-self.keep]\n        for send in list(self.listeners):\n            send(row)\n\n    def after(self, last):\n        \"\"\"The kept answers with a number bigger than last.\"\"\"\n        return [row for row in self.rows if row[0] > last]\n\n    def oldest(self):\n        \"\"\"The number of the oldest answer still kept.\"\"\"\n        return self.rows[0][0]\n\n    def snapshot(self):\n        \"\"\"The whole page as it is now, as one row.\"\"\"\n        return (self.rows[-1][0], \"the page as it is now\")\n\n    def listen(self, send):\n        self.listeners.append(send)\n",
+              "note_md": "A toy of the server's record of answers for this lesson. It is no product."
+            },
+            {
+              "name": "asleep.py",
+              "code": "\"\"\"Nia's phone slept for an hour. The server keeps five answers.\"\"\"\nfrom feed import Feed\n\n\ndef run(resume):\n    feed = Feed(keep=5)\n    for n in range(1, 46):\n        feed.publish(f\"answer {n}\")\n\n    screen = []\n    resume(feed, 12, screen.append)   # her last number is 12\n    feed.publish(\"answer 46\")\n\n    print(\"Nia had up to 12. Now she gets:\")\n    for number, text in screen:\n        print(\" \", number, text)\n",
+              "note_md": "Plays Nia's phone after an hour asleep and prints what she gets."
+            }
+          ],
+          "code": "def resume(feed, last_id, send):\n    for row in feed.after(last_id):\n        send(row)\n    feed.listen(send)\n\n\nimport asleep\nasleep.run(resume)",
+          "check": {
+            "tests": [
+              {
+                "id": "far",
+                "name": "too far behind: the fresh page instead",
+                "code": "from feed import Feed\nf = Feed(keep=5)\nfor i in range(1, 46):\n    f.publish(f'answer {i}')\ngot = []\nresume(f, 12, got.append)\nassert got == [(45, 'the page as it is now')], str(got)",
+                "fail_md": "Some answers she needs are no longer kept, so sending the kept ones leaves a hole she can't see. Send the snapshot, and only that."
+              },
+              {
+                "id": "edge",
+                "name": "when nothing is gone, she gets the answers",
+                "code": "from feed import Feed\nf = Feed(keep=5)\nfor i in range(1, 46):\n    f.publish(f'answer {i}')\ngot = []\nresume(f, 40, got.append)\nassert [r[0] for r in got] == [41, 42, 43, 44, 45], str(got)",
+                "fail_md": "Here the oldest kept answer is exactly the one after hers, so nothing is missing and she needs no fresh page."
+              },
+              {
+                "id": "one-gone",
+                "name": "one answer gone is already too far",
+                "code": "from feed import Feed\nf = Feed(keep=5)\nfor i in range(1, 46):\n    f.publish(f'answer {i}')\ngot = []\nresume(f, 39, got.append)\nassert got == [(45, 'the page as it is now')], str(got)",
+                "fail_md": "One answer she needs is gone. Her last number is 39 and the oldest kept is 41, so 40 can't be sent."
+              },
+              {
+                "id": "live",
+                "name": "new answers still reach her afterwards",
+                "code": "from feed import Feed\nf = Feed(keep=5)\nfor i in range(1, 46):\n    f.publish(f'answer {i}')\ngot = []\nresume(f, 12, got.append)\nf.publish('next')\nassert got[-1][0] == 46 and [r[0] for r in got].count(46) == 1",
+                "fail_md": "After the fresh page, answer 46 never arrived. She still has to be listening."
+              }
+            ]
+          },
+          "hints": [
+            "Compare her last number with `feed.oldest()`. Which is the first answer she needs?",
+            "She needs `last_id + 1`. If that is older than the oldest kept, something is gone."
+          ],
+          "solution": "def resume(feed, last_id, send):\n    if last_id + 1 < feed.oldest():\n        send(feed.snapshot())\n    else:\n        for row in feed.after(last_id):\n            send(row)\n    feed.listen(send)\n\n\nimport asleep\nasleep.run(resume)",
+          "success_md": "A reader far behind gets an honest fresh page, and one who is not gets only the news. The number on the snapshot keeps the next reconnect right."
+        }
+      ]
+    },
+    {
+      "id": "s-all-of-it-or-the-latest",
+      "title": "All of it, or only the latest",
+      "md": "Bookbay sends more than answers down its streams. Catching up is work, and for some kinds of news it is wasted work. For each one, ask what a reader who was away would lose if she got only the newest one.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-sort-news",
+        "form": "sort",
+        "prompt_md": "Put each kind of news where it belongs.",
+        "spec": {
+          "buckets": [
+            {
+              "id": "all",
+              "label": "She needs each one"
+            },
+            {
+              "id": "last",
+              "label": "Only the newest matters"
+            }
+          ],
+          "items": [
+            {
+              "id": "ans",
+              "md": "The author's answer to a question",
+              "bucket": "all",
+              "why_md": "Each answer says something the others don't. A newer one does not replace it."
+            },
+            {
+              "id": "count",
+              "md": "How many are watching now",
+              "bucket": "last",
+              "why_md": "The newest number replaces every older one. Old counts are noise."
+            },
+            {
+              "id": "price",
+              "md": "The signed copy's price now",
+              "bucket": "last",
+              "why_md": "Only today's price is any use, however often it changed."
+            },
+            {
+              "id": "note",
+              "md": "The bookseller's note to Nia: *your copy is ready*",
+              "bucket": "all",
+              "why_md": "A note to her says something that no later message will repeat."
+            },
+            {
+              "id": "question",
+              "md": "Which question the author is on",
+              "bucket": "last",
+              "why_md": "Where the author is now replaces where they were."
+            }
+          ]
+        },
+        "explain_md": "A value is replaced by the next one. An event that stands for itself is not."
+      },
+      "after_md": "For the newest-only kind the server keeps one value, and sends it whenever a reader connects. No history, no last number, nothing to catch up: a plain reconnect is right. For the other kind you need what you just wrote."
+    },
+    {
+      "id": "s-answers-in-lumps",
+      "title": "The answers arrive in lumps",
+      "md": "A reader writes: *I thought this was live. Nothing for ages, then a pile of answers at once.* The server's log shows each answer written to the stream in the second it was published. Between the server and the reader stands a proxy, a machine that passes requests on to your servers.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-proxy",
+          "kind": "architecture",
+          "title": "A proxy stands in the middle",
+          "alt": "The reader's browser asks the proxy for the stream, and the proxy asks the server.",
+          "spec": {
+            "nodes": [
+              {
+                "id": "b",
+                "label": "Nia's browser",
+                "type": "client"
+              },
+              {
+                "id": "p",
+                "label": "Proxy",
+                "type": "server"
+              },
+              {
+                "id": "s",
+                "label": "Server",
+                "type": "service"
+              }
+            ],
+            "edges": [
+              {
+                "from": "b",
+                "to": "p",
+                "label": "GET stream"
+              },
+              {
+                "from": "p",
+                "to": "s",
+                "label": "GET stream"
+              }
+            ]
+          }
+        }
+      ],
+      "turn": {
+        "type": "turn",
+        "id": "tn-lumps",
+        "form": "pick",
+        "prompt_md": "Where are the answers most likely waiting?",
+        "spec": {
+          "options": [
+            {
+              "id": "a",
+              "md": "In the server, which saves them until the Q&A ends",
+              "why_md": "The log shows each answer written as soon as it was published."
+            },
+            {
+              "id": "b",
+              "md": "In the browser, which shows messages when the line closes",
+              "why_md": "The browser calls the page's function for each message as it arrives."
+            },
+            {
+              "id": "c",
+              "md": "In the database, which hands answers out in batches",
+              "why_md": "The server already has each answer when it writes it to the stream."
+            },
+            {
+              "id": "d",
+              "md": "In the proxy, gathering the reply before passing it on",
+              "why_md": "Yes. It is waiting for more before it sends.",
+              "correct": true
+            }
+          ]
+        },
+        "explain_md": "A stream only works if every machine on the way passes each piece on at once."
+      },
+      "after_md": "Many proxies collect a reply before passing it on. That is good for a page and fatal here. nginx, a common one, does it by default. The server can switch it off for this one reply with the header `X-Accel-Buffering: no`, or the proxy can be set up not to buffer this address."
+    },
+    {
+      "id": "s-a-quiet-line",
+      "title": "A quiet line gets cut",
+      "md": "Now Ines Vale thinks for two minutes, and nothing is written. The machines in between, which cut a quiet request after 60 seconds, as in *Short polling vs long polling*, cut a quiet stream just the same. The browser reconnects, catches up, and is cut again a minute later.\n\nThe cure is for the server to write a little something now and then, about every 15 seconds. A line that starts with a colon is a comment: the browser ignores it, and everything in between hears that the line is alive.",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "text",
+          "code": "id: 40\ndata: Yes, the orchard is real.\n\n: still here\n\n: still here\n\nid: 41\ndata: I wrote the ending first."
+        }
+      ]
+    },
+    {
+      "id": "s-one-way",
+      "title": "One way only",
+      "md": "A stream only runs from the server to the browser. When Nia has a question for the author, the page sends it as an ordinary `POST` beside the stream. For a question now and then, that is all you need.\n\nThere is one limit to know. Without HTTP/2, a browser opens at most six connections to one site, and a tab with a stream holds one for as long as it is open. A reader with seven Bookbay tabs finds the seventh waiting. With HTTP/2 many streams share one connection.\n\nWhat if readers talk all the time? Bookbay's reading rooms want each member to see who is typing and where the others are on the page: several messages a second, from every browser. That is *WebSockets and stateful connection servers*."
+    }
+  ],
+  "recap": {
+    "ask": "A reader's line breaks and comes back. What must the server do, so that nothing important is lost?",
+    "points": [
+      "A stream is one HTTP reply that never finishes; the browser reconnects and sends the last number it got.",
+      "The server keeps numbered news and sends what came after it, a fresh snapshot if something is gone, or just the current value.",
+      "Machines in between can hold a stream back or cut a quiet one: switch buffering off and send a comment now and then."
+    ],
+    "pitfall": "Thinking that automatic reconnect means nothing is lost."
+  },
+  "deeper": [
+    {
+      "title": "Telling the browser to stop",
+      "md": "A reply with status `204 No Content` tells an `EventSource` to stop reconnecting. Use it when the Q&A is over, so that finished pages do not keep asking."
+    },
+    {
+      "title": "Waiting before the next try",
+      "md": "A server can send a line `retry: 5000` to say how many milliseconds the browser should wait before it reconnects."
+    },
+    {
+      "title": "A line can be dead before anybody knows",
+      "md": "A browser reconnects when it learns that the line is broken. A phone that has just lost signal may not learn it for a while. The comment lines and the last number do not depend on when it does."
+    },
+    {
+      "title": "When the stream is cut while nothing is wrong",
+      "md": "Restarting a server closes its streams. Every reader reconnects and sends a last number, so a deploy costs a catch-up and loses nothing."
+    }
+  ],
+  "exit_ticket": [
+    "sd-server-sent-events/exit-1",
+    "sd-server-sent-events/exit-2",
+    "sd-server-sent-events/exit-3",
+    "sd-server-sent-events/exit-4",
+    "sd-server-sent-events/exit-5"
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-sse-dead-line",
+      "kind": "edge",
+      "title": "A line that is dead before anybody knows",
+      "level": 2,
+      "status": "stub"
+    },
+    {
+      "id": "dt-sse-deploy",
+      "kind": "mechanism",
+      "title": "Restarting a server that holds streams",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-sse-reconnect-lost",
+      "beat": "b-lesson",
+      "question": "If it reconnects by itself, why would anything be lost?",
+      "match": [
+        "reconnect by itself",
+        "why lost",
+        "automatic reconnect"
+      ],
+      "answer_md": "Reconnecting opens a new line. A new line carries what is sent on it from then on. What was said while there was none was written nowhere the reader can reach.",
+      "deeper_md": "The browser sends the number of the last message it got. Your server must answer it with what came after.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Reconnect and catch up",
+        "md": "Reconnect: a new line, done by the browser. Catch up: the missed messages, sent by your server.",
+        "verify": {
+          "id": "q-br-sse-reconnect",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-sse-resume"
+          ],
+          "prompt_md": "A phone loses signal for a minute and its stream reconnects. Who sends the missed messages?",
+          "options": [
+            {
+              "id": "a",
+              "md": "The browser, from what it stored",
+              "correct": false,
+              "why_md": "It never received them."
+            },
+            {
+              "id": "b",
+              "md": "Your server, by your code",
+              "correct": true,
+              "why_md": "Right: it reads the last number and sends what came after."
+            },
+            {
+              "id": "c",
+              "md": "Nobody, they are kept in the line",
+              "correct": false,
+              "why_md": "The old line is gone and kept nothing."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-sse-vs-ws",
+      "beat": "b-lesson",
+      "question": "Why not use WebSockets for everything?",
+      "match": [
+        "websockets instead",
+        "why not websocket",
+        "which one"
+      ],
+      "answer_md": "When only the server talks, a stream is simpler: it is ordinary HTTP, and the browser reconnects and reports where it got to. A browser that talks all the time needs something that runs both ways.",
+      "deeper_md": "The next lesson, on WebSockets, is about that case.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "One way or two",
+        "md": "A stream runs from the server to the browser. A WebSocket runs both ways and you write the reconnect yourself.",
+        "verify": {
+          "id": "q-br-sse-oneway",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-sse-stream"
+          ],
+          "prompt_md": "A page only needs to hear the score of a match. What is the simplest choice?",
+          "options": [
+            {
+              "id": "a",
+              "md": "A WebSocket with its own resume code",
+              "correct": false,
+              "why_md": "It works, and costs more than you need."
+            },
+            {
+              "id": "b",
+              "md": "A server-sent stream",
+              "correct": true,
+              "why_md": "Right: news flows one way, and resuming is built in."
+            },
+            {
+              "id": "c",
+              "md": "A new request every second",
+              "correct": false,
+              "why_md": "Most would come back empty."
+            }
+          ]
+        }
+      }
+    }
+  ],
   "problem_ideas": [
-    "Pick SSE, WebSockets or long polling for: sports scores, chat, delivery tracking, AI chat token stream, auction bidding",
-    "A client on SSE drops for 10 s: how does Last-Event-ID let it catch up, and what must the server retain?",
-    "Why can't SSE carry binary audio from the client?",
-    "A notification feed sends 1 event/min per user: argue for SSE over WebSockets",
-    "How does an SSE client send a 'mark as read' action back to the server?",
-    "Interviewer pushes back: 'WebSockets everywhere?'—give one reason not to"
+    "A client on a stream drops for 10 s: what does the browser send, and what must the server keep?",
+    "A notification feed sends one event a minute per user: argue for a stream over a WebSocket",
+    "Send a mixed feed of events and current values to a reader who was away for an hour",
+    "Find why a stream arrives in lumps after a proxy was added",
+    "Say what a server should send a reader whose last number is older than anything it still keeps",
+    "Say why the number of a message must come from something every server shares"
   ],
   "sources": [
     {
@@ -62,5 +762,664 @@
       "entry": "server-sent-events-sse/disadvantages"
     }
   ],
-  "status": "stub"
+  "status": "drafted",
+  "provenance": {
+    "origin": "static",
+    "job": "sd-u18-build-sd-server-sent-events",
+    "note": "Rebuilt as a screen lesson from design.md and the unit's seams. The first-pass stub is retired."
+  },
+  "parts": [
+    {
+      "id": "p1",
+      "title": "Server-sent events: a stream you can pick up again",
+      "beats": [
+        {
+          "id": "b-lesson",
+          "title": "Server-sent events: a stream you can pick up again",
+          "kcs": [
+            "kc-sse-stream",
+            "kc-sse-resume",
+            "kc-keep-or-latest"
+          ],
+          "est_minutes": 20,
+          "blocks": [
+            {
+              "id": "blk-sd-server-sent-events-recall-01",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-timeout",
+                "form": "pick",
+                "prompt_md": "In *HTTP: requests, status codes and the lost reply*, what does a browser's timeout tell you about the server?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Nothing about what the server did",
+                      "why_md": "Yes. The browser only stopped waiting.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "That the server has stopped working on it",
+                      "why_md": "The server may be halfway through, or finished."
+                    },
+                    {
+                      "id": "c",
+                      "md": "That the request never reached the server",
+                      "why_md": "It may have, and the reply was lost."
+                    }
+                  ]
+                },
+                "explain_md": "A timeout is the browser's own decision to stop waiting."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-held",
+                "form": "pick",
+                "prompt_md": "In *Short polling vs long polling*, what does the server do with a long-polling request when it has no news yet?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "It answers at once, saying there is nothing",
+                      "why_md": "That is short polling: ask, get an empty answer, ask again."
+                    },
+                    {
+                      "id": "b",
+                      "md": "It drops the request and waits for the next",
+                      "why_md": "The browser would be left waiting for nothing."
+                    },
+                    {
+                      "id": "c",
+                      "md": "It holds the request until news or a time limit",
+                      "why_md": "Yes. So the answer goes out the moment there is news.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "A held request answers when there is news, or after its time limit."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-a-reply-that-does-not-end-01",
+              "block": {
+                "type": "prose",
+                "title": "A reply that does not end",
+                "md": "Ines Vale is answering readers' questions live on Bookbay, and 60,000 people are watching. (Bookbay, Ines Vale and every figure here are invented.) With long polling, every answer she gives ends 60,000 requests, and all of them ask again at once. What if the request simply didn't end?\n\nThis is what one reader's browser sends, and what comes back."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-a-reply-that-does-not-end-11",
+              "block": {
+                "type": "code",
+                "lang": "http",
+                "code": "GET /events/qa/7 HTTP/1.1\n\nHTTP/1.1 200 OK\nContent-Type: text/event-stream\n\nid: 38\ndata: Yes, the orchard is real.\n\nid: 39\ndata: I wrote the ending first.",
+                "caption_md": "The browser asked once. These answers came minutes apart, inside this one reply."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-a-reply-that-does-not-end-12",
+              "block": {
+                "type": "prose",
+                "md": "This is a **stream** of **server-sent events**. It is ordinary HTTP: one request, then a reply whose body the server keeps adding to. Each message is a few lines of text. `data:` is what it says, `id:` is its number, and an empty line ends it. When Ines Vale answers the next question, the server writes three more lines into the reply that is already open. Nobody asks again. The connection that stays open for this we will mostly call a **line**."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-a-reply-that-does-not-end-13",
+              "block": {
+                "type": "diagram",
+                "id": "dg-stream",
+                "kind": "sequence",
+                "title": "One request, many answers",
+                "alt": "Nia's browser asks once; the server sends answers 38, 39 and 40 later, over the same line.",
+                "spec": {
+                  "participants": [
+                    {
+                      "id": "b",
+                      "label": "Nia's browser"
+                    },
+                    {
+                      "id": "s",
+                      "label": "Server"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "b",
+                      "to": "s",
+                      "label": "open the stream"
+                    },
+                    {
+                      "from": "s",
+                      "to": "b",
+                      "label": "answer 38",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "s",
+                      "to": "b",
+                      "label": "answer 39",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "s",
+                      "to": "b",
+                      "label": "answer 40",
+                      "kind": "reply"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-a-reply-that-does-not-end-14",
+              "block": {
+                "type": "prose",
+                "md": "Browsers can read this by themselves, with `EventSource`. The page gives it an address, and it calls the page's function for every message:"
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-a-reply-that-does-not-end-15",
+              "block": {
+                "type": "code",
+                "lang": "text",
+                "code": "const stream = new EventSource(\"/events/qa/7\");\nstream.onmessage = (event) => show(event.data);"
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-a-reply-that-does-not-end-16",
+              "block": {
+                "type": "prose",
+                "md": "Here the line stays, and only the news travels. What happens when a line breaks is the rest of this lesson."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-ninety-seconds-in-a-tunnel-01",
+              "block": {
+                "type": "prose",
+                "title": "Ninety seconds in a tunnel",
+                "md": "Nia is watching on the train. At 19:05 her page shows the answers up to number 40. Then the train enters a tunnel, and for 90 seconds her phone has no signal. The author does not wait: answers 41 to 45 are said in that time.\n\nOut of the tunnel, the browser finds the line broken and opens the stream again, by itself. A few seconds later the author says answer 46. Bookbay's programmer has written nothing for this case."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-ninety-seconds-in-a-tunnel-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-tunnel",
+                "form": "pick",
+                "prompt_md": "What does Nia's page show a minute after the tunnel?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "All of 41 to 46, in order, since the browser reconnects",
+                      "why_md": "It does reconnect, and that is all it does. A new line carries what is sent on it from now on."
+                    },
+                    {
+                      "id": "b",
+                      "md": "46 and what comes later, with no sign of 41 to 45",
+                      "why_md": "Yes. Nothing on her screen says that five answers are missing.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "Nothing further, until she reloads the page herself",
+                      "why_md": "The stream reconnects without a reload."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Every answer of the evening again, starting from 1",
+                      "why_md": "A new line replays nothing unless the server decides to."
+                    }
+                  ]
+                },
+                "explain_md": "Reconnecting opens a new line. It does not bring back what was said while there was none."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-ninety-seconds-in-a-tunnel-04",
+              "block": {
+                "type": "prose",
+                "md": "**46 and what comes later. 41 to 45 are gone.** *It reconnects by itself* is true, and it is only half of it. The server wrote those answers to nobody, or into a line that was already dead. They are not waiting anywhere on the new one."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-where-did-you-get-to-01",
+              "block": {
+                "type": "prose",
+                "title": "Where did you get to?",
+                "md": "Who knows what Nia is missing? Not the server. When it wrote 41 into a dead line, that write looked like any other.\n\n*Couldn't it remember what it sent each reader?* It can remember what it sent, not what arrived. The one who knows is Nia's browser, and it says so. Here is the request it sends when it opens the stream again:"
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-where-did-you-get-to-11",
+              "block": {
+                "type": "code",
+                "lang": "http",
+                "code": "GET /events/qa/7 HTTP/1.1\nLast-Event-ID: 40"
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-where-did-you-get-to-12",
+              "block": {
+                "type": "prose",
+                "md": "The browser kept the `id:` of the last message it got, and puts it in the header `Last-Event-ID`. We call it her **last number**. With a held request, the page wrote its number into the address itself; here the browser does it for you, and you write no code. It is also all the browser does: a server that ignores the header behaves as before. **Answering it is your job**, and it takes two things. The server must still *have* the answers, and it must send the ones after her number."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-where-did-you-get-to-13",
+              "block": {
+                "type": "prose",
+                "md": "Where do the numbers come from? Bookbay has several servers, and the reconnect may land on another one. If each counted in its own memory, 40 would mean something else there, and a restart would begin again at 1. So an answer's number is the one its row got when it was saved, in the database: **the record**. Every server reads the same one."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-where-did-you-get-to-14",
+              "block": {
+                "type": "prose",
+                "md": "*Couldn't the server send the whole evening again each time?* It would work, if the page threw away what it already has. But an evening is about 360 answers, 180 KB, and you would send it again to every phone that went through a tunnel. The number lets you send only what is missing."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-send-what-she-missed-01",
+              "block": {
+                "type": "prose",
+                "title": "Send her what she missed",
+                "md": "Now write the server's half, on a toy. `feed.py` keeps the numbered answers, as the answers table would, and `tunnel.py` plays Nia's evening: she gets 38 to 40 live, loses the line while 41 to 45 are said, and comes back saying `40`. The last two lines of your file start it, and your `resume` runs at that moment.\n\n`feed.after(n)` gives the kept answers numbered above `n`, each as a `(number, text)` pair. `send(row)` writes one to her. `feed.listen(send)` passes every new answer to `send`. When it works, she has 38 to 47, none missing and none twice."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-send-what-she-missed-11",
+              "block": {
+                "type": "steps",
+                "items": [
+                  {
+                    "md": "Press Run, and read what reaches Nia.",
+                    "when": "ran"
+                  },
+                  {
+                    "md": "Change `resume` so that she gets 41 to 45 too, none twice, and still gets new ones.",
+                    "when": "missed"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-send-what-she-missed-12",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-resume",
+                "lang": "python",
+                "file": "resume.py",
+                "given": [
+                  {
+                    "name": "feed.py",
+                    "code": "\"\"\"A toy of the server's record of answers, for this lesson.\n\nNo network and no database. It keeps the numbered answers in a\nlist, as the answers table would, and it hands each new one to\neverybody who is listening.\n\"\"\"\n\n\nclass Feed:\n    def __init__(self, keep=100):\n        self.rows = []          # (number, text), oldest first\n        self.keep = keep        # how many answers it still has\n        self.listeners = []\n\n    def publish(self, text):\n        last = self.rows[-1][0] if self.rows else 0\n        row = (last + 1, text)\n        self.rows.append(row)\n        del self.rows[:-self.keep]\n        for send in list(self.listeners):\n            send(row)\n\n    def after(self, last):\n        \"\"\"The kept answers with a number bigger than last.\"\"\"\n        return [row for row in self.rows if row[0] > last]\n\n    def oldest(self):\n        \"\"\"The number of the oldest answer still kept.\"\"\"\n        return self.rows[0][0]\n\n    def snapshot(self):\n        \"\"\"The whole page as it is now, as one row.\"\"\"\n        return (self.rows[-1][0], \"the page as it is now\")\n\n    def listen(self, send):\n        self.listeners.append(send)\n",
+                    "note_md": "A toy of the server's record of answers for this lesson. It is no product."
+                  },
+                  {
+                    "name": "tunnel.py",
+                    "code": "\"\"\"Nia on the train: the line breaks, then she is back.\"\"\"\nfrom feed import Feed\n\n\ndef run(resume):\n    feed = Feed()\n    for n in range(1, 38):\n        feed.publish(f\"answer {n}\")\n\n    screen = []                       # what reaches Nia's phone\n    feed.listen(screen.append)\n    for n in range(38, 41):\n        feed.publish(f\"answer {n}\")\n\n    feed.listeners.clear()            # into the tunnel\n    for n in range(41, 46):\n        feed.publish(f\"answer {n}\")\n\n    resume(feed, 40, screen.append)   # out: her last number is 40\n\n    for n in range(46, 48):\n        feed.publish(f\"answer {n}\")\n\n    print(\"Nia has:\", \" \".join(str(n) for n, _ in screen))\n",
+                    "note_md": "Plays Nia's evening with the tunnel and prints what reaches her."
+                  }
+                ],
+                "code": "def resume(feed, last_id, send):\n    # last_id: the number of the last answer she has\n    feed.listen(send)\n\n\nimport tunnel\ntunnel.run(resume)",
+                "check": {
+                  "tests": [
+                    {
+                      "id": "missed",
+                      "name": "she gets every answer she missed",
+                      "code": "from feed import Feed\nf = Feed(keep=100)\nfor i in range(1, 46):\n    f.publish(f'answer {i}')\ngot = []\nresume(f, 40, got.append)\nassert {41, 42, 43, 44, 45} <= {r[0] for r in got}\ngot.clear()\nresume(f, 22, got.append)\nassert set(range(23, 46)) <= {r[0] for r in got}",
+                      "fail_md": "Some of the answers after her last number never reach her. The record still has them: ask it for them."
+                    },
+                    {
+                      "id": "no-repeat",
+                      "name": "nothing old, nothing twice, in order",
+                      "code": "from feed import Feed\nf = Feed(keep=100)\nfor i in range(1, 46):\n    f.publish(f'answer {i}')\ngot = []\nresume(f, 40, got.append)\nassert [r[0] for r in got] == [41, 42, 43, 44, 45], str([r[0] for r in got])",
+                      "fail_md": "She gets something she already has, or gets one twice, or out of order. Send only the numbers above her last one."
+                    },
+                    {
+                      "id": "live",
+                      "name": "a new answer still reaches her",
+                      "code": "from feed import Feed\nf = Feed(keep=100)\nfor i in range(1, 46):\n    f.publish(f'answer {i}')\ngot = []\nresume(f, 40, got.append)\nf.publish('next')\nassert [r[0] for r in got].count(46) == 1",
+                      "fail_md": "Answer 46, published after you finished, never arrived. Are you still listening for new ones?"
+                    }
+                  ]
+                },
+                "hints": [
+                  "Which answers does the record hold that she does not have? `feed.after` gives them.",
+                  "Send those first, one by one, and only then call `feed.listen(send)`."
+                ],
+                "solution": "def resume(feed, last_id, send):\n    for row in feed.after(last_id):\n        send(row)\n    feed.listen(send)\n\n\nimport tunnel\ntunnel.run(resume)",
+                "success_md": "That is catching up. In this toy nothing is published while your function runs. A real server has no such luck, and then the order of these lines matters: *Routing messages to millions of open connections* comes back to it."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-too-far-behind-01",
+              "block": {
+                "type": "prose",
+                "title": "When her number is too old",
+                "md": "A server cannot keep every message ready for ever. A reading room's chat runs for months, and resending months of chat is no way to catch up. So a server keeps a stretch of recent news, and older news stays in the database. Here the toy keeps only the latest five, to make the point.\n\nNia's phone slept for an hour. It says her last number is 12. The oldest answer the server still keeps is 41."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-too-far-behind-11",
+              "block": {
+                "type": "prose",
+                "md": "A catch-up that sends whatever is still kept looks right and is not: she would get a few late answers, with nothing to say that others are gone. A hole she cannot see is worse than being told she is behind. So the server sends a **snapshot** instead: the page as it stands now, numbered with the newest answer, so that her next reconnect starts from the right place. `feed.snapshot()` gives that as one row, and `feed.oldest()` gives the number of the oldest kept answer."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-too-far-behind-12",
+              "block": {
+                "type": "steps",
+                "items": [
+                  {
+                    "md": "Press Run. Which answers should she have had, and would she know they are gone?",
+                    "when": "ran"
+                  },
+                  {
+                    "md": "If something she needs is no longer kept, send only the snapshot. Nothing is missing when the oldest kept answer is the one right after hers.",
+                    "when": "far"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-too-far-behind-13",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-resume-far",
+                "lang": "python",
+                "file": "resume.py",
+                "given": [
+                  {
+                    "name": "feed.py",
+                    "code": "\"\"\"A toy of the server's record of answers, for this lesson.\n\nNo network and no database. It keeps the numbered answers in a\nlist, as the answers table would, and it hands each new one to\neverybody who is listening.\n\"\"\"\n\n\nclass Feed:\n    def __init__(self, keep=100):\n        self.rows = []          # (number, text), oldest first\n        self.keep = keep        # how many answers it still has\n        self.listeners = []\n\n    def publish(self, text):\n        last = self.rows[-1][0] if self.rows else 0\n        row = (last + 1, text)\n        self.rows.append(row)\n        del self.rows[:-self.keep]\n        for send in list(self.listeners):\n            send(row)\n\n    def after(self, last):\n        \"\"\"The kept answers with a number bigger than last.\"\"\"\n        return [row for row in self.rows if row[0] > last]\n\n    def oldest(self):\n        \"\"\"The number of the oldest answer still kept.\"\"\"\n        return self.rows[0][0]\n\n    def snapshot(self):\n        \"\"\"The whole page as it is now, as one row.\"\"\"\n        return (self.rows[-1][0], \"the page as it is now\")\n\n    def listen(self, send):\n        self.listeners.append(send)\n",
+                    "note_md": "A toy of the server's record of answers for this lesson. It is no product."
+                  },
+                  {
+                    "name": "asleep.py",
+                    "code": "\"\"\"Nia's phone slept for an hour. The server keeps five answers.\"\"\"\nfrom feed import Feed\n\n\ndef run(resume):\n    feed = Feed(keep=5)\n    for n in range(1, 46):\n        feed.publish(f\"answer {n}\")\n\n    screen = []\n    resume(feed, 12, screen.append)   # her last number is 12\n    feed.publish(\"answer 46\")\n\n    print(\"Nia had up to 12. Now she gets:\")\n    for number, text in screen:\n        print(\" \", number, text)\n",
+                    "note_md": "Plays Nia's phone after an hour asleep and prints what she gets."
+                  }
+                ],
+                "code": "def resume(feed, last_id, send):\n    for row in feed.after(last_id):\n        send(row)\n    feed.listen(send)\n\n\nimport asleep\nasleep.run(resume)",
+                "check": {
+                  "tests": [
+                    {
+                      "id": "far",
+                      "name": "too far behind: the fresh page instead",
+                      "code": "from feed import Feed\nf = Feed(keep=5)\nfor i in range(1, 46):\n    f.publish(f'answer {i}')\ngot = []\nresume(f, 12, got.append)\nassert got == [(45, 'the page as it is now')], str(got)",
+                      "fail_md": "Some answers she needs are no longer kept, so sending the kept ones leaves a hole she can't see. Send the snapshot, and only that."
+                    },
+                    {
+                      "id": "edge",
+                      "name": "when nothing is gone, she gets the answers",
+                      "code": "from feed import Feed\nf = Feed(keep=5)\nfor i in range(1, 46):\n    f.publish(f'answer {i}')\ngot = []\nresume(f, 40, got.append)\nassert [r[0] for r in got] == [41, 42, 43, 44, 45], str(got)",
+                      "fail_md": "Here the oldest kept answer is exactly the one after hers, so nothing is missing and she needs no fresh page."
+                    },
+                    {
+                      "id": "one-gone",
+                      "name": "one answer gone is already too far",
+                      "code": "from feed import Feed\nf = Feed(keep=5)\nfor i in range(1, 46):\n    f.publish(f'answer {i}')\ngot = []\nresume(f, 39, got.append)\nassert got == [(45, 'the page as it is now')], str(got)",
+                      "fail_md": "One answer she needs is gone. Her last number is 39 and the oldest kept is 41, so 40 can't be sent."
+                    },
+                    {
+                      "id": "live",
+                      "name": "new answers still reach her afterwards",
+                      "code": "from feed import Feed\nf = Feed(keep=5)\nfor i in range(1, 46):\n    f.publish(f'answer {i}')\ngot = []\nresume(f, 12, got.append)\nf.publish('next')\nassert got[-1][0] == 46 and [r[0] for r in got].count(46) == 1",
+                      "fail_md": "After the fresh page, answer 46 never arrived. She still has to be listening."
+                    }
+                  ]
+                },
+                "hints": [
+                  "Compare her last number with `feed.oldest()`. Which is the first answer she needs?",
+                  "She needs `last_id + 1`. If that is older than the oldest kept, something is gone."
+                ],
+                "solution": "def resume(feed, last_id, send):\n    if last_id + 1 < feed.oldest():\n        send(feed.snapshot())\n    else:\n        for row in feed.after(last_id):\n            send(row)\n    feed.listen(send)\n\n\nimport asleep\nasleep.run(resume)",
+                "success_md": "A reader far behind gets an honest fresh page, and one who is not gets only the news. The number on the snapshot keeps the next reconnect right."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-all-of-it-or-the-latest-01",
+              "block": {
+                "type": "prose",
+                "title": "All of it, or only the latest",
+                "md": "Bookbay sends more than answers down its streams. Catching up is work, and for some kinds of news it is wasted work. For each one, ask what a reader who was away would lose if she got only the newest one."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-all-of-it-or-the-latest-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-sort-news",
+                "form": "sort",
+                "prompt_md": "Put each kind of news where it belongs.",
+                "spec": {
+                  "buckets": [
+                    {
+                      "id": "all",
+                      "label": "She needs each one"
+                    },
+                    {
+                      "id": "last",
+                      "label": "Only the newest matters"
+                    }
+                  ],
+                  "items": [
+                    {
+                      "id": "ans",
+                      "md": "The author's answer to a question",
+                      "bucket": "all",
+                      "why_md": "Each answer says something the others don't. A newer one does not replace it."
+                    },
+                    {
+                      "id": "count",
+                      "md": "How many are watching now",
+                      "bucket": "last",
+                      "why_md": "The newest number replaces every older one. Old counts are noise."
+                    },
+                    {
+                      "id": "price",
+                      "md": "The signed copy's price now",
+                      "bucket": "last",
+                      "why_md": "Only today's price is any use, however often it changed."
+                    },
+                    {
+                      "id": "note",
+                      "md": "The bookseller's note to Nia: *your copy is ready*",
+                      "bucket": "all",
+                      "why_md": "A note to her says something that no later message will repeat."
+                    },
+                    {
+                      "id": "question",
+                      "md": "Which question the author is on",
+                      "bucket": "last",
+                      "why_md": "Where the author is now replaces where they were."
+                    }
+                  ]
+                },
+                "explain_md": "A value is replaced by the next one. An event that stands for itself is not."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-all-of-it-or-the-latest-04",
+              "block": {
+                "type": "prose",
+                "md": "For the newest-only kind the server keeps one value, and sends it whenever a reader connects. No history, no last number, nothing to catch up: a plain reconnect is right. For the other kind you need what you just wrote."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-answers-in-lumps-01",
+              "block": {
+                "type": "prose",
+                "title": "The answers arrive in lumps",
+                "md": "A reader writes: *I thought this was live. Nothing for ages, then a pile of answers at once.* The server's log shows each answer written to the stream in the second it was published. Between the server and the reader stands a proxy, a machine that passes requests on to your servers."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-answers-in-lumps-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-proxy",
+                "kind": "architecture",
+                "title": "A proxy stands in the middle",
+                "alt": "The reader's browser asks the proxy for the stream, and the proxy asks the server.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "b",
+                      "label": "Nia's browser",
+                      "type": "client"
+                    },
+                    {
+                      "id": "p",
+                      "label": "Proxy",
+                      "type": "server"
+                    },
+                    {
+                      "id": "s",
+                      "label": "Server",
+                      "type": "service"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "b",
+                      "to": "p",
+                      "label": "GET stream"
+                    },
+                    {
+                      "from": "p",
+                      "to": "s",
+                      "label": "GET stream"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-answers-in-lumps-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-lumps",
+                "form": "pick",
+                "prompt_md": "Where are the answers most likely waiting?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "In the server, which saves them until the Q&A ends",
+                      "why_md": "The log shows each answer written as soon as it was published."
+                    },
+                    {
+                      "id": "b",
+                      "md": "In the browser, which shows messages when the line closes",
+                      "why_md": "The browser calls the page's function for each message as it arrives."
+                    },
+                    {
+                      "id": "c",
+                      "md": "In the database, which hands answers out in batches",
+                      "why_md": "The server already has each answer when it writes it to the stream."
+                    },
+                    {
+                      "id": "d",
+                      "md": "In the proxy, gathering the reply before passing it on",
+                      "why_md": "Yes. It is waiting for more before it sends.",
+                      "correct": true
+                    }
+                  ]
+                },
+                "explain_md": "A stream only works if every machine on the way passes each piece on at once."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-answers-in-lumps-04",
+              "block": {
+                "type": "prose",
+                "md": "Many proxies collect a reply before passing it on. That is good for a page and fatal here. nginx, a common one, does it by default. The server can switch it off for this one reply with the header `X-Accel-Buffering: no`, or the proxy can be set up not to buffer this address."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-a-quiet-line-01",
+              "block": {
+                "type": "prose",
+                "title": "A quiet line gets cut",
+                "md": "Now Ines Vale thinks for two minutes, and nothing is written. The machines in between, which cut a quiet request after 60 seconds, as in *Short polling vs long polling*, cut a quiet stream just the same. The browser reconnects, catches up, and is cut again a minute later.\n\nThe cure is for the server to write a little something now and then, about every 15 seconds. A line that starts with a colon is a comment: the browser ignores it, and everything in between hears that the line is alive."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-a-quiet-line-11",
+              "block": {
+                "type": "code",
+                "lang": "text",
+                "code": "id: 40\ndata: Yes, the orchard is real.\n\n: still here\n\n: still here\n\nid: 41\ndata: I wrote the ending first."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-one-way-01",
+              "block": {
+                "type": "prose",
+                "title": "One way only",
+                "md": "A stream only runs from the server to the browser. When Nia has a question for the author, the page sends it as an ordinary `POST` beside the stream. For a question now and then, that is all you need.\n\nThere is one limit to know. Without HTTP/2, a browser opens at most six connections to one site, and a tab with a stream holds one for as long as it is open. A reader with seven Bookbay tabs finds the seventh waiting. With HTTP/2 many streams share one connection.\n\nWhat if readers talk all the time? Bookbay's reading rooms want each member to see who is typing and where the others are on the page: several messages a second, from every browser. That is *WebSockets and stateful connection servers*."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-recap-01",
+              "block": {
+                "type": "remember",
+                "ask": "A reader's line breaks and comes back. What must the server do, so that nothing important is lost?",
+                "points": [
+                  "A stream is one HTTP reply that never finishes; the browser reconnects and sends the last number it got.",
+                  "The server keeps numbered news and sends what came after it, a fresh snapshot if something is gone, or just the current value.",
+                  "Machines in between can hold a stream back or cut a quiet one: switch buffering off and send a comment now and then."
+                ],
+                "pitfall": "Thinking that automatic reconnect means nothing is lost."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-deeper1-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Telling the browser to stop",
+                "md": "A reply with status `204 No Content` tells an `EventSource` to stop reconnecting. Use it when the Q&A is over, so that finished pages do not keep asking."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-deeper2-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "Waiting before the next try",
+                "md": "A server can send a line `retry: 5000` to say how many milliseconds the browser should wait before it reconnects."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "A line can be dead before anybody knows",
+                "md": "A browser reconnects when it learns that the line is broken. A phone that has just lost signal may not learn it for a while. The comment lines and the last number do not depend on when it does."
+              }
+            },
+            {
+              "id": "blk-sd-server-sent-events-deeper4-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "When the stream is cut while nothing is wrong",
+                "md": "Restarting a server closes its streams. Every reader reconnects and sends a last number, so a deploy costs a catch-up and loses nothing."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
