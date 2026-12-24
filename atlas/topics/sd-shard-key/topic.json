@@ -1,411 +1,754 @@
 {
-  "hook": {
-    "md": "A social app hashes user_id across 16 shards. One celebrity's page draws 40% of all read requests, and every read of it goes to the shard that holds that user_id.",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-celebrity-share",
-      "form": "pick",
-      "prompt_md": "About what share of all reads hits that shard?",
-      "spec": {
-        "options": [
-          {
-            "id": "a",
-            "md": "About 6%, one in 16",
-            "why_md": "That would mean hashing also splits one user's reads across shards. It spreads different users, but one user_id always maps to one shard.",
-            "misconception": "mc-hashing-evens-load"
-          },
-          {
-            "id": "b",
-            "md": "At least 40%",
-            "correct": true,
-            "why_md": "All of the celebrity's reads go to one shard, so it takes 40% plus its fair share of the rest."
-          },
-          {
-            "id": "c",
-            "md": "About 2.5%, 40% ÷ 16",
-            "why_md": "That would mean the celebrity's reads are divided among all 16 shards. They are not: the key decides one shard.",
-            "misconception": "mc-hashing-evens-load"
-          }
-        ]
-      },
-      "explain_md": "Hashing places each user_id on one shard, so the celebrity's 40% lands together. Add that shard's usual share of the other 60% and it takes about 44% of all reads."
-    }
-  },
-  "answer": "A **hot shard** is one shard that receives most of the traffic because the shard key is skewed. A shard key with many values, even load and a fit to the main query avoids it.",
-  "flow": [
+  "schema": "adhy.topic/2",
+  "id": "sd-shard-key",
+  "version": 2,
+  "title": "Choosing a shard key and avoiding hot shards",
+  "size": "standard",
+  "est_min": 27,
+  "kcs": [
     {
-      "id": "s-one-key-overloads-one-shard",
-      "kind": "example",
-      "title": "One popular key overloads one shard",
-      "md": "Total reads are 100,000 per second. The celebrity's 40,000 all go to one shard. The other 60,000 spread evenly: 3,750 per shard. So the celebrity's shard takes 40,000 + 3,750 = 43,750 reads per second, about 12 times the others.",
-      "block": {
-        "type": "diagram",
-        "id": "dg-hot-shard-load",
-        "kind": "chart",
-        "title": "Reads per second on each shard",
-        "alt": "Bar chart of reads per second. The celebrity's shard takes 43,750 reads per second. Each of the other 15 shards takes 3,750 reads per second.",
-        "spec": {
-          "type": "bar",
-          "x": {
-            "label": "Shard",
-            "categories": [
-              "Celebrity shard",
-              "Each other shard"
-            ]
-          },
-          "y": {
-            "label": "Reads",
-            "unit": "reads/s",
-            "min": 0,
-            "max": 50000
-          },
-          "series": [
-            {
-              "label": "Reads per second",
-              "values": [
-                43750,
-                3750
-              ]
-            }
-          ]
-        }
-      }
+      "id": "kc-shard-key-criteria",
+      "version": 2,
+      "statement": "A shard key is chosen for all the tables together: rows written in one transaction need the same key value, and a request reaches one shard only if the program can work the value out from what the request holds."
     },
     {
-      "id": "s-three-tests-for-a-key",
-      "kind": "explain",
-      "title": "A good shard key passes three tests",
-      "md": "**High cardinality** means many distinct values, so a two-value status can never use more than two shards. Even load: no value draws far more traffic than the rest. Fits the main query: it filters on the key, so one shard answers.",
-      "block": {
-        "type": "compare",
-        "title": "Three tests for a shard key",
-        "columns": [
-          "Test",
-          "Ask",
-          "Fails when"
-        ],
-        "rows": [
-          [
-            "Many values",
-            "How many distinct values?",
-            "The key is a status or a flag"
-          ],
-          [
-            "Even load",
-            "Does any value draw most traffic?",
-            "One user or one date is popular"
-          ],
-          [
-            "Fits the query",
-            "Does the main query filter on it?",
-            "Queries must look elsewhere"
-          ]
-        ]
-      }
-    },
-    {
-      "id": "s-salt-the-hot-key",
-      "kind": "worked",
-      "title": "Salting spreads a hot key",
-      "md": "**Key salting** adds a suffix to the hot key, so one key becomes several: `user_42` becomes `user_42#0` to `user_42#7`.",
-      "block": {
-        "type": "worked_example",
-        "title": "Salting the celebrity key",
-        "problem_md": "The 8 salted keys land on 8 different shards. Where do the celebrity's 40,000 reads per second go?",
-        "steps": [
-          {
-            "md": "Each salted key gets 40,000 ÷ 8 = **5,000 reads per second**."
-          },
-          {
-            "md": "Each of those shards also keeps its usual 3,750 reads per second from other users."
-          }
-        ],
-        "answer_md": "Each of the 8 shards takes 5,000 from the celebrity plus its usual 3,750."
-      },
-      "turn": {
-        "type": "turn",
-        "id": "tn-salted-load",
-        "form": "fill",
-        "prompt_md": "Finish it.",
-        "spec": {
-          "text": "The busiest shard now takes {{1}} reads per second.",
-          "blanks": [
-            {
-              "id": "1",
-              "answer": "8,750",
-              "options": [
-                "5,000",
-                "8,750",
-                "43,750"
-              ]
-            }
-          ]
-        },
-        "explain_md": "5,000 + 3,750 = 8,750, down from 43,750. The cost: reading the whole celebrity key now means asking 8 keys."
-      }
-    },
-    {
-      "id": "s-no-key-asks-every-shard",
-      "kind": "explain",
-      "title": "Skipping the shard key asks every shard",
-      "md": "A query without the shard key goes to every shard. Finding a user by email, with users sharded by user_id, is sent to all 16 shards and the app merges the answers: a **scatter-gather query**. One lookup becomes 16 requests, and the slowest shard sets the wait. Joins and transactions across shards need application code."
-    },
-    {
-      "id": "s-sort-the-designs",
-      "kind": "try",
-      "title": "Sort the designs by problem",
-      "md": "Decide each design's main problem.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-sort-designs",
-        "form": "sort",
-        "prompt_md": "Sort each design.",
-        "spec": {
-          "buckets": [
-            {
-              "id": "hot",
-              "label": "Hot shard"
-            },
-            {
-              "id": "scatter",
-              "label": "Scatter-gather"
-            },
-            {
-              "id": "ok",
-              "label": "Works well"
-            }
-          ],
-          "items": [
-            {
-              "id": "a",
-              "md": "Orders keyed by order date; today's orders get most writes",
-              "bucket": "hot",
-              "why_md": "Every new order carries today's date, so one shard takes nearly all the writes."
-            },
-            {
-              "id": "b",
-              "md": "Users keyed by user_id; find a user by email",
-              "bucket": "scatter",
-              "why_md": "Email is not the key, so the query must ask every shard."
-            },
-            {
-              "id": "c",
-              "md": "Chat messages keyed by conversation_id; open one conversation",
-              "bucket": "ok",
-              "why_md": "The query filters on the key, so one shard answers, and conversations spread out."
-            },
-            {
-              "id": "d",
-              "md": "Tickets keyed by status, open or closed",
-              "bucket": "hot",
-              "why_md": "Two values mean two shards at most, and most tickets sit in one status."
-            },
-            {
-              "id": "e",
-              "md": "Orders keyed by customer_id; find all orders placed today",
-              "bucket": "scatter",
-              "why_md": "Today's orders belong to many customers, so every shard must be asked."
-            },
-            {
-              "id": "f",
-              "md": "Posts keyed by user_id; list one ordinary user's posts",
-              "bucket": "ok",
-              "why_md": "The query filters on the key and typical users give an even spread."
-            }
-          ]
-        },
-        "explain_md": "A skewed key gives a hot shard. A query that skips the key scatters to every shard. A key that matches the query and spreads evenly works well."
-      }
+      "id": "kc-hot-shard",
+      "version": 2,
+      "statement": "Every row with one value lives on one shard. Before running, look for the value with the most behind it and for whatever all the requests of this second share. A hot read gets copies, a hot write is split into parts, a big customer gets a shard of its own."
     }
   ],
-  "recap": {
-    "ask": "Why does hashing user_id not protect against one very popular celebrity?",
-    "points": [
-      "Pick a key with many values, even load and a fit to the main query.",
-      "A hot shard comes from one key drawing most traffic. Salting spreads that key over several shards.",
-      "A query without the shard key is scatter-gather: every shard must answer."
-    ],
-    "pitfall": "Hashing spreads different keys evenly, not traffic. One very popular key still lands on a single shard."
-  },
-  "deeper": [
-    {
-      "title": "What salting costs",
-      "md": "Salting trades one problem for another. Writes pick a random suffix, which spreads them. But reading the whole key now means asking all 8 salted keys and merging the answers, which is a small scatter-gather. So salt only keys you know are hot, and keep the number of suffixes small."
-    },
-    {
-      "title": "Finding a user by email without 16 requests",
-      "md": "Keep a lookup table, itself sharded by email, that maps each email to a user_id. The query asks one shard for the user_id, then one shard for the user: 2 requests instead of 16. The cost is keeping the table in step with the users."
-    },
-    {
-      "title": "Shard keys in an interview",
-      "md": "State the main query first, then pick the key it filters on. Chat messages: conversation_id, so one conversation sits on one shard. URL mappings: the short code, so every redirect asks one shard. Then name the risk of that key, such as one conversation or one link going viral, and say how you would handle it."
-    }
+  "mode_hint": "prediction",
+  "mode": "prediction",
+  "requires": [
+    "sd-sharding-strategies"
   ],
-  "visual_fit": {
-    "kind": "chart",
-    "why": "The hot shard is a difference in load between shards, which a bar chart shows at once."
-  },
-  "glossary": [
-    {
-      "term": "hot shard",
-      "md": "A shard that receives far more traffic than the others because the shard key sends most requests to it."
-    },
-    {
-      "term": "scatter-gather query",
-      "md": "A query that does not use the shard key, so it is sent to every shard and the results are merged."
-    },
-    {
-      "term": "key salting",
-      "md": "Adding a suffix to a hot key so its data spreads over several keys, and so over several shards."
-    }
+  "suggests": [
+    "sd-hot-keys-thundering-herd"
+  ],
+  "confusable_with": [
+    "sd-hot-keys-thundering-herd"
+  ],
+  "introduces": [
+    "hot shard",
+    "salting"
+  ],
+  "uses": [
+    "shard key",
+    "sharding",
+    "access pattern",
+    "hot key",
+    "directory-based sharding"
   ],
   "misconceptions": [
     {
       "id": "mc-hashing-evens-load",
-      "statement": "Hashing the shard key spreads the load evenly even when one key is very popular.",
+      "statement": "Hashing the shard key spreads the load evenly even when one value is very large.",
       "tags": [
         "kc-hot-shard"
       ]
     },
     {
       "id": "mc-low-cardinality-ok",
-      "statement": "A key with only a few values, such as status, is a fine shard key.",
+      "statement": "A key with only a few values, such as country, is a fine shard key.",
       "tags": [
         "kc-shard-key-criteria"
       ]
     },
     {
       "id": "mc-any-query-one-shard",
-      "statement": "Any query on a sharded table is answered by a single shard.",
+      "statement": "Any request on a sharded table is answered by one shard.",
       "tags": [
-        "kc-cross-shard-cost"
+        "kc-shard-key-criteria"
+      ]
+    },
+    {
+      "id": "mc-key-per-table",
+      "statement": "Each table can be given its best key on its own.",
+      "tags": [
+        "kc-shard-key-criteria"
+      ]
+    },
+    {
+      "id": "mc-split-hot-read",
+      "statement": "Splitting a value into parts cures any hot spot, reads included.",
+      "tags": [
+        "kc-hot-shard"
       ]
     }
   ],
-  "anticipated_doubts": [
+  "glossary": [
     {
-      "id": "d-hash-still-hot",
-      "beat": "b-lesson",
-      "question": "Why doesn't hashing fix a hot shard?",
-      "match": [
-        "hash fix hot",
-        "hashing hot shard",
-        "hash spread",
-        "celebrity shard"
-      ],
-      "answer_md": "Hashing decides which shard a key goes to. It spreads many different keys evenly, but one key always maps to one shard, however popular it is.",
-      "deeper_md": "Hashing evens out key counts. The load of a single key is a separate matter, and salting is what splits it.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "Many keys or one key",
-        "md": "1,000 ordinary users hashed over 16 shards put about 63 on each. One user with 40% of the traffic still sits on exactly one shard.",
-        "verify": {
-          "id": "q-br-hash-still-hot",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-hot-shard"
-          ],
-          "prompt_md": "Hashing sends user_id 42 to shard 5. Which shard serves all reads of user 42?",
-          "options": [
-            {
-              "id": "a",
-              "md": "Shard 5",
-              "correct": true,
-              "why_md": "Right. The same key always hashes to the same shard."
-            },
-            {
-              "id": "b",
-              "md": "A different shard each time",
-              "correct": false,
-              "why_md": "That would mean the hash changes for the same key. It does not, which is why one popular key stays on one shard."
-            }
-          ]
-        }
-      }
+      "term": "hot shard",
+      "md": "A shard that gets far more than its share of the rows or the requests, because one value of the key has too much behind it."
     },
     {
-      "id": "d-salting-reads",
-      "beat": "b-lesson",
-      "question": "How do I read a salted key back?",
-      "match": [
-        "salted key read",
-        "read salted",
-        "suffix read",
-        "read all salts"
-      ],
-      "answer_md": "Ask every suffix and merge the answers: `user_42#0` to `user_42#7` for 8 salts. Writes pick one suffix; reads gather all of them.",
-      "deeper_md": "This is why salting suits keys that are hot for reads or writes but rarely read in full.",
-      "bridge": {
-        "kind": "worked-example",
-        "title": "Reading a key with 8 salts",
-        "md": "The celebrity key has 8 salts. To get all of its data, the app sends 8 requests, one per salted key, and merges the 8 answers.",
-        "verify": {
-          "id": "q-br-salting-reads",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-hot-shard"
-          ],
-          "prompt_md": "A key is salted into 4 suffixes. How many requests read all of its data?",
-          "options": [
-            {
-              "id": "a",
-              "md": "4",
-              "correct": true,
-              "why_md": "Right. Each salted key must be asked."
-            },
-            {
-              "id": "b",
-              "md": "1",
-              "correct": false,
-              "why_md": "That would mean the 4 salted keys sit together, but salting spreads them over shards."
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "d-why-16-requests",
-      "beat": "b-lesson",
-      "question": "Why must a lookup by email ask all 16 shards?",
-      "match": [
-        "by email",
-        "16 shards",
-        "not the shard key",
-        "every shard"
-      ],
-      "answer_md": "The shard key decides where a row lives. An email says nothing about the user_id, so the app cannot tell which shard holds the row and has to ask all of them.",
-      "deeper_md": "If the shard key were the email, that lookup would hit one shard, but then lookups by user_id would scatter.",
-      "bridge": {
-        "kind": "analogy",
-        "title": "A library sorted by author",
-        "md": "Books are shelved by author. To find a title you do not know the author of, you check every shelf. Email is the title; user_id is the author.",
-        "verify": {
-          "id": "q-br-why-16-requests",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-cross-shard-cost"
-          ],
-          "prompt_md": "Users are sharded by user_id across 16 shards. A query filters on email only. How many shards are asked?",
-          "options": [
-            {
-              "id": "a",
-              "md": "All 16",
-              "correct": true,
-              "why_md": "Right. Without the shard key, the app cannot tell which shard holds the row."
-            },
-            {
-              "id": "b",
-              "md": "One",
-              "correct": false,
-              "why_md": "That would need the email to tell the app which shard to use. The shard key is user_id, so it cannot."
-            }
-          ]
-        }
-      }
+      "term": "salting",
+      "md": "Adding a small part number to a key, so that the rows of one busy value are spread over several keys."
     }
+  ],
+  "format": "tinker-lab",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-partition",
+      "form": "pick",
+      "prompt_md": "In *Wide-column stores*, when can the store send a question to just one machine?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "When the question names the whole partition key",
+            "why_md": "Yes. The store works the machine out from the value it is given.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "When the rows are sorted in the order the question wants",
+            "why_md": "The order helps inside one drawer. It doesn't say which machine has the drawer."
+          },
+          {
+            "id": "c",
+            "md": "When the answer is small",
+            "why_md": "The size of the answer doesn't tell anybody where its rows are."
+          }
+        ]
+      },
+      "explain_md": "The key has to be in the question."
+    },
+    {
+      "type": "turn",
+      "id": "tn-recall-transaction",
+      "form": "pick",
+      "prompt_md": "In *Relational databases, ACID and transactions*, two changes to one database are put in one transaction. What does that buy?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "Both changes count, or neither of them does",
+            "why_md": "Yes. A stop in between leaves nothing half done.",
+            "correct": true
+          },
+          {
+            "id": "b",
+            "md": "Both reach disk at one instant",
+            "why_md": "They needn't. The log and the commit line are what make them count together."
+          },
+          {
+            "id": "c",
+            "md": "No other program can read either row until it ends",
+            "why_md": "Others can still read the old values."
+          }
+        ]
+      },
+      "explain_md": "All or nothing, inside one database."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-five-requests",
+      "title": "Five things the tills ask",
+      "md": "Filing the ledger by customer company worked: one table, one account for each company. A sale is not like that. At a counter of Harbour Coffee somebody presses **Pay**, and Tallyhouse writes a row in `sales`, which says what was sold, and changes a row in `stock`, which says what is left. (Tallyhouse, Harbour and every figure here are invented.)\n\nTwo rows, two tables, and more tables behind them. So the question is **which column, for all of them?** The column a rule looks at to choose a row's shard is the **shard key**, and in this lesson you choose it.\n\nTwo things decide what a good choice is. A sale and its stock can be saved in one transaction only if both rows are on the same shard: otherwise you have the half-saved sale again. And the program can go to one shard only if it can work the key out from what it holds at that moment. Otherwise it asks all five.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "What the tills ask for",
+          "columns": [
+            "Request",
+            "Rows it touches",
+            "What the program holds",
+            "How often"
+          ],
+          "rows": [
+            [
+              "Ring up a sale",
+              "adds to `sales`, changes `stock`",
+              "the whole sale",
+              "15,000 a second at the busiest"
+            ],
+            [
+              "A shop's day",
+              "that shop's `sales` of today",
+              "shop, merchant, country, day",
+              "all day"
+            ],
+            [
+              "Head office",
+              "all of one merchant's `sales` today",
+              "merchant, day",
+              "a few a minute"
+            ],
+            [
+              "Staff log in",
+              "one row of `staff`",
+              "the email only",
+              "mostly in the morning"
+            ],
+            [
+              "Spend a gift card",
+              "one row of `cards`, then a sale",
+              "the card, and the sale",
+              "now and then"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "In the tables the customer company is the column `merchant`. Most have one shop; Harbour Coffee has 3,000. A Tallyhouse gift card can be bought in any of the 300,000 shops and spent in any other.\n\nA shard's machine manages 5,000 sales a second, and Tallyhouse plans on **3,500**. Fifteen thousand sales over five shards is 3,000 each, if they spread evenly."
+        }
+      ]
+    },
+    {
+      "id": "s-your-key",
+      "title": "Write the shard key",
+      "md": "Now choose, and start with the key you would defend in a meeting. `shard_key(table, row)` gets a table's name and one of its rows, and returns **the value** that decides where the row goes. The program hashes it to a shard, so you never pick a shard number.\n\nThe comment in your program lists each table's columns, and the tables may use different ones. `row[\"day\"]` reads the column `day`.\n\n**It passes when** every row has a home, no sale needs two shards, no shard is over 3,500, and a shop asking for its own day asks one shard.",
+      "blocks": [
+        {
+          "type": "steps",
+          "items": [
+            {
+              "md": "Write a `return` that gives a column's value, and press **Run**.",
+              "when": "ran"
+            },
+            {
+              "md": "Read the report: which shard is busiest, and why."
+            },
+            {
+              "md": "Change the key until the run passes.",
+              "when": "day"
+            }
+          ]
+        },
+        {
+          "type": "code_cell",
+          "id": "cc-key",
+          "lang": "python",
+          "file": "key.py",
+          "given": [
+            {
+              "name": "till.py",
+              "note_md": "Plays Tallyhouse's five shards. It is no product. Open it if you like.",
+              "code": "\"\"\"Plays Tallyhouse's five shards for one busy second (invented).\nA sale adds a sales row and changes a stock row. For each row\nyour shard_key gives a value. The program hashes the value to a\nshard, so equal values share a shard. pin = {value: shard} puts\na value on a shard of your choice, which then takes no other.\"\"\"\nimport hashlib\nfrom collections import Counter\nfrom shops import CARDS, HARBOUR, SALES, STAFF, STOCK, TODAY\nfrom shops import Row, shop_row\n\nSHARDS, PLAN = 5, 3500\nROWS = {\"sales\": SALES, \"stock\": STOCK,\n        \"staff\": STAFF, \"cards\": CARDS}\nlast = None          # the newest run, for the checks\n\ndef run(shard_key, pin=None):\n    pin = dict(pin or {})\n    free = [s for s in range(SHARDS) if s not in pin.values()]\n    if not free or any(s not in range(SHARDS) for s in pin.values()):\n        raise ValueError(\"pin shards are 0 to 4, with one left free\")\n    res = {\"missing\": {}, \"unsteady\": []}\n\n    def home(table, row):\n        value = shard_key(table, row)\n        if value is None:\n            raise KeyError(None)\n        if getattr(value, \"__hash__\", None) is None:\n            value = repr(value)\n        if value in pin:\n            return pin[value], value\n        d = hashlib.md5(repr(value).encode()).digest()\n        return free[int.from_bytes(d[:8], \"big\") % len(free)], value\n\n    def place(table):\n        rows = ROWS[table]\n        try:\n            out = [home(table, r) for r in rows]\n            if [home(table, r) for r in rows[:40]] != out[:40]:\n                res[\"unsteady\"].append(table)\n            return out\n        except KeyError as e:\n            res[\"missing\"][table] = e.args[0]\n            return [None] * len(rows)\n\n    sales, stock, staff, cards = [place(t) for t in ROWS]\n\n    load, big = [0] * SHARDS, [Counter() for _ in range(SHARDS)]\n    res[\"split\"] = 0\n    for a, b in zip(sales, stock):\n        pairs = {h for h in (a, b) if h}       # (shard, value)\n        res[\"split\"] += len({s for s, _ in pairs}) == 2\n        for shard in {s for s, _ in pairs}:\n            load[shard] += 1\n        for shard, value in pairs:\n            big[shard][value] += 1\n    res[\"load\"], top = load, max(range(SHARDS), key=load.__getitem__)\n    res[\"top\"] = (top,) + (big[top].most_common(1) or [(None, 0)])[0]\n    res[\"values\"] = len({h[1] for h in sales if h})\n    def asks(table, known, homes):\n        \"\"\"How many shards must this request ask?\"\"\"\n        if None in homes:\n            return SHARDS\n        try:\n            found = home(table, Row(known))[0]\n        except KeyError:\n            return SHARDS          # it can't work out where\n        return 1 if {h[0] for h in homes} == {found} else SHARDS\n\n    shop = Row(shop_row(7), day=TODAY)\n    try:\n        mine = [home(\"sales\", Row(shop, sale_id=i, item=i))\n                for i in range(40)]\n    except KeyError:\n        mine = [None]\n    res[\"day\"] = asks(\"sales\", shop, mine)\n    res[\"office\"] = asks(\n        \"sales\", {\"merchant\": HARBOUR, \"day\": TODAY},\n        [h for r, h in zip(SALES, sales) if r[\"merchant\"] == HARBOUR])\n    res[\"login\"] = max(\n        asks(\"staff\", {\"email\": r[\"email\"]}, [h])\n        for r, h in zip(STAFF, staff))\n    res[\"card\"] = None if None in cards + sales + stock else sum(\n        len({cards[i][0], sales[i][0], stock[i][0]}) > 1\n        for i in range(len(CARDS)))\n    return res\n\ndef busy_second(shard_key, pin=None):\n    \"\"\"run() it, then print what happened.\"\"\"\n    global last\n    last = res = run(shard_key, pin)\n    for table, column in res[\"missing\"].items():\n        if column is None:\n            print(f\"{table} rows: your key gave nothing for them\")\n        else:\n            print(f\"{table} rows have no {column!r}. They have:\")\n            print(f\"  {', '.join(ROWS[table][0])}\")\n    for table in res[\"unsteady\"]:\n        print(f\"{table}: the same row got a new answer each time\")\n    if not any(res[\"load\"]):\n        return print(\"No sale could be placed.\")\n    top, value, n = res[\"top\"]\n    most = res[\"load\"][top]\n    over = \", over plan\" if most > PLAN else \"\"\n    print(f\"busiest: shard {top} with {most:,}{over}\")\n    print(f\"  its biggest value: {value!r} ({n:,} sales)\")\n    if res[\"values\"] < 20:\n        print(f\"different values your key gives: {res['values']}\")\n    print(f\"sales that needed two shards: {res['split']:,}\")\n    print(\"sales each shard takes part in, in one second:\")\n    for shard, n in enumerate(res[\"load\"]):\n        mark = \"  over plan\" if n > PLAN else \"\"\n        print(f\"  shard {shard} {'#' * round(n / 750):<20}\"\n              f\"{n:>7,}{mark}\")\n    def say(name, n):\n        print(f\"{name:<22}asks {n} shard{'s' if n > 1 else ''}\")\n    say(\"one shop's day:\", res[\"day\"])\n    say(\"Harbour head office:\", res[\"office\"])\n    say(\"a staff login:\", res[\"login\"])\n    if res[\"card\"] is not None:\n        print(f\"gift card spends on two shards: {res['card']} of 200\")"
+            },
+            {
+              "name": "shops.py",
+              "note_md": "The made-up rows of one busy second.",
+              "code": "\"\"\"Tallyhouse's busy second: the rows it brings. All invented.\"\"\"\nimport random\n\nHARBOUR, TODAY = \"harbour-coffee\", \"2026-03-03\"\n\nclass Row(dict):\n    def __missing__(self, column):\n        raise KeyError(column)\n\ndef shop_row(n):\n    \"\"\"The columns every row of shop n carries.\"\"\"\n    who = HARBOUR if n <= 3000 else f\"m{n}\"\n    where = random.Random(n).choices(\n        [\"IN\", \"AE\", \"SG\", \"GB\", \"KE\", \"NZ\", \"IE\", \"MT\"],\n        [60, 12, 8, 7, 5, 4, 3, 1])[0]\n    return {\"shop\": n, \"merchant\": who, \"country\": where}\n\ndef make(seed):\n    rng = random.Random(seed)\n    harbour = set(rng.sample(range(15000), 1800))   # 12 in 100\n    sales, stock = [], []\n    for i in range(15000):\n        n = rng.randrange(1, 3001) if i in harbour else \\\n            rng.randrange(3001, 300001)\n        shop, item = shop_row(n), int(rng.paretovariate(1)) % 500\n        sales.append(Row(shop, sale_id=7000000 + i, day=TODAY,\n                         item=item))\n        stock.append(Row(shop, item=item))\n    staff = [Row(shop_row(rng.randrange(1, 300001)),\n                 email=f\"s{i}@example.com\") for i in range(50)]\n    cards = [Row(card=f\"G{i:05}\",\n                 sold_in=rng.randrange(1, 300001))\n             for i in range(200)]\n    return sales, stock, staff, cards\n\nSALES, STOCK, STAFF, CARDS = make(71)"
+            }
+          ],
+          "code": "import till\n\ndef shard_key(table, row):\n    # The columns of a row, table by table:\n    #   sales  sale_id shop merchant country day item\n    #   stock  shop merchant country item\n    #   staff  email shop merchant country\n    #   cards  card sold_in (the shop that sold it)\n    return None\n\ntill.busy_second(shard_key)",
+          "locked": [
+            1,
+            3
+          ],
+          "goal_md": "Return the value that decides each row's shard. Every row needs a home, no sale may need two shards, no shard may be over 3,500, and a shop's day must ask one shard.",
+          "check": {
+            "tests": [
+              {
+                "id": "placed",
+                "name": "every row has a home, always the same one",
+                "code": "assert till.last is not None and not till.last['missing'] and not till.last['unsteady']",
+                "fail_md": "Some rows have no home, or a new one each time. The report names the table. Look at which columns its rows have: `table` tells your function which row it holds, so each table can get its own answer. No report at all? Keep the last line."
+              },
+              {
+                "id": "whole",
+                "name": "no sale needs two shards",
+                "code": "assert till.last['split'] == 0",
+                "fail_md": "Some sales were cut in two: the `sales` row went to one shard and the `stock` row to another, so no single transaction can save both. Compare what your key returns for the two rows of one sale."
+              },
+              {
+                "id": "spread",
+                "name": "no shard is over 3,500",
+                "code": "assert max(till.last['load']) <= 3500",
+                "fail_md": "A shard is over its plan. The report names the biggest value on it, or says how few values your key has. Every row with one value goes to the same shard: what else could a row be filed by?"
+              },
+              {
+                "id": "day",
+                "name": "a shop's day asks one shard",
+                "code": "assert till.last['day'] == 1",
+                "fail_md": "A till that wants its own day had to ask all five. It holds its shop, merchant, country and today's date. One shop's sales must all get the same value, and it must be one the till can work out."
+              }
+            ],
+            "errors": [
+              {
+                "error": "NameError",
+                "md": "A column's name is a string: `row[\"day\"]`, with quotes."
+              },
+              {
+                "error": "IndentationError",
+                "md": "The lines of `shard_key` stand four spaces in, and the last line of the file at the edge."
+              },
+              {
+                "error": "ValueError",
+                "md": "`pin` values are shard numbers, 0 to 4, and one shard must stay free."
+              }
+            ]
+          },
+          "hints": [
+            "Gift cards have their own columns. Start your function with an `if` on `table`.",
+            "Of the two rows of a sale, which columns do both have? Among those, which has very many values, none of them large?"
+          ],
+          "solution": "import till\n\ndef shard_key(table, row):\n    # The columns of a row, table by table:\n    #   sales  sale_id shop merchant country day item\n    #   stock  shop merchant country item\n    #   staff  email shop merchant country\n    #   cards  card sold_in (the shop that sold it)\n    if table == \"cards\":\n        return row[\"card\"]\n    return row[\"shop\"]\n\ntill.busy_second(shard_key)",
+          "success_md": "No sale is cut in two, every shard is inside its plan, and a till asks one shard. Now scroll to the last lines, which nothing checks. What did your key make dearer, and what still needs two shards?"
+        }
+      ]
+    },
+    {
+      "id": "s-side-by-side",
+      "title": "Five keys, the same second",
+      "md": "Here are five keys for `sales` and `stock`, each run through the same busy second. Yours is probably among them. Look for what the three worst have in common.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The same second, five keys",
+          "columns": [
+            "Key",
+            "Busiest shard",
+            "What goes wrong, or what it costs"
+          ],
+          "rows": [
+            [
+              "`sale_id` (stock by shop)",
+              "5,449",
+              "12,004 sales cut in two: a stock row has no sale number"
+            ],
+            [
+              "`day` (stock by shop)",
+              "15,000",
+              "every sale of today goes to one shard"
+            ],
+            [
+              "`country`",
+              "11,280",
+              "only 8 values, and one of them is most of the shops"
+            ],
+            [
+              "`merchant`",
+              "4,431",
+              "one value, Harbour, brings 1,800 of those sales"
+            ],
+            [
+              "`shop`",
+              "3,013",
+              "inside the plan; head office now asks all five shards"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Not one of these needed a run to be found. Somebody who knows the requests and the figures can see each of them coming on paper, which is what you will do at work, where the first run is the day the shop opens."
+        }
+      ]
+    },
+    {
+      "id": "s-four-questions",
+      "title": "Four questions for any key",
+      "md": "Ask these of a key before anything runs.\n\n**Can the request work it out?** A till knows its shop. It does not know a sale number for a sale that happened last week.\n\n**Do rows written together get the same value?** The key is chosen for all the tables at once, because a sale and its stock that land on two shards have no transaction in common.\n\n**Which single value has the most behind it?** A value can't be divided: all its rows are on one shard, however many shards you add. That is how Harbour, or one large country, makes a shard hot.\n\n**What do all the requests of this very second have in common?** If that is the key, they all go one way. Today's date is the plain case. A number that only counts up is another, when shards hold ranges of it: the newest numbers sit together.",
+      "blocks": [
+        {
+          "type": "prose",
+          "md": "A shard that gets far more than its share, as under `day` or `merchant`, is called a **hot shard**. MongoDB, which uses the words *shard key* too, asks much the same of one: how many values it has (its *cardinality*), how often each one occurs, and whether it only ever grows."
+        }
+      ],
+      "introduces": [
+        "hot shard"
+      ]
+    },
+    {
+      "id": "s-login",
+      "title": "A key for the login",
+      "md": "One line of your report may still read `a staff login:  asks 5 shards`. It fails the first question: somebody logging in has typed an email, and nothing else. The program can't work out a shop or a merchant from that, so it asks everybody.\n\nThis one a key does mend, because no sale writes a `staff` row. File `staff` by its email, with `return row[\"email\"]`, and a login asks one shard. It also mends the login name taken twice: two equal emails now arrive at the same shard, where the unique rule can refuse the second.",
+      "blocks": [
+        {
+          "type": "prose",
+          "md": "The price is on the other side. A shop that wants a list of its own staff now holds a shop number and no email, so **that** request asks all five. A manager does that now and then, and staff log in every morning, so it is a good trade here."
+        }
+      ]
+    },
+    {
+      "id": "s-own-shard",
+      "title": "Keep the merchant, move Harbour",
+      "md": "A colleague wants head office answered by **one** shard, so they would keep the **merchant** as the key. But then one shard is over plan, with Harbour on it.\n\nIn *Sharding strategies: range, hash and directory*, a list, the **directory**, gave Harbour's ledger a shard of its own. The sales are another database, and the same idea works there. Here the list is a dictionary, `pin`, saying *this value lives on that shard*. A pinned shard takes nothing else; all other values are hashed over the shards left.\n\n**Can the other four shards carry the rest?** Work that out, then change only the line `pin = {}`.",
+      "blocks": [
+        {
+          "type": "steps",
+          "items": [
+            {
+              "md": "Harbour brings 1,800 of the 15,000 sales. With a shard to itself, how many does each of the other four carry? Is that inside 3,500?"
+            },
+            {
+              "md": "Pin Harbour in the line `pin = {}`, and press **Run**. Its value in the `merchant` column is `\"harbour-coffee\"`.",
+              "when": "spread"
+            },
+            {
+              "md": "Compare the four other shards with your number."
+            }
+          ]
+        },
+        {
+          "type": "code_cell",
+          "id": "cc-pin",
+          "lang": "python",
+          "file": "pin.py",
+          "given": [
+            {
+              "name": "till.py",
+              "note_md": "The same program as before.",
+              "code": "\"\"\"Plays Tallyhouse's five shards for one busy second (invented).\nA sale adds a sales row and changes a stock row. For each row\nyour shard_key gives a value. The program hashes the value to a\nshard, so equal values share a shard. pin = {value: shard} puts\na value on a shard of your choice, which then takes no other.\"\"\"\nimport hashlib\nfrom collections import Counter\nfrom shops import CARDS, HARBOUR, SALES, STAFF, STOCK, TODAY\nfrom shops import Row, shop_row\n\nSHARDS, PLAN = 5, 3500\nROWS = {\"sales\": SALES, \"stock\": STOCK,\n        \"staff\": STAFF, \"cards\": CARDS}\nlast = None          # the newest run, for the checks\n\ndef run(shard_key, pin=None):\n    pin = dict(pin or {})\n    free = [s for s in range(SHARDS) if s not in pin.values()]\n    if not free or any(s not in range(SHARDS) for s in pin.values()):\n        raise ValueError(\"pin shards are 0 to 4, with one left free\")\n    res = {\"missing\": {}, \"unsteady\": []}\n\n    def home(table, row):\n        value = shard_key(table, row)\n        if value is None:\n            raise KeyError(None)\n        if getattr(value, \"__hash__\", None) is None:\n            value = repr(value)\n        if value in pin:\n            return pin[value], value\n        d = hashlib.md5(repr(value).encode()).digest()\n        return free[int.from_bytes(d[:8], \"big\") % len(free)], value\n\n    def place(table):\n        rows = ROWS[table]\n        try:\n            out = [home(table, r) for r in rows]\n            if [home(table, r) for r in rows[:40]] != out[:40]:\n                res[\"unsteady\"].append(table)\n            return out\n        except KeyError as e:\n            res[\"missing\"][table] = e.args[0]\n            return [None] * len(rows)\n\n    sales, stock, staff, cards = [place(t) for t in ROWS]\n\n    load, big = [0] * SHARDS, [Counter() for _ in range(SHARDS)]\n    res[\"split\"] = 0\n    for a, b in zip(sales, stock):\n        pairs = {h for h in (a, b) if h}       # (shard, value)\n        res[\"split\"] += len({s for s, _ in pairs}) == 2\n        for shard in {s for s, _ in pairs}:\n            load[shard] += 1\n        for shard, value in pairs:\n            big[shard][value] += 1\n    res[\"load\"], top = load, max(range(SHARDS), key=load.__getitem__)\n    res[\"top\"] = (top,) + (big[top].most_common(1) or [(None, 0)])[0]\n    res[\"values\"] = len({h[1] for h in sales if h})\n    def asks(table, known, homes):\n        \"\"\"How many shards must this request ask?\"\"\"\n        if None in homes:\n            return SHARDS\n        try:\n            found = home(table, Row(known))[0]\n        except KeyError:\n            return SHARDS          # it can't work out where\n        return 1 if {h[0] for h in homes} == {found} else SHARDS\n\n    shop = Row(shop_row(7), day=TODAY)\n    try:\n        mine = [home(\"sales\", Row(shop, sale_id=i, item=i))\n                for i in range(40)]\n    except KeyError:\n        mine = [None]\n    res[\"day\"] = asks(\"sales\", shop, mine)\n    res[\"office\"] = asks(\n        \"sales\", {\"merchant\": HARBOUR, \"day\": TODAY},\n        [h for r, h in zip(SALES, sales) if r[\"merchant\"] == HARBOUR])\n    res[\"login\"] = max(\n        asks(\"staff\", {\"email\": r[\"email\"]}, [h])\n        for r, h in zip(STAFF, staff))\n    res[\"card\"] = None if None in cards + sales + stock else sum(\n        len({cards[i][0], sales[i][0], stock[i][0]}) > 1\n        for i in range(len(CARDS)))\n    return res\n\ndef busy_second(shard_key, pin=None):\n    \"\"\"run() it, then print what happened.\"\"\"\n    global last\n    last = res = run(shard_key, pin)\n    for table, column in res[\"missing\"].items():\n        if column is None:\n            print(f\"{table} rows: your key gave nothing for them\")\n        else:\n            print(f\"{table} rows have no {column!r}. They have:\")\n            print(f\"  {', '.join(ROWS[table][0])}\")\n    for table in res[\"unsteady\"]:\n        print(f\"{table}: the same row got a new answer each time\")\n    if not any(res[\"load\"]):\n        return print(\"No sale could be placed.\")\n    top, value, n = res[\"top\"]\n    most = res[\"load\"][top]\n    over = \", over plan\" if most > PLAN else \"\"\n    print(f\"busiest: shard {top} with {most:,}{over}\")\n    print(f\"  its biggest value: {value!r} ({n:,} sales)\")\n    if res[\"values\"] < 20:\n        print(f\"different values your key gives: {res['values']}\")\n    print(f\"sales that needed two shards: {res['split']:,}\")\n    print(\"sales each shard takes part in, in one second:\")\n    for shard, n in enumerate(res[\"load\"]):\n        mark = \"  over plan\" if n > PLAN else \"\"\n        print(f\"  shard {shard} {'#' * round(n / 750):<20}\"\n              f\"{n:>7,}{mark}\")\n    def say(name, n):\n        print(f\"{name:<22}asks {n} shard{'s' if n > 1 else ''}\")\n    say(\"one shop's day:\", res[\"day\"])\n    say(\"Harbour head office:\", res[\"office\"])\n    say(\"a staff login:\", res[\"login\"])\n    if res[\"card\"] is not None:\n        print(f\"gift card spends on two shards: {res['card']} of 200\")"
+            },
+            {
+              "name": "shops.py",
+              "note_md": "The same rows.",
+              "code": "\"\"\"Tallyhouse's busy second: the rows it brings. All invented.\"\"\"\nimport random\n\nHARBOUR, TODAY = \"harbour-coffee\", \"2026-03-03\"\n\nclass Row(dict):\n    def __missing__(self, column):\n        raise KeyError(column)\n\ndef shop_row(n):\n    \"\"\"The columns every row of shop n carries.\"\"\"\n    who = HARBOUR if n <= 3000 else f\"m{n}\"\n    where = random.Random(n).choices(\n        [\"IN\", \"AE\", \"SG\", \"GB\", \"KE\", \"NZ\", \"IE\", \"MT\"],\n        [60, 12, 8, 7, 5, 4, 3, 1])[0]\n    return {\"shop\": n, \"merchant\": who, \"country\": where}\n\ndef make(seed):\n    rng = random.Random(seed)\n    harbour = set(rng.sample(range(15000), 1800))   # 12 in 100\n    sales, stock = [], []\n    for i in range(15000):\n        n = rng.randrange(1, 3001) if i in harbour else \\\n            rng.randrange(3001, 300001)\n        shop, item = shop_row(n), int(rng.paretovariate(1)) % 500\n        sales.append(Row(shop, sale_id=7000000 + i, day=TODAY,\n                         item=item))\n        stock.append(Row(shop, item=item))\n    staff = [Row(shop_row(rng.randrange(1, 300001)),\n                 email=f\"s{i}@example.com\") for i in range(50)]\n    cards = [Row(card=f\"G{i:05}\",\n                 sold_in=rng.randrange(1, 300001))\n             for i in range(200)]\n    return sales, stock, staff, cards\n\nSALES, STOCK, STAFF, CARDS = make(71)"
+            }
+          ],
+          "code": "import till\n\ndef shard_key(table, row):\n    if table == \"cards\":\n        return row[\"card\"]\n    return row[\"merchant\"]\n\npin = {}    # value: shard, 0 to 4\ntill.busy_second(shard_key, pin)",
+          "locked": [
+            1,
+            3,
+            4,
+            5,
+            6,
+            9
+          ],
+          "goal_md": "Keep the merchant as the key. Fill in `pin` so that no shard is over 3,500.",
+          "check": {
+            "tests": [
+              {
+                "id": "spread",
+                "name": "no shard is over 3,500",
+                "code": "assert till.last['split'] == 0 and max(till.last['load']) <= 3500",
+                "fail_md": "A shard is still over. The report names the biggest value on the busiest shard. Give that value a shard of its own in `pin`, written exactly as it was printed, quotes and all."
+              }
+            ],
+            "errors": [
+              {
+                "error": "NameError",
+                "md": "The value is a string, so it needs quotes inside the braces."
+              },
+              {
+                "error": "ValueError",
+                "md": "A shard is a number from 0 to 4."
+              },
+              {
+                "error": "SyntaxError",
+                "md": "A dictionary is written `{\"a value\": 2}`: the value, a colon, the shard."
+              }
+            ]
+          },
+          "hints": [
+            "Which value does the report name on the busiest shard?",
+            "The line reads `pin = {value: shard}`, with the value in quotes and any shard from 0 to 4."
+          ],
+          "solution": "import till\n\ndef shard_key(table, row):\n    if table == \"cards\":\n        return row[\"card\"]\n    return row[\"merchant\"]\n\npin = {\"harbour-coffee\": 0}    # value: shard, 0 to 4\ntill.busy_second(shard_key, pin)",
+          "success_md": "Harbour alone takes 1,800. The other 13,200 over four shards is about 3,300 each, so only 200 to spare. This design passes too, with head office on one shard. It costs a list every program reads, and data must move before the list changes."
+        }
+      ]
+    },
+    {
+      "id": "s-still-crosses",
+      "title": "What no key brings together",
+      "md": "Two designs pass. **Tallyhouse takes `shop`** for its sales: it needs no list, and head office asks only a few times a minute, so five small questions cost little. If head office asked all day long, or five shards were five hundred, the merchant with Harbour pinned would win.\n\nOne line of your report no key can mend: about 4 gift card spends in 5 need two shards. A card belongs to no shop. Copies of every card on every shard would let two shops spend it, and one small database for the cards still leaves the sale somewhere else.\n\nSo the till does it in **two steps**, under one number for the sale that stays the same when it tries again, as with the payment in *HTTP: requests, status codes and the lost reply*. **Step through**, and watch the reply to the second step get lost.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-sk-gift",
+          "kind": "sequence",
+          "title": "Sale 81 is paid with a gift card",
+          "start": 1,
+          "alt": "A sequence between the till, the card's shard and the shop's shard. The till asks the card's shard to take 200 for sale 81, and is told it is taken. The till asks the shop's shard to save sale 81, and no answer arrives. The till asks the card's shard again, which answers that it was already taken for sale 81. The till asks the shop's shard again to save sale 81, and is told it is saved.",
+          "spec": {
+            "participants": [
+              {
+                "id": "till",
+                "label": "Till"
+              },
+              {
+                "id": "card",
+                "label": "Card's shard"
+              },
+              {
+                "id": "shop",
+                "label": "Shop's shard"
+              }
+            ],
+            "messages": [
+              {
+                "from": "till",
+                "to": "card",
+                "label": "take 200, sale 81"
+              },
+              {
+                "from": "card",
+                "to": "till",
+                "label": "taken",
+                "kind": "reply"
+              },
+              {
+                "from": "till",
+                "to": "shop",
+                "label": "save sale 81"
+              },
+              {
+                "from": "shop",
+                "to": "till",
+                "label": "its reply is lost",
+                "kind": "note"
+              },
+              {
+                "from": "till",
+                "to": "card",
+                "label": "again: take, sale 81"
+              },
+              {
+                "from": "card",
+                "to": "till",
+                "label": "done already",
+                "kind": "reply"
+              },
+              {
+                "from": "till",
+                "to": "shop",
+                "label": "again: save sale 81"
+              },
+              {
+                "from": "shop",
+                "to": "till",
+                "label": "saved",
+                "kind": "reply"
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "The card's shard does two things in **one** transaction: it takes the money, if there is enough, and notes *sale 81*. Asked again, it finds the note and takes nothing. The shop's shard saves the sale under 81, so a second try finds it there.\n\nWhat you give up is one moment: until the second step lands, the money has left the card and no sale shows it, and your program has to finish the job. The other honest choice is a database that commits across shards for you, at the price of more waiting, which is the subject of *Distributed transactions and two-phase commit*."
+        }
+      ]
+    },
+    {
+      "id": "s-hunt",
+      "title": "Hunt it before it runs",
+      "md": "At work, and in an interview, nothing runs first. Somebody names a key and you find its hot shard on paper.\n\n**Markwell** runs school exams (invented). When a student saves an answer, the program writes a row in `answers` and moves the student's place in `sessions`, both together. Its database has 5 shards, and each plans on 3,500 saves a second.\n\nOn Monday at 9:00, 200,000 students start the same national maths paper, and each saves about once in 20 seconds. Other exams running then are small class tests.\n\nA colleague proposes: *“Key both tables by exam. The marker wants one exam's answers together.”*",
+      "turn": {
+        "type": "turn",
+        "id": "tn-hunt",
+        "form": "open",
+        "prompt_md": "Where is the hot shard, and how hot? Which key would you use instead, and what does it make dearer?",
+        "spec": {
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "All of the maths paper, one value, lands on one shard."
+            },
+            {
+              "id": "r2",
+              "md": "Puts a number on it: about 10,000 saves a second, over the plan."
+            },
+            {
+              "id": "r3",
+              "md": "Keys both tables by student (or school), so a save stays on one shard."
+            },
+            {
+              "id": "r4",
+              "md": "Says marking now reads all the shards, later, when nobody waits."
+            }
+          ],
+          "model_md": "200,000 students saving once in 20 seconds is 10,000 saves a second, and `exam` has one value for all of them: one shard, nearly three times its plan, and four idle. The exam is what everybody shares at 9:00. Key both tables by **student**: about 2,000 a shard, and a save's two rows stay together. The price is that collecting one paper's answers asks all five, which the marker can do afterwards.",
+          "pushback": {
+            "md": "The colleague offers `school` instead. Then you hear that one school group, Northgate, sends 60,000 of the 200,000 students. Still fine?",
+            "model_md": "No. 60,000 students are 3,000 saves a second on Northgate's shard, and its share of the other 7,000 makes about 4,400, over plan. Pin Northgate to a shard of its own (3,000, the other four 1,750 each), or stay with `student`."
+          }
+        }
+      }
+    },
+    {
+      "id": "s-one-value",
+      "title": "One value no key can save",
+      "md": "*Wide-column stores* left a promise about Bookbay. Its readers-now table is filed by book and hour, and book 812 is on television: **1,500 writes a second** go to that one drawer. One product, Amazon's DynamoDB, says one partition, a piece of its store on one machine, is designed for at most 1,000 writes a second (of items up to 1 KB). It can spread one busy key over more partitions by itself; other stores may not, so don't count on it.\n\nSo try your own cures. Another column doesn't help, because the question is about one book. A list can give the drawer a machine to itself, and it would still receive all 1,500.\n\nWhat is left is to **cut the value**. Add a part number to the key: book, hour and part, with parts 0 to 3. Four drawers, each hashed to a machine like any other.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-part",
+        "form": "pick",
+        "prompt_md": "Each turn that arrives needs a part number. What should pick it, so that no drawer of book 812 gets more than about 375 writes a second?",
+        "spec": {
+          "options": [
+            {
+              "id": "b",
+              "md": "The second of the turn, divided by 4: the remainder",
+              "why_md": "Over an hour it evens out, but in any one second every write goes to the same part: 1,500 again."
+            },
+            {
+              "id": "a",
+              "md": "The reader's number, divided by 4: the remainder",
+              "why_md": "Yes. Readers are many, so in any one second each part gets about a quarter.",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "md": "The book's number, divided by 4: the remainder",
+              "why_md": "Every turn here is in book 812, so every one gets the same part."
+            },
+            {
+              "id": "d",
+              "md": "Nothing: write each turn into all four parts",
+              "why_md": "Then each part takes every write, 1,500, and you have four hot drawers."
+            }
+          ]
+        },
+        "explain_md": "The part must differ between the writes arriving **now**. A random number would do as well."
+      }
+    },
+    {
+      "id": "s-split-cost",
+      "title": "What the split costs",
+      "md": "With the reader's number choosing, each of the four parts takes about **375** writes a second, well inside 1,000. The reader's number also means a reader's turns always go to the same part.\n\nThe bill arrives when somebody asks *who is reading book 812 now?* One drawer became four, so the program asks **all four**, takes the newest 20 from each, sorts the 80 together and keeps 20. It is the newest 20 of all again, on a small scale. Adding a part to a key like this is often called **salting** it.",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-sk-parts",
+          "kind": "architecture",
+          "title": "One book, four parts",
+          "alt": "A program asks four drawers of book 812: part 0, part 1, part 2 and part 3. The arrows show one read: it asks all four parts for their newest 20.",
+          "spec": {
+            "nodes": [
+              {
+                "id": "app",
+                "label": "Program",
+                "type": "service"
+              },
+              {
+                "id": "p0",
+                "label": "812, part 0",
+                "type": "db"
+              },
+              {
+                "id": "p1",
+                "label": "812, part 1",
+                "type": "db"
+              },
+              {
+                "id": "p2",
+                "label": "812, part 2",
+                "type": "db"
+              },
+              {
+                "id": "p3",
+                "label": "812, part 3",
+                "type": "db"
+              }
+            ],
+            "edges": [
+              {
+                "from": "app",
+                "to": "p0",
+                "label": "newest 20"
+              },
+              {
+                "from": "app",
+                "to": "p1",
+                "label": "newest 20"
+              },
+              {
+                "from": "app",
+                "to": "p2",
+                "label": "newest 20"
+              },
+              {
+                "from": "app",
+                "to": "p3",
+                "label": "newest 20"
+              }
+            ]
+          }
+        },
+        {
+          "type": "compare",
+          "title": "Before and after",
+          "columns": [
+            "",
+            "One drawer",
+            "Four parts"
+          ],
+          "rows": [
+            [
+              "Writes on one drawer",
+              "1,500 a second",
+              "about 375 a second"
+            ],
+            [
+              "One read",
+              "1 drawer",
+              "4 drawers, then merge"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "*Do four parts mean four machines?* Not surely. Each part is hashed like any key, so two can land on one machine: with 20 machines, four parts are all apart only about 73 times in 100. More parts make each one lighter and each read dearer.\n\nAnd split only what is hot. A quiet book stays one drawer, so the program keeps a short list of the split ones."
+        }
+      ],
+      "introduces": [
+        "salting"
+      ]
+    },
+    {
+      "id": "s-three-cures",
+      "title": "Three kinds of heat",
+      "md": "You have now met three hot spots that look alike on a graph, one machine far above the rest, and need three different cures. Ask two things of the hot one: **is it mostly reads or writes**, and **is it one value or one customer's many**?",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Which cure, for which heat",
+          "columns": [
+            "What is hot",
+            "Cure",
+            "Why not the others"
+          ],
+          "rows": [
+            [
+              "One value **read** very often (book 751 on the home page)",
+              "copies of it, in a cache",
+              "splitting it makes every read ask every part"
+            ],
+            [
+              "One value **written** very often (book 812's readers)",
+              "split it into parts",
+              "a copy takes none of the writes away"
+            ],
+            [
+              "One **customer** with many values (Harbour)",
+              "a shard of its own, listed",
+              "there is no single value to copy or cut"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "The first you know from *Hot keys and the thundering herd*; the other two are this lesson's.\n\nA last warning about the choice itself: the key is very hard to change afterwards, because nearly every row would have to move. So before you settle, write down the requests, ask the four questions, and say what will still cross.\n\nTallyhouse is growing, and soon five shards won't do. With `hash mod 5` becoming `mod 6`, most shops would change home. *Consistent hashing* is how to add a shard and move only a little."
+        }
+      ]
+    }
+  ],
+  "recap": {
+    "ask": "Given the tables and requests of a new system, how do you choose the shard key, and how do you find its hot shard before it runs?",
+    "points": [
+      "Choose for all the tables together: what is written together gets one value, and a request must be able to work it out. What still crosses goes in repeatable steps.",
+      "Hunt the hot shard: the value with the most behind it, and whatever all this second's requests share.",
+      "Hot read: copies. Hot write: split the value. Big customer: a shard of its own."
+    ],
+    "pitfall": "Picking the key that sounds like the customer, without asking what one value brings in the busiest second."
+  },
+  "deeper": [
+    {
+      "title": "Two columns as one key",
+      "md": "A key can be two values together, such as `(merchant, shop)`. Hashed as one value it spreads like `shop`, and head office still asks all five. Run it: it passes. Some stores hash only the first part and keep rows ordered by the second, which keeps a merchant together again, and so brings Harbour's heat back."
+    }
+  ],
+  "exit_ticket": [
+    "sd-shard-key/exit-1",
+    "sd-shard-key/exit-2",
+    "sd-shard-key/exit-3",
+    "sd-shard-key/exit-4"
   ],
   "depth_threads": [
     {
@@ -423,58 +766,154 @@
       "status": "stub"
     }
   ],
-  "schema": "adhy.topic/2",
-  "id": "sd-shard-key",
-  "version": 1,
-  "title": "Choosing a shard key and avoiding hot shards",
-  "size": "standard",
-  "est_min": 28,
-  "kcs": [
+  "anticipated_doubts": [
     {
-      "id": "kc-shard-key-criteria",
-      "version": 1,
-      "statement": "A good shard key has high cardinality, spreads load evenly and matches the dominant access pattern so most queries touch a single shard."
+      "id": "d-hash-still-hot",
+      "beat": "b-lesson",
+      "question": "Why doesn't hashing fix a hot shard?",
+      "match": [
+        "hash fix hot",
+        "hashing hot shard",
+        "hash spread",
+        "large customer"
+      ],
+      "answer_md": "A hash decides which shard a value goes to. It spreads many different values, but one value always goes to one shard, however much is behind it.",
+      "deeper_md": "So ask how much sits under the biggest value, not only how many values there are.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Values or traffic",
+        "md": "Many values, each small: a hash spreads them. One value, very large: a hash still puts all of it in one place.",
+        "verify": {
+          "id": "q-br-hash-one-value",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-hot-shard"
+          ],
+          "prompt_md": "One shop brings a third of all sales, and the key is the shop. What does a hash do with it?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Spreads it over the shards in turn",
+              "correct": false,
+              "why_md": "A hash gives the same answer for the same value every time."
+            },
+            {
+              "id": "b",
+              "md": "Puts all of it on one shard",
+              "correct": true,
+              "why_md": "Right: it is one value, so it has one home."
+            },
+            {
+              "id": "c",
+              "md": "Moves it to whichever shard is emptiest",
+              "correct": false,
+              "why_md": "A hash never looks at how full a shard is."
+            }
+          ]
+        }
+      }
     },
     {
-      "id": "kc-hot-shard",
-      "version": 1,
-      "statement": "A skewed shard key, such as a celebrity's user_id or the current date, sends most traffic to one shard; fixes include salting the key with a suffix or splitting that key's data across shards."
+      "id": "d-two-keys",
+      "beat": "b-lesson",
+      "question": "Why can't every table have its own best key?",
+      "match": [
+        "own key",
+        "different keys per table",
+        "key for each table"
+      ],
+      "answer_md": "Tables can use different columns. But rows that are written together need the same value, or they land on two shards and share no transaction.",
+      "deeper_md": "Start from what is written together, and give those rows one value.",
+      "bridge": {
+        "kind": "worked-example",
+        "title": "A sale and its stock",
+        "md": "A sale filed by sale number and its stock filed by shop land on two shards about 4 times in 5.",
+        "verify": {
+          "id": "q-br-same-value",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-shard-key-criteria"
+          ],
+          "prompt_md": "A booking and the seat it takes are written together. What must their key give?",
+          "options": [
+            {
+              "id": "a",
+              "md": "A different value, to spread the writes",
+              "correct": false,
+              "why_md": "Then one transaction can't save both."
+            },
+            {
+              "id": "b",
+              "md": "The same value for both rows",
+              "correct": true,
+              "why_md": "Right: then they share a shard."
+            },
+            {
+              "id": "c",
+              "md": "Each row's own number, which is unique",
+              "correct": false,
+              "why_md": "Two numbers usually mean two shards."
+            }
+          ]
+        }
+      }
     },
     {
-      "id": "kc-cross-shard-cost",
-      "version": 1,
-      "statement": "Queries that do not filter on the shard key must scatter to every shard and gather the results, and joins or transactions across shards need application logic."
+      "id": "d-add-shards",
+      "beat": "b-lesson",
+      "question": "Can't I just add more shards to cool a hot one?",
+      "match": [
+        "more shards",
+        "add shards",
+        "bigger cluster"
+      ],
+      "answer_md": "Not when one value is the trouble. All its rows stay together on one shard, however many shards there are.",
+      "deeper_md": "More shards help when many values share a shard. They do nothing for one large value.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Many or one",
+        "md": "Many values on a full shard: more shards share them out. One large value: it moves, whole, and is as large as before.",
+        "verify": {
+          "id": "q-br-more-shards",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-hot-shard"
+          ],
+          "prompt_md": "One country is 60 orders in 100, and the key is the country. You double the shards. What is its share of one shard?",
+          "options": [
+            {
+              "id": "a",
+              "md": "About 30 in 100, since each shard halves",
+              "correct": false,
+              "why_md": "Only the number of shards doubled, not the number of values."
+            },
+            {
+              "id": "b",
+              "md": "Still 60 in 100",
+              "correct": true,
+              "why_md": "Right: one value is not divided."
+            },
+            {
+              "id": "c",
+              "md": "Less, though nobody could say how much",
+              "correct": false,
+              "why_md": "All of it still goes to one place."
+            }
+          ]
+        }
+      }
     }
   ],
-  "mode_hint": "prediction",
-  "requires": [
-    "sd-sharding-strategies"
-  ],
-  "suggests": [
-    "sd-hot-keys-thundering-herd"
-  ],
-  "confusable_with": [
-    "sd-hot-keys-thundering-herd"
-  ],
-  "introduces": [
-    "hot shard",
-    "scatter-gather query",
-    "key salting"
-  ],
-  "uses": [
-    "shard key",
-    "sharding",
-    "access pattern",
-    "hot key",
-    "qps"
-  ],
   "problem_ideas": [
-    "Pick a shard key for chat messages, tweets, URL mappings and ride trips, with one sentence each",
-    "A celebrity with 50M followers posts; with 16 shards keyed by user_id, predict the share of feed reads hitting one shard",
-    "Salt a hot key into 8 sub-keys and compute the new per-shard load",
-    "Sharding orders by country: predict the load on the US shard if 40% of users are American",
-    "Count shards queried by 'find user by email' when users are sharded by user_id, and add a fix",
-    "Explain why shard key = status (pending/done) is a bad choice"
+    "Choose a key for a set of tables so that what is written together stays together",
+    "Find the hot shard of a proposed key from the figures, before anything runs",
+    "Say which requests of a system ask every shard under a key, and what a lookup table would cost",
+    "Split one hot value into parts, and say what reading now costs",
+    "Tell a hot read, a hot write and a large customer apart, and pick the cure",
+    "Move a transfer that crosses two shards into steps that are safe to repeat"
   ],
   "sources": [
     {
@@ -490,16 +929,11 @@
       "entry": "database-fundamentals/database-sharding"
     }
   ],
-  "mode": "prediction",
-  "exit_ticket": [
-    "sd-shard-key/exit-1",
-    "sd-shard-key/exit-2",
-    "sd-shard-key/exit-3"
-  ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-shard-key"
+    "origin": "static",
+    "job": "sd-u15-build-sd-shard-key",
+    "note": "Rebuilt as a screen lesson from design.md and the lead's build notes. The first-pass lesson is retired."
   },
   "parts": [
     {
@@ -511,277 +945,731 @@
           "title": "Choosing a shard key and avoiding hot shards",
           "kcs": [
             "kc-shard-key-criteria",
-            "kc-hot-shard",
-            "kc-cross-shard-cost"
+            "kc-hot-shard"
           ],
-          "est_minutes": 25,
+          "est_minutes": 24,
           "blocks": [
             {
-              "id": "blk-sd-shard-key-hook-01",
-              "block": {
-                "type": "prose",
-                "md": "A social app hashes user_id across 16 shards. One celebrity's page draws 40% of all read requests, and every read of it goes to the shard that holds that user_id."
-              }
-            },
-            {
-              "id": "blk-sd-shard-key-hook-02",
+              "id": "blk-sd-shard-key-recall-01",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-celebrity-share",
+                "id": "tn-recall-partition",
                 "form": "pick",
-                "prompt_md": "About what share of all reads hits that shard?",
+                "prompt_md": "In *Wide-column stores*, when can the store send a question to just one machine?",
                 "spec": {
                   "options": [
                     {
                       "id": "a",
-                      "md": "About 6%, one in 16",
-                      "why_md": "That would mean hashing also splits one user's reads across shards. It spreads different users, but one user_id always maps to one shard.",
-                      "misconception": "mc-hashing-evens-load"
+                      "md": "When the question names the whole partition key",
+                      "why_md": "Yes. The store works the machine out from the value it is given.",
+                      "correct": true
                     },
                     {
                       "id": "b",
-                      "md": "At least 40%",
-                      "correct": true,
-                      "why_md": "All of the celebrity's reads go to one shard, so it takes 40% plus its fair share of the rest."
+                      "md": "When the rows are sorted in the order the question wants",
+                      "why_md": "The order helps inside one drawer. It doesn't say which machine has the drawer."
                     },
                     {
                       "id": "c",
-                      "md": "About 2.5%, 40% ÷ 16",
-                      "why_md": "That would mean the celebrity's reads are divided among all 16 shards. They are not: the key decides one shard.",
-                      "misconception": "mc-hashing-evens-load"
+                      "md": "When the answer is small",
+                      "why_md": "The size of the answer doesn't tell anybody where its rows are."
                     }
                   ]
                 },
-                "explain_md": "Hashing places each user_id on one shard, so the celebrity's 40% lands together. Add that shard's usual share of the other 60% and it takes about 44% of all reads."
+                "explain_md": "The key has to be in the question."
               }
             },
             {
-              "id": "blk-sd-shard-key-hook-03",
+              "id": "blk-sd-shard-key-recall-02",
+              "block": {
+                "type": "turn",
+                "id": "tn-recall-transaction",
+                "form": "pick",
+                "prompt_md": "In *Relational databases, ACID and transactions*, two changes to one database are put in one transaction. What does that buy?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "a",
+                      "md": "Both changes count, or neither of them does",
+                      "why_md": "Yes. A stop in between leaves nothing half done.",
+                      "correct": true
+                    },
+                    {
+                      "id": "b",
+                      "md": "Both reach disk at one instant",
+                      "why_md": "They needn't. The log and the commit line are what make them count together."
+                    },
+                    {
+                      "id": "c",
+                      "md": "No other program can read either row until it ends",
+                      "why_md": "Others can still read the old values."
+                    }
+                  ]
+                },
+                "explain_md": "All or nothing, inside one database."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-five-requests-01",
               "block": {
                 "type": "prose",
-                "md": "A **hot shard** is one shard that receives most of the traffic because the shard key is skewed. A shard key with many values, even load and a fit to the main query avoids it."
+                "title": "Five things the tills ask",
+                "md": "Filing the ledger by customer company worked: one table, one account for each company. A sale is not like that. At a counter of Harbour Coffee somebody presses **Pay**, and Tallyhouse writes a row in `sales`, which says what was sold, and changes a row in `stock`, which says what is left. (Tallyhouse, Harbour and every figure here are invented.)\n\nTwo rows, two tables, and more tables behind them. So the question is **which column, for all of them?** The column a rule looks at to choose a row's shard is the **shard key**, and in this lesson you choose it.\n\nTwo things decide what a good choice is. A sale and its stock can be saved in one transaction only if both rows are on the same shard: otherwise you have the half-saved sale again. And the program can go to one shard only if it can work the key out from what it holds at that moment. Otherwise it asks all five."
               }
             },
             {
-              "id": "blk-sd-shard-key-one-key-overloads-one-shard-01",
+              "id": "blk-sd-shard-key-five-requests-11",
+              "block": {
+                "type": "compare",
+                "title": "What the tills ask for",
+                "columns": [
+                  "Request",
+                  "Rows it touches",
+                  "What the program holds",
+                  "How often"
+                ],
+                "rows": [
+                  [
+                    "Ring up a sale",
+                    "adds to `sales`, changes `stock`",
+                    "the whole sale",
+                    "15,000 a second at the busiest"
+                  ],
+                  [
+                    "A shop's day",
+                    "that shop's `sales` of today",
+                    "shop, merchant, country, day",
+                    "all day"
+                  ],
+                  [
+                    "Head office",
+                    "all of one merchant's `sales` today",
+                    "merchant, day",
+                    "a few a minute"
+                  ],
+                  [
+                    "Staff log in",
+                    "one row of `staff`",
+                    "the email only",
+                    "mostly in the morning"
+                  ],
+                  [
+                    "Spend a gift card",
+                    "one row of `cards`, then a sale",
+                    "the card, and the sale",
+                    "now and then"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-five-requests-12",
               "block": {
                 "type": "prose",
-                "title": "One popular key overloads one shard",
-                "md": "Total reads are 100,000 per second. The celebrity's 40,000 all go to one shard. The other 60,000 spread evenly: 3,750 per shard. So the celebrity's shard takes 40,000 + 3,750 = 43,750 reads per second, about 12 times the others."
+                "md": "In the tables the customer company is the column `merchant`. Most have one shop; Harbour Coffee has 3,000. A Tallyhouse gift card can be bought in any of the 300,000 shops and spent in any other.\n\nA shard's machine manages 5,000 sales a second, and Tallyhouse plans on **3,500**. Fifteen thousand sales over five shards is 3,000 each, if they spread evenly."
               }
             },
             {
-              "id": "blk-sd-shard-key-one-key-overloads-one-shard-02",
+              "id": "blk-sd-shard-key-your-key-01",
+              "block": {
+                "type": "prose",
+                "title": "Write the shard key",
+                "md": "Now choose, and start with the key you would defend in a meeting. `shard_key(table, row)` gets a table's name and one of its rows, and returns **the value** that decides where the row goes. The program hashes it to a shard, so you never pick a shard number.\n\nThe comment in your program lists each table's columns, and the tables may use different ones. `row[\"day\"]` reads the column `day`.\n\n**It passes when** every row has a home, no sale needs two shards, no shard is over 3,500, and a shop asking for its own day asks one shard."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-your-key-11",
+              "block": {
+                "type": "steps",
+                "items": [
+                  {
+                    "md": "Write a `return` that gives a column's value, and press **Run**.",
+                    "when": "ran"
+                  },
+                  {
+                    "md": "Read the report: which shard is busiest, and why."
+                  },
+                  {
+                    "md": "Change the key until the run passes.",
+                    "when": "day"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-your-key-12",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-key",
+                "lang": "python",
+                "file": "key.py",
+                "given": [
+                  {
+                    "name": "till.py",
+                    "note_md": "Plays Tallyhouse's five shards. It is no product. Open it if you like.",
+                    "code": "\"\"\"Plays Tallyhouse's five shards for one busy second (invented).\nA sale adds a sales row and changes a stock row. For each row\nyour shard_key gives a value. The program hashes the value to a\nshard, so equal values share a shard. pin = {value: shard} puts\na value on a shard of your choice, which then takes no other.\"\"\"\nimport hashlib\nfrom collections import Counter\nfrom shops import CARDS, HARBOUR, SALES, STAFF, STOCK, TODAY\nfrom shops import Row, shop_row\n\nSHARDS, PLAN = 5, 3500\nROWS = {\"sales\": SALES, \"stock\": STOCK,\n        \"staff\": STAFF, \"cards\": CARDS}\nlast = None          # the newest run, for the checks\n\ndef run(shard_key, pin=None):\n    pin = dict(pin or {})\n    free = [s for s in range(SHARDS) if s not in pin.values()]\n    if not free or any(s not in range(SHARDS) for s in pin.values()):\n        raise ValueError(\"pin shards are 0 to 4, with one left free\")\n    res = {\"missing\": {}, \"unsteady\": []}\n\n    def home(table, row):\n        value = shard_key(table, row)\n        if value is None:\n            raise KeyError(None)\n        if getattr(value, \"__hash__\", None) is None:\n            value = repr(value)\n        if value in pin:\n            return pin[value], value\n        d = hashlib.md5(repr(value).encode()).digest()\n        return free[int.from_bytes(d[:8], \"big\") % len(free)], value\n\n    def place(table):\n        rows = ROWS[table]\n        try:\n            out = [home(table, r) for r in rows]\n            if [home(table, r) for r in rows[:40]] != out[:40]:\n                res[\"unsteady\"].append(table)\n            return out\n        except KeyError as e:\n            res[\"missing\"][table] = e.args[0]\n            return [None] * len(rows)\n\n    sales, stock, staff, cards = [place(t) for t in ROWS]\n\n    load, big = [0] * SHARDS, [Counter() for _ in range(SHARDS)]\n    res[\"split\"] = 0\n    for a, b in zip(sales, stock):\n        pairs = {h for h in (a, b) if h}       # (shard, value)\n        res[\"split\"] += len({s for s, _ in pairs}) == 2\n        for shard in {s for s, _ in pairs}:\n            load[shard] += 1\n        for shard, value in pairs:\n            big[shard][value] += 1\n    res[\"load\"], top = load, max(range(SHARDS), key=load.__getitem__)\n    res[\"top\"] = (top,) + (big[top].most_common(1) or [(None, 0)])[0]\n    res[\"values\"] = len({h[1] for h in sales if h})\n    def asks(table, known, homes):\n        \"\"\"How many shards must this request ask?\"\"\"\n        if None in homes:\n            return SHARDS\n        try:\n            found = home(table, Row(known))[0]\n        except KeyError:\n            return SHARDS          # it can't work out where\n        return 1 if {h[0] for h in homes} == {found} else SHARDS\n\n    shop = Row(shop_row(7), day=TODAY)\n    try:\n        mine = [home(\"sales\", Row(shop, sale_id=i, item=i))\n                for i in range(40)]\n    except KeyError:\n        mine = [None]\n    res[\"day\"] = asks(\"sales\", shop, mine)\n    res[\"office\"] = asks(\n        \"sales\", {\"merchant\": HARBOUR, \"day\": TODAY},\n        [h for r, h in zip(SALES, sales) if r[\"merchant\"] == HARBOUR])\n    res[\"login\"] = max(\n        asks(\"staff\", {\"email\": r[\"email\"]}, [h])\n        for r, h in zip(STAFF, staff))\n    res[\"card\"] = None if None in cards + sales + stock else sum(\n        len({cards[i][0], sales[i][0], stock[i][0]}) > 1\n        for i in range(len(CARDS)))\n    return res\n\ndef busy_second(shard_key, pin=None):\n    \"\"\"run() it, then print what happened.\"\"\"\n    global last\n    last = res = run(shard_key, pin)\n    for table, column in res[\"missing\"].items():\n        if column is None:\n            print(f\"{table} rows: your key gave nothing for them\")\n        else:\n            print(f\"{table} rows have no {column!r}. They have:\")\n            print(f\"  {', '.join(ROWS[table][0])}\")\n    for table in res[\"unsteady\"]:\n        print(f\"{table}: the same row got a new answer each time\")\n    if not any(res[\"load\"]):\n        return print(\"No sale could be placed.\")\n    top, value, n = res[\"top\"]\n    most = res[\"load\"][top]\n    over = \", over plan\" if most > PLAN else \"\"\n    print(f\"busiest: shard {top} with {most:,}{over}\")\n    print(f\"  its biggest value: {value!r} ({n:,} sales)\")\n    if res[\"values\"] < 20:\n        print(f\"different values your key gives: {res['values']}\")\n    print(f\"sales that needed two shards: {res['split']:,}\")\n    print(\"sales each shard takes part in, in one second:\")\n    for shard, n in enumerate(res[\"load\"]):\n        mark = \"  over plan\" if n > PLAN else \"\"\n        print(f\"  shard {shard} {'#' * round(n / 750):<20}\"\n              f\"{n:>7,}{mark}\")\n    def say(name, n):\n        print(f\"{name:<22}asks {n} shard{'s' if n > 1 else ''}\")\n    say(\"one shop's day:\", res[\"day\"])\n    say(\"Harbour head office:\", res[\"office\"])\n    say(\"a staff login:\", res[\"login\"])\n    if res[\"card\"] is not None:\n        print(f\"gift card spends on two shards: {res['card']} of 200\")"
+                  },
+                  {
+                    "name": "shops.py",
+                    "note_md": "The made-up rows of one busy second.",
+                    "code": "\"\"\"Tallyhouse's busy second: the rows it brings. All invented.\"\"\"\nimport random\n\nHARBOUR, TODAY = \"harbour-coffee\", \"2026-03-03\"\n\nclass Row(dict):\n    def __missing__(self, column):\n        raise KeyError(column)\n\ndef shop_row(n):\n    \"\"\"The columns every row of shop n carries.\"\"\"\n    who = HARBOUR if n <= 3000 else f\"m{n}\"\n    where = random.Random(n).choices(\n        [\"IN\", \"AE\", \"SG\", \"GB\", \"KE\", \"NZ\", \"IE\", \"MT\"],\n        [60, 12, 8, 7, 5, 4, 3, 1])[0]\n    return {\"shop\": n, \"merchant\": who, \"country\": where}\n\ndef make(seed):\n    rng = random.Random(seed)\n    harbour = set(rng.sample(range(15000), 1800))   # 12 in 100\n    sales, stock = [], []\n    for i in range(15000):\n        n = rng.randrange(1, 3001) if i in harbour else \\\n            rng.randrange(3001, 300001)\n        shop, item = shop_row(n), int(rng.paretovariate(1)) % 500\n        sales.append(Row(shop, sale_id=7000000 + i, day=TODAY,\n                         item=item))\n        stock.append(Row(shop, item=item))\n    staff = [Row(shop_row(rng.randrange(1, 300001)),\n                 email=f\"s{i}@example.com\") for i in range(50)]\n    cards = [Row(card=f\"G{i:05}\",\n                 sold_in=rng.randrange(1, 300001))\n             for i in range(200)]\n    return sales, stock, staff, cards\n\nSALES, STOCK, STAFF, CARDS = make(71)"
+                  }
+                ],
+                "code": "import till\n\ndef shard_key(table, row):\n    # The columns of a row, table by table:\n    #   sales  sale_id shop merchant country day item\n    #   stock  shop merchant country item\n    #   staff  email shop merchant country\n    #   cards  card sold_in (the shop that sold it)\n    return None\n\ntill.busy_second(shard_key)",
+                "locked": [
+                  1,
+                  3
+                ],
+                "goal_md": "Return the value that decides each row's shard. Every row needs a home, no sale may need two shards, no shard may be over 3,500, and a shop's day must ask one shard.",
+                "check": {
+                  "tests": [
+                    {
+                      "id": "placed",
+                      "name": "every row has a home, always the same one",
+                      "code": "assert till.last is not None and not till.last['missing'] and not till.last['unsteady']",
+                      "fail_md": "Some rows have no home, or a new one each time. The report names the table. Look at which columns its rows have: `table` tells your function which row it holds, so each table can get its own answer. No report at all? Keep the last line."
+                    },
+                    {
+                      "id": "whole",
+                      "name": "no sale needs two shards",
+                      "code": "assert till.last['split'] == 0",
+                      "fail_md": "Some sales were cut in two: the `sales` row went to one shard and the `stock` row to another, so no single transaction can save both. Compare what your key returns for the two rows of one sale."
+                    },
+                    {
+                      "id": "spread",
+                      "name": "no shard is over 3,500",
+                      "code": "assert max(till.last['load']) <= 3500",
+                      "fail_md": "A shard is over its plan. The report names the biggest value on it, or says how few values your key has. Every row with one value goes to the same shard: what else could a row be filed by?"
+                    },
+                    {
+                      "id": "day",
+                      "name": "a shop's day asks one shard",
+                      "code": "assert till.last['day'] == 1",
+                      "fail_md": "A till that wants its own day had to ask all five. It holds its shop, merchant, country and today's date. One shop's sales must all get the same value, and it must be one the till can work out."
+                    }
+                  ],
+                  "errors": [
+                    {
+                      "error": "NameError",
+                      "md": "A column's name is a string: `row[\"day\"]`, with quotes."
+                    },
+                    {
+                      "error": "IndentationError",
+                      "md": "The lines of `shard_key` stand four spaces in, and the last line of the file at the edge."
+                    },
+                    {
+                      "error": "ValueError",
+                      "md": "`pin` values are shard numbers, 0 to 4, and one shard must stay free."
+                    }
+                  ]
+                },
+                "hints": [
+                  "Gift cards have their own columns. Start your function with an `if` on `table`.",
+                  "Of the two rows of a sale, which columns do both have? Among those, which has very many values, none of them large?"
+                ],
+                "solution": "import till\n\ndef shard_key(table, row):\n    # The columns of a row, table by table:\n    #   sales  sale_id shop merchant country day item\n    #   stock  shop merchant country item\n    #   staff  email shop merchant country\n    #   cards  card sold_in (the shop that sold it)\n    if table == \"cards\":\n        return row[\"card\"]\n    return row[\"shop\"]\n\ntill.busy_second(shard_key)",
+                "success_md": "No sale is cut in two, every shard is inside its plan, and a till asks one shard. Now scroll to the last lines, which nothing checks. What did your key make dearer, and what still needs two shards?"
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-side-by-side-01",
+              "block": {
+                "type": "prose",
+                "title": "Five keys, the same second",
+                "md": "Here are five keys for `sales` and `stock`, each run through the same busy second. Yours is probably among them. Look for what the three worst have in common."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-side-by-side-11",
+              "block": {
+                "type": "compare",
+                "title": "The same second, five keys",
+                "columns": [
+                  "Key",
+                  "Busiest shard",
+                  "What goes wrong, or what it costs"
+                ],
+                "rows": [
+                  [
+                    "`sale_id` (stock by shop)",
+                    "5,449",
+                    "12,004 sales cut in two: a stock row has no sale number"
+                  ],
+                  [
+                    "`day` (stock by shop)",
+                    "15,000",
+                    "every sale of today goes to one shard"
+                  ],
+                  [
+                    "`country`",
+                    "11,280",
+                    "only 8 values, and one of them is most of the shops"
+                  ],
+                  [
+                    "`merchant`",
+                    "4,431",
+                    "one value, Harbour, brings 1,800 of those sales"
+                  ],
+                  [
+                    "`shop`",
+                    "3,013",
+                    "inside the plan; head office now asks all five shards"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-side-by-side-12",
+              "block": {
+                "type": "prose",
+                "md": "Not one of these needed a run to be found. Somebody who knows the requests and the figures can see each of them coming on paper, which is what you will do at work, where the first run is the day the shop opens."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-four-questions-01",
+              "block": {
+                "type": "prose",
+                "title": "Four questions for any key",
+                "md": "Ask these of a key before anything runs.\n\n**Can the request work it out?** A till knows its shop. It does not know a sale number for a sale that happened last week.\n\n**Do rows written together get the same value?** The key is chosen for all the tables at once, because a sale and its stock that land on two shards have no transaction in common.\n\n**Which single value has the most behind it?** A value can't be divided: all its rows are on one shard, however many shards you add. That is how Harbour, or one large country, makes a shard hot.\n\n**What do all the requests of this very second have in common?** If that is the key, they all go one way. Today's date is the plain case. A number that only counts up is another, when shards hold ranges of it: the newest numbers sit together."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-four-questions-11",
+              "block": {
+                "type": "prose",
+                "md": "A shard that gets far more than its share, as under `day` or `merchant`, is called a **hot shard**. MongoDB, which uses the words *shard key* too, asks much the same of one: how many values it has (its *cardinality*), how often each one occurs, and whether it only ever grows."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-login-01",
+              "block": {
+                "type": "prose",
+                "title": "A key for the login",
+                "md": "One line of your report may still read `a staff login:  asks 5 shards`. It fails the first question: somebody logging in has typed an email, and nothing else. The program can't work out a shop or a merchant from that, so it asks everybody.\n\nThis one a key does mend, because no sale writes a `staff` row. File `staff` by its email, with `return row[\"email\"]`, and a login asks one shard. It also mends the login name taken twice: two equal emails now arrive at the same shard, where the unique rule can refuse the second."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-login-11",
+              "block": {
+                "type": "prose",
+                "md": "The price is on the other side. A shop that wants a list of its own staff now holds a shop number and no email, so **that** request asks all five. A manager does that now and then, and staff log in every morning, so it is a good trade here."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-own-shard-01",
+              "block": {
+                "type": "prose",
+                "title": "Keep the merchant, move Harbour",
+                "md": "A colleague wants head office answered by **one** shard, so they would keep the **merchant** as the key. But then one shard is over plan, with Harbour on it.\n\nIn *Sharding strategies: range, hash and directory*, a list, the **directory**, gave Harbour's ledger a shard of its own. The sales are another database, and the same idea works there. Here the list is a dictionary, `pin`, saying *this value lives on that shard*. A pinned shard takes nothing else; all other values are hashed over the shards left.\n\n**Can the other four shards carry the rest?** Work that out, then change only the line `pin = {}`."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-own-shard-11",
+              "block": {
+                "type": "steps",
+                "items": [
+                  {
+                    "md": "Harbour brings 1,800 of the 15,000 sales. With a shard to itself, how many does each of the other four carry? Is that inside 3,500?"
+                  },
+                  {
+                    "md": "Pin Harbour in the line `pin = {}`, and press **Run**. Its value in the `merchant` column is `\"harbour-coffee\"`.",
+                    "when": "spread"
+                  },
+                  {
+                    "md": "Compare the four other shards with your number."
+                  }
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-own-shard-12",
+              "block": {
+                "type": "code_cell",
+                "id": "cc-pin",
+                "lang": "python",
+                "file": "pin.py",
+                "given": [
+                  {
+                    "name": "till.py",
+                    "note_md": "The same program as before.",
+                    "code": "\"\"\"Plays Tallyhouse's five shards for one busy second (invented).\nA sale adds a sales row and changes a stock row. For each row\nyour shard_key gives a value. The program hashes the value to a\nshard, so equal values share a shard. pin = {value: shard} puts\na value on a shard of your choice, which then takes no other.\"\"\"\nimport hashlib\nfrom collections import Counter\nfrom shops import CARDS, HARBOUR, SALES, STAFF, STOCK, TODAY\nfrom shops import Row, shop_row\n\nSHARDS, PLAN = 5, 3500\nROWS = {\"sales\": SALES, \"stock\": STOCK,\n        \"staff\": STAFF, \"cards\": CARDS}\nlast = None          # the newest run, for the checks\n\ndef run(shard_key, pin=None):\n    pin = dict(pin or {})\n    free = [s for s in range(SHARDS) if s not in pin.values()]\n    if not free or any(s not in range(SHARDS) for s in pin.values()):\n        raise ValueError(\"pin shards are 0 to 4, with one left free\")\n    res = {\"missing\": {}, \"unsteady\": []}\n\n    def home(table, row):\n        value = shard_key(table, row)\n        if value is None:\n            raise KeyError(None)\n        if getattr(value, \"__hash__\", None) is None:\n            value = repr(value)\n        if value in pin:\n            return pin[value], value\n        d = hashlib.md5(repr(value).encode()).digest()\n        return free[int.from_bytes(d[:8], \"big\") % len(free)], value\n\n    def place(table):\n        rows = ROWS[table]\n        try:\n            out = [home(table, r) for r in rows]\n            if [home(table, r) for r in rows[:40]] != out[:40]:\n                res[\"unsteady\"].append(table)\n            return out\n        except KeyError as e:\n            res[\"missing\"][table] = e.args[0]\n            return [None] * len(rows)\n\n    sales, stock, staff, cards = [place(t) for t in ROWS]\n\n    load, big = [0] * SHARDS, [Counter() for _ in range(SHARDS)]\n    res[\"split\"] = 0\n    for a, b in zip(sales, stock):\n        pairs = {h for h in (a, b) if h}       # (shard, value)\n        res[\"split\"] += len({s for s, _ in pairs}) == 2\n        for shard in {s for s, _ in pairs}:\n            load[shard] += 1\n        for shard, value in pairs:\n            big[shard][value] += 1\n    res[\"load\"], top = load, max(range(SHARDS), key=load.__getitem__)\n    res[\"top\"] = (top,) + (big[top].most_common(1) or [(None, 0)])[0]\n    res[\"values\"] = len({h[1] for h in sales if h})\n    def asks(table, known, homes):\n        \"\"\"How many shards must this request ask?\"\"\"\n        if None in homes:\n            return SHARDS\n        try:\n            found = home(table, Row(known))[0]\n        except KeyError:\n            return SHARDS          # it can't work out where\n        return 1 if {h[0] for h in homes} == {found} else SHARDS\n\n    shop = Row(shop_row(7), day=TODAY)\n    try:\n        mine = [home(\"sales\", Row(shop, sale_id=i, item=i))\n                for i in range(40)]\n    except KeyError:\n        mine = [None]\n    res[\"day\"] = asks(\"sales\", shop, mine)\n    res[\"office\"] = asks(\n        \"sales\", {\"merchant\": HARBOUR, \"day\": TODAY},\n        [h for r, h in zip(SALES, sales) if r[\"merchant\"] == HARBOUR])\n    res[\"login\"] = max(\n        asks(\"staff\", {\"email\": r[\"email\"]}, [h])\n        for r, h in zip(STAFF, staff))\n    res[\"card\"] = None if None in cards + sales + stock else sum(\n        len({cards[i][0], sales[i][0], stock[i][0]}) > 1\n        for i in range(len(CARDS)))\n    return res\n\ndef busy_second(shard_key, pin=None):\n    \"\"\"run() it, then print what happened.\"\"\"\n    global last\n    last = res = run(shard_key, pin)\n    for table, column in res[\"missing\"].items():\n        if column is None:\n            print(f\"{table} rows: your key gave nothing for them\")\n        else:\n            print(f\"{table} rows have no {column!r}. They have:\")\n            print(f\"  {', '.join(ROWS[table][0])}\")\n    for table in res[\"unsteady\"]:\n        print(f\"{table}: the same row got a new answer each time\")\n    if not any(res[\"load\"]):\n        return print(\"No sale could be placed.\")\n    top, value, n = res[\"top\"]\n    most = res[\"load\"][top]\n    over = \", over plan\" if most > PLAN else \"\"\n    print(f\"busiest: shard {top} with {most:,}{over}\")\n    print(f\"  its biggest value: {value!r} ({n:,} sales)\")\n    if res[\"values\"] < 20:\n        print(f\"different values your key gives: {res['values']}\")\n    print(f\"sales that needed two shards: {res['split']:,}\")\n    print(\"sales each shard takes part in, in one second:\")\n    for shard, n in enumerate(res[\"load\"]):\n        mark = \"  over plan\" if n > PLAN else \"\"\n        print(f\"  shard {shard} {'#' * round(n / 750):<20}\"\n              f\"{n:>7,}{mark}\")\n    def say(name, n):\n        print(f\"{name:<22}asks {n} shard{'s' if n > 1 else ''}\")\n    say(\"one shop's day:\", res[\"day\"])\n    say(\"Harbour head office:\", res[\"office\"])\n    say(\"a staff login:\", res[\"login\"])\n    if res[\"card\"] is not None:\n        print(f\"gift card spends on two shards: {res['card']} of 200\")"
+                  },
+                  {
+                    "name": "shops.py",
+                    "note_md": "The same rows.",
+                    "code": "\"\"\"Tallyhouse's busy second: the rows it brings. All invented.\"\"\"\nimport random\n\nHARBOUR, TODAY = \"harbour-coffee\", \"2026-03-03\"\n\nclass Row(dict):\n    def __missing__(self, column):\n        raise KeyError(column)\n\ndef shop_row(n):\n    \"\"\"The columns every row of shop n carries.\"\"\"\n    who = HARBOUR if n <= 3000 else f\"m{n}\"\n    where = random.Random(n).choices(\n        [\"IN\", \"AE\", \"SG\", \"GB\", \"KE\", \"NZ\", \"IE\", \"MT\"],\n        [60, 12, 8, 7, 5, 4, 3, 1])[0]\n    return {\"shop\": n, \"merchant\": who, \"country\": where}\n\ndef make(seed):\n    rng = random.Random(seed)\n    harbour = set(rng.sample(range(15000), 1800))   # 12 in 100\n    sales, stock = [], []\n    for i in range(15000):\n        n = rng.randrange(1, 3001) if i in harbour else \\\n            rng.randrange(3001, 300001)\n        shop, item = shop_row(n), int(rng.paretovariate(1)) % 500\n        sales.append(Row(shop, sale_id=7000000 + i, day=TODAY,\n                         item=item))\n        stock.append(Row(shop, item=item))\n    staff = [Row(shop_row(rng.randrange(1, 300001)),\n                 email=f\"s{i}@example.com\") for i in range(50)]\n    cards = [Row(card=f\"G{i:05}\",\n                 sold_in=rng.randrange(1, 300001))\n             for i in range(200)]\n    return sales, stock, staff, cards\n\nSALES, STOCK, STAFF, CARDS = make(71)"
+                  }
+                ],
+                "code": "import till\n\ndef shard_key(table, row):\n    if table == \"cards\":\n        return row[\"card\"]\n    return row[\"merchant\"]\n\npin = {}    # value: shard, 0 to 4\ntill.busy_second(shard_key, pin)",
+                "locked": [
+                  1,
+                  3,
+                  4,
+                  5,
+                  6,
+                  9
+                ],
+                "goal_md": "Keep the merchant as the key. Fill in `pin` so that no shard is over 3,500.",
+                "check": {
+                  "tests": [
+                    {
+                      "id": "spread",
+                      "name": "no shard is over 3,500",
+                      "code": "assert till.last['split'] == 0 and max(till.last['load']) <= 3500",
+                      "fail_md": "A shard is still over. The report names the biggest value on the busiest shard. Give that value a shard of its own in `pin`, written exactly as it was printed, quotes and all."
+                    }
+                  ],
+                  "errors": [
+                    {
+                      "error": "NameError",
+                      "md": "The value is a string, so it needs quotes inside the braces."
+                    },
+                    {
+                      "error": "ValueError",
+                      "md": "A shard is a number from 0 to 4."
+                    },
+                    {
+                      "error": "SyntaxError",
+                      "md": "A dictionary is written `{\"a value\": 2}`: the value, a colon, the shard."
+                    }
+                  ]
+                },
+                "hints": [
+                  "Which value does the report name on the busiest shard?",
+                  "The line reads `pin = {value: shard}`, with the value in quotes and any shard from 0 to 4."
+                ],
+                "solution": "import till\n\ndef shard_key(table, row):\n    if table == \"cards\":\n        return row[\"card\"]\n    return row[\"merchant\"]\n\npin = {\"harbour-coffee\": 0}    # value: shard, 0 to 4\ntill.busy_second(shard_key, pin)",
+                "success_md": "Harbour alone takes 1,800. The other 13,200 over four shards is about 3,300 each, so only 200 to spare. This design passes too, with head office on one shard. It costs a list every program reads, and data must move before the list changes."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-still-crosses-01",
+              "block": {
+                "type": "prose",
+                "title": "What no key brings together",
+                "md": "Two designs pass. **Tallyhouse takes `shop`** for its sales: it needs no list, and head office asks only a few times a minute, so five small questions cost little. If head office asked all day long, or five shards were five hundred, the merchant with Harbour pinned would win.\n\nOne line of your report no key can mend: about 4 gift card spends in 5 need two shards. A card belongs to no shop. Copies of every card on every shard would let two shops spend it, and one small database for the cards still leaves the sale somewhere else.\n\nSo the till does it in **two steps**, under one number for the sale that stays the same when it tries again, as with the payment in *HTTP: requests, status codes and the lost reply*. **Step through**, and watch the reply to the second step get lost."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-still-crosses-11",
               "block": {
                 "type": "diagram",
-                "id": "dg-hot-shard-load",
-                "kind": "chart",
-                "title": "Reads per second on each shard",
-                "alt": "Bar chart of reads per second. The celebrity's shard takes 43,750 reads per second. Each of the other 15 shards takes 3,750 reads per second.",
+                "id": "dg-sk-gift",
+                "kind": "sequence",
+                "title": "Sale 81 is paid with a gift card",
+                "start": 1,
+                "alt": "A sequence between the till, the card's shard and the shop's shard. The till asks the card's shard to take 200 for sale 81, and is told it is taken. The till asks the shop's shard to save sale 81, and no answer arrives. The till asks the card's shard again, which answers that it was already taken for sale 81. The till asks the shop's shard again to save sale 81, and is told it is saved.",
                 "spec": {
-                  "type": "bar",
-                  "x": {
-                    "label": "Shard",
-                    "categories": [
-                      "Celebrity shard",
-                      "Each other shard"
-                    ]
-                  },
-                  "y": {
-                    "label": "Reads",
-                    "unit": "reads/s",
-                    "min": 0,
-                    "max": 50000
-                  },
-                  "series": [
+                  "participants": [
                     {
-                      "label": "Reads per second",
-                      "values": [
-                        43750,
-                        3750
-                      ]
+                      "id": "till",
+                      "label": "Till"
+                    },
+                    {
+                      "id": "card",
+                      "label": "Card's shard"
+                    },
+                    {
+                      "id": "shop",
+                      "label": "Shop's shard"
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "from": "till",
+                      "to": "card",
+                      "label": "take 200, sale 81"
+                    },
+                    {
+                      "from": "card",
+                      "to": "till",
+                      "label": "taken",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "till",
+                      "to": "shop",
+                      "label": "save sale 81"
+                    },
+                    {
+                      "from": "shop",
+                      "to": "till",
+                      "label": "its reply is lost",
+                      "kind": "note"
+                    },
+                    {
+                      "from": "till",
+                      "to": "card",
+                      "label": "again: take, sale 81"
+                    },
+                    {
+                      "from": "card",
+                      "to": "till",
+                      "label": "done already",
+                      "kind": "reply"
+                    },
+                    {
+                      "from": "till",
+                      "to": "shop",
+                      "label": "again: save sale 81"
+                    },
+                    {
+                      "from": "shop",
+                      "to": "till",
+                      "label": "saved",
+                      "kind": "reply"
                     }
                   ]
                 }
               }
             },
             {
-              "id": "blk-sd-shard-key-three-tests-for-a-key-01",
+              "id": "blk-sd-shard-key-still-crosses-12",
               "block": {
                 "type": "prose",
-                "title": "A good shard key passes three tests",
-                "md": "**High cardinality** means many distinct values, so a two-value status can never use more than two shards. Even load: no value draws far more traffic than the rest. Fits the main query: it filters on the key, so one shard answers."
+                "md": "The card's shard does two things in **one** transaction: it takes the money, if there is enough, and notes *sale 81*. Asked again, it finds the note and takes nothing. The shop's shard saves the sale under 81, so a second try finds it there.\n\nWhat you give up is one moment: until the second step lands, the money has left the card and no sale shows it, and your program has to finish the job. The other honest choice is a database that commits across shards for you, at the price of more waiting, which is the subject of *Distributed transactions and two-phase commit*."
               }
             },
             {
-              "id": "blk-sd-shard-key-three-tests-for-a-key-02",
+              "id": "blk-sd-shard-key-hunt-01",
+              "block": {
+                "type": "prose",
+                "title": "Hunt it before it runs",
+                "md": "At work, and in an interview, nothing runs first. Somebody names a key and you find its hot shard on paper.\n\n**Markwell** runs school exams (invented). When a student saves an answer, the program writes a row in `answers` and moves the student's place in `sessions`, both together. Its database has 5 shards, and each plans on 3,500 saves a second.\n\nOn Monday at 9:00, 200,000 students start the same national maths paper, and each saves about once in 20 seconds. Other exams running then are small class tests.\n\nA colleague proposes: *“Key both tables by exam. The marker wants one exam's answers together.”*"
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-hunt-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-hunt",
+                "form": "open",
+                "prompt_md": "Where is the hot shard, and how hot? Which key would you use instead, and what does it make dearer?",
+                "spec": {
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "All of the maths paper, one value, lands on one shard."
+                    },
+                    {
+                      "id": "r2",
+                      "md": "Puts a number on it: about 10,000 saves a second, over the plan."
+                    },
+                    {
+                      "id": "r3",
+                      "md": "Keys both tables by student (or school), so a save stays on one shard."
+                    },
+                    {
+                      "id": "r4",
+                      "md": "Says marking now reads all the shards, later, when nobody waits."
+                    }
+                  ],
+                  "model_md": "200,000 students saving once in 20 seconds is 10,000 saves a second, and `exam` has one value for all of them: one shard, nearly three times its plan, and four idle. The exam is what everybody shares at 9:00. Key both tables by **student**: about 2,000 a shard, and a save's two rows stay together. The price is that collecting one paper's answers asks all five, which the marker can do afterwards.",
+                  "pushback": {
+                    "md": "The colleague offers `school` instead. Then you hear that one school group, Northgate, sends 60,000 of the 200,000 students. Still fine?",
+                    "model_md": "No. 60,000 students are 3,000 saves a second on Northgate's shard, and its share of the other 7,000 makes about 4,400, over plan. Pin Northgate to a shard of its own (3,000, the other four 1,750 each), or stay with `student`."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-one-value-01",
+              "block": {
+                "type": "prose",
+                "title": "One value no key can save",
+                "md": "*Wide-column stores* left a promise about Bookbay. Its readers-now table is filed by book and hour, and book 812 is on television: **1,500 writes a second** go to that one drawer. One product, Amazon's DynamoDB, says one partition, a piece of its store on one machine, is designed for at most 1,000 writes a second (of items up to 1 KB). It can spread one busy key over more partitions by itself; other stores may not, so don't count on it.\n\nSo try your own cures. Another column doesn't help, because the question is about one book. A list can give the drawer a machine to itself, and it would still receive all 1,500.\n\nWhat is left is to **cut the value**. Add a part number to the key: book, hour and part, with parts 0 to 3. Four drawers, each hashed to a machine like any other."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-one-value-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-part",
+                "form": "pick",
+                "prompt_md": "Each turn that arrives needs a part number. What should pick it, so that no drawer of book 812 gets more than about 375 writes a second?",
+                "spec": {
+                  "options": [
+                    {
+                      "id": "b",
+                      "md": "The second of the turn, divided by 4: the remainder",
+                      "why_md": "Over an hour it evens out, but in any one second every write goes to the same part: 1,500 again."
+                    },
+                    {
+                      "id": "a",
+                      "md": "The reader's number, divided by 4: the remainder",
+                      "why_md": "Yes. Readers are many, so in any one second each part gets about a quarter.",
+                      "correct": true
+                    },
+                    {
+                      "id": "c",
+                      "md": "The book's number, divided by 4: the remainder",
+                      "why_md": "Every turn here is in book 812, so every one gets the same part."
+                    },
+                    {
+                      "id": "d",
+                      "md": "Nothing: write each turn into all four parts",
+                      "why_md": "Then each part takes every write, 1,500, and you have four hot drawers."
+                    }
+                  ]
+                },
+                "explain_md": "The part must differ between the writes arriving **now**. A random number would do as well."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-split-cost-01",
+              "block": {
+                "type": "prose",
+                "title": "What the split costs",
+                "md": "With the reader's number choosing, each of the four parts takes about **375** writes a second, well inside 1,000. The reader's number also means a reader's turns always go to the same part.\n\nThe bill arrives when somebody asks *who is reading book 812 now?* One drawer became four, so the program asks **all four**, takes the newest 20 from each, sorts the 80 together and keeps 20. It is the newest 20 of all again, on a small scale. Adding a part to a key like this is often called **salting** it."
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-split-cost-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-sk-parts",
+                "kind": "architecture",
+                "title": "One book, four parts",
+                "alt": "A program asks four drawers of book 812: part 0, part 1, part 2 and part 3. The arrows show one read: it asks all four parts for their newest 20.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "app",
+                      "label": "Program",
+                      "type": "service"
+                    },
+                    {
+                      "id": "p0",
+                      "label": "812, part 0",
+                      "type": "db"
+                    },
+                    {
+                      "id": "p1",
+                      "label": "812, part 1",
+                      "type": "db"
+                    },
+                    {
+                      "id": "p2",
+                      "label": "812, part 2",
+                      "type": "db"
+                    },
+                    {
+                      "id": "p3",
+                      "label": "812, part 3",
+                      "type": "db"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "app",
+                      "to": "p0",
+                      "label": "newest 20"
+                    },
+                    {
+                      "from": "app",
+                      "to": "p1",
+                      "label": "newest 20"
+                    },
+                    {
+                      "from": "app",
+                      "to": "p2",
+                      "label": "newest 20"
+                    },
+                    {
+                      "from": "app",
+                      "to": "p3",
+                      "label": "newest 20"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-split-cost-12",
               "block": {
                 "type": "compare",
-                "title": "Three tests for a shard key",
+                "title": "Before and after",
                 "columns": [
-                  "Test",
-                  "Ask",
-                  "Fails when"
+                  "",
+                  "One drawer",
+                  "Four parts"
                 ],
                 "rows": [
                   [
-                    "Many values",
-                    "How many distinct values?",
-                    "The key is a status or a flag"
+                    "Writes on one drawer",
+                    "1,500 a second",
+                    "about 375 a second"
                   ],
                   [
-                    "Even load",
-                    "Does any value draw most traffic?",
-                    "One user or one date is popular"
-                  ],
-                  [
-                    "Fits the query",
-                    "Does the main query filter on it?",
-                    "Queries must look elsewhere"
+                    "One read",
+                    "1 drawer",
+                    "4 drawers, then merge"
                   ]
                 ]
               }
             },
             {
-              "id": "blk-sd-shard-key-salt-the-hot-key-01",
+              "id": "blk-sd-shard-key-split-cost-13",
               "block": {
                 "type": "prose",
-                "title": "Salting spreads a hot key",
-                "md": "**Key salting** adds a suffix to the hot key, so one key becomes several: `user_42` becomes `user_42#0` to `user_42#7`."
+                "md": "*Do four parts mean four machines?* Not surely. Each part is hashed like any key, so two can land on one machine: with 20 machines, four parts are all apart only about 73 times in 100. More parts make each one lighter and each read dearer.\n\nAnd split only what is hot. A quiet book stays one drawer, so the program keeps a short list of the split ones."
               }
             },
             {
-              "id": "blk-sd-shard-key-salt-the-hot-key-02",
+              "id": "blk-sd-shard-key-three-cures-01",
               "block": {
-                "type": "worked_example",
-                "title": "Salting the celebrity key",
-                "problem_md": "The 8 salted keys land on 8 different shards. Where do the celebrity's 40,000 reads per second go?",
-                "steps": [
-                  {
-                    "md": "Each salted key gets 40,000 ÷ 8 = **5,000 reads per second**."
-                  },
-                  {
-                    "md": "Each of those shards also keeps its usual 3,750 reads per second from other users."
-                  }
+                "type": "prose",
+                "title": "Three kinds of heat",
+                "md": "You have now met three hot spots that look alike on a graph, one machine far above the rest, and need three different cures. Ask two things of the hot one: **is it mostly reads or writes**, and **is it one value or one customer's many**?"
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-three-cures-11",
+              "block": {
+                "type": "compare",
+                "title": "Which cure, for which heat",
+                "columns": [
+                  "What is hot",
+                  "Cure",
+                  "Why not the others"
                 ],
-                "answer_md": "Each of the 8 shards takes 5,000 from the celebrity plus its usual 3,750."
-              }
-            },
-            {
-              "id": "blk-sd-shard-key-salt-the-hot-key-03",
-              "block": {
-                "type": "turn",
-                "id": "tn-salted-load",
-                "form": "fill",
-                "prompt_md": "Finish it.",
-                "spec": {
-                  "text": "The busiest shard now takes {{1}} reads per second.",
-                  "blanks": [
-                    {
-                      "id": "1",
-                      "answer": "8,750",
-                      "options": [
-                        "5,000",
-                        "8,750",
-                        "43,750"
-                      ]
-                    }
-                  ]
-                },
-                "explain_md": "5,000 + 3,750 = 8,750, down from 43,750. The cost: reading the whole celebrity key now means asking 8 keys."
-              }
-            },
-            {
-              "id": "blk-sd-shard-key-no-key-asks-every-shard-01",
-              "block": {
-                "type": "prose",
-                "title": "Skipping the shard key asks every shard",
-                "md": "A query without the shard key goes to every shard. Finding a user by email, with users sharded by user_id, is sent to all 16 shards and the app merges the answers: a **scatter-gather query**. One lookup becomes 16 requests, and the slowest shard sets the wait. Joins and transactions across shards need application code."
-              }
-            },
-            {
-              "id": "blk-sd-shard-key-sort-the-designs-01",
-              "block": {
-                "type": "prose",
-                "title": "Sort the designs by problem",
-                "md": "Decide each design's main problem."
-              }
-            },
-            {
-              "id": "blk-sd-shard-key-sort-the-designs-03",
-              "block": {
-                "type": "turn",
-                "id": "tn-sort-designs",
-                "form": "sort",
-                "prompt_md": "Sort each design.",
-                "spec": {
-                  "buckets": [
-                    {
-                      "id": "hot",
-                      "label": "Hot shard"
-                    },
-                    {
-                      "id": "scatter",
-                      "label": "Scatter-gather"
-                    },
-                    {
-                      "id": "ok",
-                      "label": "Works well"
-                    }
+                "rows": [
+                  [
+                    "One value **read** very often (book 751 on the home page)",
+                    "copies of it, in a cache",
+                    "splitting it makes every read ask every part"
                   ],
-                  "items": [
-                    {
-                      "id": "a",
-                      "md": "Orders keyed by order date; today's orders get most writes",
-                      "bucket": "hot",
-                      "why_md": "Every new order carries today's date, so one shard takes nearly all the writes."
-                    },
-                    {
-                      "id": "b",
-                      "md": "Users keyed by user_id; find a user by email",
-                      "bucket": "scatter",
-                      "why_md": "Email is not the key, so the query must ask every shard."
-                    },
-                    {
-                      "id": "c",
-                      "md": "Chat messages keyed by conversation_id; open one conversation",
-                      "bucket": "ok",
-                      "why_md": "The query filters on the key, so one shard answers, and conversations spread out."
-                    },
-                    {
-                      "id": "d",
-                      "md": "Tickets keyed by status, open or closed",
-                      "bucket": "hot",
-                      "why_md": "Two values mean two shards at most, and most tickets sit in one status."
-                    },
-                    {
-                      "id": "e",
-                      "md": "Orders keyed by customer_id; find all orders placed today",
-                      "bucket": "scatter",
-                      "why_md": "Today's orders belong to many customers, so every shard must be asked."
-                    },
-                    {
-                      "id": "f",
-                      "md": "Posts keyed by user_id; list one ordinary user's posts",
-                      "bucket": "ok",
-                      "why_md": "The query filters on the key and typical users give an even spread."
-                    }
+                  [
+                    "One value **written** very often (book 812's readers)",
+                    "split it into parts",
+                    "a copy takes none of the writes away"
+                  ],
+                  [
+                    "One **customer** with many values (Harbour)",
+                    "a shard of its own, listed",
+                    "there is no single value to copy or cut"
                   ]
-                },
-                "explain_md": "A skewed key gives a hot shard. A query that skips the key scatters to every shard. A key that matches the query and spreads evenly works well."
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-shard-key-three-cures-12",
+              "block": {
+                "type": "prose",
+                "md": "The first you know from *Hot keys and the thundering herd*; the other two are this lesson's.\n\nA last warning about the choice itself: the key is very hard to change afterwards, because nearly every row would have to move. So before you settle, write down the requests, ask the four questions, and say what will still cross.\n\nTallyhouse is growing, and soon five shards won't do. With `hash mod 5` becoming `mod 6`, most shops would change home. *Consistent hashing* is how to add a shard and move only a little."
               }
             },
             {
               "id": "blk-sd-shard-key-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "Why does hashing user_id not protect against one very popular celebrity?",
+                "ask": "Given the tables and requests of a new system, how do you choose the shard key, and how do you find its hot shard before it runs?",
                 "points": [
-                  "Pick a key with many values, even load and a fit to the main query.",
-                  "A hot shard comes from one key drawing most traffic. Salting spreads that key over several shards.",
-                  "A query without the shard key is scatter-gather: every shard must answer."
+                  "Choose for all the tables together: what is written together gets one value, and a request must be able to work it out. What still crosses goes in repeatable steps.",
+                  "Hunt the hot shard: the value with the most behind it, and whatever all this second's requests share.",
+                  "Hot read: copies. Hot write: split the value. Big customer: a shard of its own."
                 ],
-                "pitfall": "Hashing spreads different keys evenly, not traffic. One very popular key still lands on a single shard."
+                "pitfall": "Picking the key that sounds like the customer, without asking what one value brings in the busiest second."
               }
             },
             {
@@ -789,26 +1677,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "What salting costs",
-                "md": "Salting trades one problem for another. Writes pick a random suffix, which spreads them. But reading the whole key now means asking all 8 salted keys and merging the answers, which is a small scatter-gather. So salt only keys you know are hot, and keep the number of suffixes small."
-              }
-            },
-            {
-              "id": "blk-sd-shard-key-deeper2-01",
-              "block": {
-                "type": "callout",
-                "kind": "tip",
-                "title": "Finding a user by email without 16 requests",
-                "md": "Keep a lookup table, itself sharded by email, that maps each email to a user_id. The query asks one shard for the user_id, then one shard for the user: 2 requests instead of 16. The cost is keeping the table in step with the users."
-              }
-            },
-            {
-              "id": "blk-sd-shard-key-deeper3-01",
-              "block": {
-                "type": "callout",
-                "kind": "tip",
-                "title": "Shard keys in an interview",
-                "md": "State the main query first, then pick the key it filters on. Chat messages: conversation_id, so one conversation sits on one shard. URL mappings: the short code, so every redirect asks one shard. Then name the risk of that key, such as one conversation or one link going viral, and say how you would handle it."
+                "title": "Two columns as one key",
+                "md": "A key can be two values together, such as `(merchant, shop)`. Hashed as one value it spreads like `shop`, and head office still asks all five. Run it: it passes. Some stores hash only the first part and keep rows ordered by the second, which keeps a merchant together again, and so brings Harbour's heat back."
               }
             }
           ]
