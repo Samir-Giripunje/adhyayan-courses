@@ -1,432 +1,1064 @@
 {
-  "hook": {
-    "md": "A mock prompt says: design a news feed for 500M daily active users. You assume 100M new posts a day, and each author averages 200 followers. To justify fan-out on write, you must put a number on it. How many timeline writes per second does it cause?",
-    "guess": {
-      "type": "turn",
-      "id": "tn-guess-writes",
-      "form": "number",
-      "prompt_md": "About how many timeline writes per second?",
-      "spec": {
-        "min": 0,
-        "max": 600000,
-        "step": 10000,
-        "unit": "writes per second",
-        "start": 100000,
-        "answer": 240000,
-        "tolerance": 30000
-      },
-      "explain_md": "100,000,000 ÷ 86,400 is about 1,200 posts per second. Each post is written to 200 timelines: 1,200 × 200 = 240,000 writes per second."
-    }
-  },
-  "answer": "A **news feed mock** is one timed attempt where you scope the feed, justify **hybrid fan-out** with a computed number, name the data stores separately, and review the bottlenecks with a fix for each.",
-  "flow": [
-    {
-      "id": "s-scope-named-early",
-      "kind": "example",
-      "title": "Name the scope in the first 5 minutes",
-      "md": "Say it out loud early: in scope are posting, following and reading the timeline. Ranking, search and ads are out of scope. Naming the exclusions lets the interviewer correct you while there is still time.",
-      "block": {
-        "type": "compare",
-        "title": "Scope for the news feed mock",
-        "columns": [
-          "Area",
-          "Scope",
-          "What you say"
-        ],
-        "rows": [
-          [
-            "Post",
-            "In",
-            "A write path for new posts"
-          ],
-          [
-            "Follow",
-            "In",
-            "Builds the follow graph"
-          ],
-          [
-            "Read timeline",
-            "In",
-            "The main read path"
-          ],
-          [
-            "Ranking",
-            "Out",
-            "Named as out of scope"
-          ],
-          [
-            "Search",
-            "Out",
-            "Named as out of scope"
-          ],
-          [
-            "Ads",
-            "Out",
-            "Named as out of scope"
-          ]
-        ]
-      }
-    },
-    {
-      "id": "s-justify-fanout-numbers",
-      "kind": "worked",
-      "title": "Justify hybrid fan-out with numbers",
-      "md": "A good answer states the computed load and a follower threshold.",
-      "block": {
-        "type": "worked_example",
-        "title": "Load and threshold",
-        "problem_md": "100M posts a day, 200 followers on average. Does fan-out on write fit, and where does it break?",
-        "steps": [
-          {
-            "md": "100,000,000 ÷ 86,400 ≈ 1,200 posts per second. Times 200 followers: **240,000 timeline writes per second**.",
-            "why_md": "Writes equal posts per second times followers, so state both numbers aloud."
-          },
-          {
-            "md": "Assume the workers do 1,000,000 writes per second in total. Set a threshold: above 100,000 followers, merge at read time. One fanned-out post then costs at most 0.1 s.",
-            "why_md": "The threshold is a stated number, not a feeling."
-          },
-          {
-            "md": "Without the threshold, a post from a 20,000,000-follower account is 20,000,000 writes. Divide by the fleet's rate."
-          }
-        ],
-        "answer_md": "The average load of 240,000 writes per second fits. Only accounts above the threshold break it."
-      },
-      "turn": {
-        "type": "turn",
-        "id": "tn-celebrity-seconds",
-        "form": "fill",
-        "prompt_md": "Finish the check.",
-        "spec": {
-          "text": "That one post would keep the whole fleet busy for {{1}} seconds.",
-          "blanks": [
-            {
-              "id": "1",
-              "answer": "20",
-              "options": [
-                "2",
-                "20",
-                "200"
-              ]
-            }
-          ]
-        },
-        "explain_md": "20,000,000 ÷ 1,000,000 = 20 seconds, and every ordinary post waits behind it. That is why such accounts are merged at read time."
-      }
-    },
-    {
-      "id": "s-data-model-three-stores",
-      "kind": "explain",
-      "title": "Name each store with key and type",
-      "md": "Keep posts, the follow graph and the timeline caches as separate stores. For each, say its shard key (the field that picks the shard) and its store type. Media bytes go to object storage, not the feed service.",
-      "block": {
-        "type": "compare",
-        "title": "Data model for the feed",
-        "columns": [
-          "Data",
-          "Shard key",
-          "Store type"
-        ],
-        "rows": [
-          [
-            "Posts",
-            "Post id",
-            "Key-value or wide-column store"
-          ],
-          [
-            "Follow graph",
-            "User id, one lookup each way",
-            "Key-value store"
-          ],
-          [
-            "Timeline cache",
-            "User id",
-            "In-memory store, capped id list"
-          ],
-          [
-            "Media",
-            "Object key",
-            "Object storage behind a CDN"
-          ]
-        ]
-      }
-    },
-    {
-      "id": "s-bottlenecks-each-with-fix",
-      "kind": "explain",
-      "title": "Pair every bottleneck with a fix",
-      "md": "The bottleneck review names three problems, and each gets a mitigation:\n\n- **Celebrity posts:** skip fan-out above the threshold and merge them at read time.\n- **Hot timeline keys:** one timeline read very often overloads its cache node. Keep copies on several nodes.\n- **Fan-out queue lag:** a burst of posts makes the queue back up. Add consumers and alert on the oldest waiting post."
-    },
-    {
-      "id": "s-match-fixes",
-      "kind": "try",
-      "title": "Sort the fixes under their bottleneck",
-      "md": "A reviewer asks what you would do about each problem.",
-      "turn": {
-        "type": "turn",
-        "id": "tn-sort-fixes",
-        "form": "sort",
-        "prompt_md": "Put each fix under the bottleneck it addresses.",
-        "spec": {
-          "buckets": [
-            {
-              "id": "celeb",
-              "label": "Celebrity posts"
-            },
-            {
-              "id": "hot",
-              "label": "Hot timeline key"
-            },
-            {
-              "id": "lag",
-              "label": "Queue lag"
-            }
-          ],
-          "items": [
-            {
-              "id": "a",
-              "md": "Merge their posts in at read time",
-              "bucket": "celeb",
-              "why_md": "Skipping the push avoids millions of writes; readers pull these posts instead."
-            },
-            {
-              "id": "b",
-              "md": "Add more consumers to drain the queue",
-              "bucket": "lag",
-              "why_md": "Lag means posts arrive faster than consumers write them, so more consumers catch up."
-            },
-            {
-              "id": "c",
-              "md": "Keep copies of that timeline on several cache nodes",
-              "bucket": "hot",
-              "why_md": "Spreading reads over several nodes stops one node taking every request."
-            },
-            {
-              "id": "d",
-              "md": "Alert when the oldest queued post waits too long",
-              "bucket": "lag",
-              "why_md": "The age of the oldest waiting post measures lag directly."
-            },
-            {
-              "id": "e",
-              "md": "Fetch their recent posts by author id",
-              "bucket": "celeb",
-              "why_md": "The read-time merge looks up each followed celebrity's recent posts by author."
-            },
-            {
-              "id": "f",
-              "md": "Spread its reads over salted copies of the key",
-              "bucket": "hot",
-              "why_md": "Salted names place the copies on different nodes, so reads spread out."
-            }
-          ]
-        },
-        "explain_md": "Each bottleneck has its own cause: a huge follower count, one over-read key, or a queue that fills faster than it drains."
-      }
-    }
-  ],
-  "recap": {
-    "ask": "What do you name out of scope in the first 5 minutes, and which two numbers back your fan-out choice?",
-    "points": [
-      "Scope is post, follow and read timeline. Ranking, search and ads are named out of scope early.",
-      "Justify hybrid fan-out with writes per second and a stated threshold, such as 100,000 followers.",
-      "Name posts, follow graph and timeline caches separately, each with a shard key and store type."
-    ],
-    "pitfall": "Do not list bottlenecks without fixes. For celebrity posts, hot timeline keys and queue lag, say what you would do.",
-    "formula": "fan-out writes per second = posts per second × average followers"
-  },
-  "deeper": [
-    {
-      "title": "Re-estimating with 2,000 followers",
-      "md": "If the average follower count rises from 200 to 2,000, the load grows tenfold: 1,200 × 2,000 = 2,400,000 writes per second. That is more than the 1,000,000 assumed above. You could add workers, or lower the threshold so more accounts are merged at read time. Say which you choose and why."
-    },
-    {
-      "title": "Pushback: writes for inactive users",
-      "md": "An interviewer may say that fan-out on write wastes work for inactive users. One common reply is to skip the push for users who have not opened the app for a while. Their timeline is rebuilt from the follow graph when they return. The cost moves to a rare, slower first read."
-    }
-  ],
-  "visual_fit": {
-    "kind": "compare",
-    "why": "Scope and data model are short grids of facts; a table lets the learner check each area at a glance."
-  },
-  "glossary": [],
-  "misconceptions": [
-    {
-      "id": "mc-feed-silent-scope",
-      "statement": "Staying silent about ranking, search and ads is safer than naming them out of scope.",
-      "tags": [
-        "kc-mock-feed-scope"
-      ]
-    },
-    {
-      "id": "mc-feed-no-number",
-      "statement": "Saying hybrid fan-out is the standard answer is enough, with no computed load or threshold.",
-      "tags": [
-        "kc-mock-feed-fanout-justify"
-      ]
-    },
-    {
-      "id": "mc-feed-bottleneck-list",
-      "statement": "A bottleneck review is complete once the problems are listed, without a mitigation for each.",
-      "tags": [
-        "kc-mock-feed-bottlenecks"
-      ]
-    }
-  ],
-  "anticipated_doubts": [
-    {
-      "id": "d-feed-threshold-choice",
-      "beat": "b-lesson",
-      "question": "How do I choose the follower threshold for celebrities?",
-      "match": [
-        "threshold",
-        "how many followers",
-        "celebrity cutoff"
-      ],
-      "answer_md": "Pick a round number that keeps one post cheap. At 100,000 followers, a post costs at most 100,000 writes, about 0.1 s of a fleet doing 1,000,000 writes per second. Say it is a starting point you would tune with real data.",
-      "deeper_md": "A lower threshold sends more accounts to the read-time merge, which makes reads a little costlier. A higher one makes writes burstier. The stated number shows you weighed both.",
-      "bridge": {
-        "kind": "worked-example",
-        "title": "Cost of one post at a threshold",
-        "md": "Threshold 100,000 followers. Largest fanned-out post: 100,000 writes. Fleet rate: 1,000,000 writes per second. Time: 100,000 ÷ 1,000,000 = 0.1 s.",
-        "verify": {
-          "id": "q-br-feed-threshold",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-mock-feed-fanout-justify"
-          ],
-          "prompt_md": "The fleet does 1,000,000 writes per second and the threshold is 500,000 followers. What is the most time one fanned-out post can take?",
-          "options": [
-            {
-              "id": "a",
-              "md": "0.5 seconds",
-              "correct": true,
-              "why_md": "Right. 500,000 ÷ 1,000,000 = 0.5 s."
-            },
-            {
-              "id": "b",
-              "md": "5 seconds",
-              "correct": false,
-              "why_md": "That divides by 100,000, a rate ten times too low."
-            },
-            {
-              "id": "c",
-              "md": "0.05 seconds",
-              "correct": false,
-              "why_md": "That divides by 10,000,000, a rate ten times too high."
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "d-feed-ranking-out",
-      "beat": "b-lesson",
-      "question": "Why not design ranking if I have time left?",
-      "match": [
-        "ranking",
-        "out of scope",
-        "search and ads",
-        "extra time"
-      ],
-      "answer_md": "Naming ranking, search and ads as out of scope in the first 5 minutes protects the 45-minute budget. If the interviewer asks for one of them, add it then.",
-      "deeper_md": "Silence leaves the interviewer guessing whether you forgot ranking. A one-sentence exclusion shows you chose.",
-      "bridge": {
-        "kind": "contrast",
-        "title": "Silent or stated",
-        "md": "Silent: the interviewer wonders if ranking was forgotten. Stated: 'Ranking, search and ads are out of scope; tell me if you want one.' The second sets the scope and invites a correction.",
-        "verify": {
-          "id": "q-br-feed-scope",
-          "kind": "mcq",
-          "difficulty": 1,
-          "kcs": [
-            "kc-mock-feed-scope"
-          ],
-          "prompt_md": "At minute 4 of the news feed mock, which statement is best?",
-          "options": [
-            {
-              "id": "a",
-              "md": "Ranking, search and ads are out of scope; I will cover post, follow and read timeline.",
-              "correct": true,
-              "why_md": "Right. It sets the scope and invites a correction."
-            },
-            {
-              "id": "b",
-              "md": "I will say nothing about ranking and start drawing boxes.",
-              "correct": false,
-              "why_md": "That leaves the interviewer unsure whether you forgot it."
-            },
-            {
-              "id": "c",
-              "md": "I will design search first, since feeds need it.",
-              "correct": false,
-              "why_md": "That spends budget on an area outside the stated scope."
-            }
-          ]
-        }
-      }
-    }
-  ],
-  "depth_threads": [
-    {
-      "id": "dt-feed-timeline-eviction",
-      "kind": "mechanism",
-      "title": "Timeline cache eviction in a deep dive",
-      "level": 2,
-      "status": "stub"
-    }
-  ],
   "schema": "adhy.topic/2",
   "id": "sd-mock-news-feed",
-  "version": 1,
-  "title": "Timed mock: news feed",
+  "version": 2,
+  "title": "Mock interview: news feed",
   "size": "big",
-  "est_min": 40,
+  "est_min": 75,
   "kcs": [
     {
-      "id": "kc-mock-feed-scope",
+      "id": "kc-feed-one-sum",
       "version": 1,
-      "statement": "In the news feed mock, scope is limited to post, follow and read timeline. Ranking, search and ads are named as out of scope within the first 5 minutes."
+      "statement": "Gather a feed when it is opened or when somebody posts? Compare openings times authors followed with posts times followers. Where both are the same people, the ratio of openings to posts decides."
     },
     {
-      "id": "kc-mock-feed-fanout-justify",
+      "id": "kc-feed-two-designs",
       "version": 1,
-      "statement": "In the news feed mock, the hybrid fan-out choice is justified from the computed fan-out writes per second and a stated follower threshold for celebrity accounts."
+      "statement": "Copy at posting (one read an opening, workers, a second way for the famous) or ask authors' lists in memory at opening (one write a post, more machines). Both are right; they pay in different things."
     },
     {
-      "id": "kc-mock-feed-data-model",
+      "id": "kc-feed-rebuild",
       "version": 1,
-      "statement": "In the news feed mock, the data model names posts, the follow graph and timeline caches separately, each with its shard key and store type."
+      "statement": "Making one lost page again is cheap; making all of them again at once is not. So a copy that everybody needs has a second machine, and the record is never asked by all at the same time."
     },
     {
-      "id": "kc-mock-feed-bottlenecks",
+      "id": "kc-feed-delete",
       "version": 1,
-      "statement": "In the news feed mock, the bottleneck review covers celebrity posts, hot timeline keys and fan-out queue lag, with a mitigation for each."
+      "statement": "To take something back, follow it to every place where a copy stayed. Lists that hold only numbers need no cleaning. Promise only what you can keep."
+    },
+    {
+      "id": "kc-mock-minutes",
+      "version": 1,
+      "statement": "Two minutes show where a round went: the first box and the start of the deep part. A thin answer is often a late one."
+    },
+    {
+      "id": "kc-mock-again",
+      "version": 1,
+      "statement": "After a round, say its worst five minutes again next morning before you take another prompt. What you know is not yet what you say."
     }
   ],
   "mode_hint": "quiz",
+  "mode": "quiz",
   "requires": [
     "sd-fan-out",
     "sd-mock-method"
   ],
   "suggests": [],
   "confusable_with": [],
-  "introduces": [],
+  "introduces": [
+    "news feed"
+  ],
   "uses": [
     "mock interview",
     "mock rubric",
     "hybrid fan-out",
     "celebrity problem",
-    "shard key",
     "hot key"
   ],
+  "misconceptions": [
+    {
+      "id": "mc-feed-push-always",
+      "statement": "A feed has to be made ready when somebody posts, however many read it.",
+      "tags": [
+        "kc-feed-one-sum"
+      ]
+    },
+    {
+      "id": "mc-feed-one-right",
+      "statement": "Only one of the two designs would pass.",
+      "tags": [
+        "kc-feed-two-designs"
+      ]
+    },
+    {
+      "id": "mc-feed-remake",
+      "statement": "A copy that can be made again needs no second machine.",
+      "tags": [
+        "kc-feed-rebuild"
+      ]
+    },
+    {
+      "id": "mc-feed-db-clean",
+      "statement": "Once the database row is deleted, the thing is gone.",
+      "tags": [
+        "kc-feed-delete"
+      ]
+    },
+    {
+      "id": "mc-feed-end-time",
+      "statement": "A missing end means that the last minutes went wrong.",
+      "tags": [
+        "kc-mock-minutes"
+      ]
+    },
+    {
+      "id": "mc-feed-new-prompt",
+      "statement": "After a round, the next thing to do is a new prompt.",
+      "tags": [
+        "kc-mock-again"
+      ]
+    }
+  ],
+  "glossary": [
+    {
+      "term": "news feed",
+      "md": "The page on which you see the newest posts of the people you follow."
+    }
+  ],
+  "format": "design-walkthrough",
+  "recall": [
+    {
+      "type": "turn",
+      "id": "tn-recall-rule",
+      "form": "pick",
+      "prompt_md": "In *How to run and score a mock interview*, what earns a tick when you score your own round?",
+      "spec": {
+        "options": [
+          {
+            "id": "a",
+            "md": "A topic that you remember having covered well",
+            "why_md": "You remember what you meant. The recording knows what you said."
+          },
+          {
+            "id": "b",
+            "md": "A sentence that you can quote, with its minute",
+            "why_md": "Yes. What you only meant can't be quoted.",
+            "correct": true
+          },
+          {
+            "id": "c",
+            "md": "An answer that agrees with the good one shown",
+            "why_md": "Good answers differ. And read afterwards, they sound like your own."
+          }
+        ]
+      },
+      "explain_md": "Quote the sentence, or give no tick."
+    }
+  ],
+  "screens": [
+    {
+      "id": "s-before",
+      "title": "Forty-five minutes, and nobody helps",
+      "md": "An interviewer is about to ask you for a news feed. You know every part of it since *Fan-out on write vs fan-out on read*. That is on purpose: with nothing new to work out, you have room to watch the clock.\n\n**There are two ways to use this lesson.** Choose now.\n\n- **Run it.** The whole round with a recorder, and later about as long again for listening.\n- **Read it.** Choose *Read it as a conversation*, stop for a moment at each of the interviewer's cards, and then go to part 3, where the whole design is told.\n\nAfter part 3 you can no longer run it fresh. Another prompt is waiting then: *Mock interview: an unseen prompt*.\n\n(Perch, its people and all figures are invented.)",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Before you start",
+          "columns": [
+            "",
+            "Do this"
+          ],
+          "rows": [
+            [
+              "1",
+              "Take a sheet, a pen, and something that records your voice."
+            ],
+            [
+              "2",
+              "Read the lines in your notebook: what you missed, and the question that would have found it. Close it."
+            ],
+            [
+              "3",
+              "When you begin something new, press *Next step*. At your first box, press *First box*."
+            ],
+            [
+              "4",
+              "When the interviewer speaks, finish your sentence first."
+            ],
+            [
+              "5",
+              "If you're stuck, say aloud on what. Write a question mark, and take the next step."
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Nobody helps you from now on, and nobody is watching you either."
+        }
+      ],
+      "sitting": {
+        "title": "The round"
+      }
+    },
+    {
+      "id": "s-round",
+      "title": "The round",
+      "md": "Start the recorder first, then the round. Leave the recorder running until you stop, also if you pause.",
+      "blocks": [
+        {
+          "type": "round",
+          "id": "rd-feed",
+          "title": "News feed",
+          "minutes": 45,
+          "steps": [
+            [
+              "Questions",
+              5
+            ],
+            [
+              "Numbers",
+              5
+            ],
+            [
+              "Calls and records",
+              5
+            ],
+            [
+              "The drawing",
+              10
+            ],
+            [
+              "The deep part",
+              15
+            ],
+            [
+              "The end",
+              5
+            ]
+          ],
+          "cards": [
+            {
+              "at": 0,
+              "md": "Perch is an app in which people follow one another and post a few lines, often with a photo. When you open it, you see the newest posts of the people you follow. That page is called the feed. Design it.\n\nYou have 45 minutes. What do you want to know?\n\n(Write your questions on the sheet.)"
+            },
+            {
+              "at": 4,
+              "md": "(First, draw a line under your own questions.)\n\nHere is what I can tell you. What isn't there, decide yourself, and say it aloud.",
+              "blocks": [
+                {
+                  "type": "table",
+                  "title": "What the interviewer knows",
+                  "rows": [
+                    [
+                      "People",
+                      "50 million accounts. 10 million open the app on a day, about 8 times each"
+                    ],
+                    [
+                      "Follows",
+                      "everybody follows 200 others on average, and has 200 followers on average"
+                    ],
+                    [
+                      "Posts",
+                      "5 million a day, up to 1 KB of text, every second one with a photo"
+                    ],
+                    [
+                      "Evenings",
+                      "three times as busy as the average"
+                    ],
+                    [
+                      "Order",
+                      "newest first, nothing clever"
+                    ],
+                    [
+                      "On opening",
+                      "the first 20 posts, within half a second"
+                    ],
+                    [
+                      "How fresh?",
+                      "a few seconds late is fine"
+                    ],
+                    [
+                      "Not today",
+                      "comments, likes, messages, search, advertising"
+                    ]
+                  ]
+                },
+                {
+                  "type": "table",
+                  "title": "Our machines",
+                  "rows": [
+                    [
+                      "Database",
+                      "3,500 queries a second, 1.4 TB"
+                    ],
+                    [
+                      "Keeps everything in memory",
+                      "100,000 small reads or writes a second at its limit; we plan for 70,000"
+                    ]
+                  ],
+                  "head": [
+                    "One machine",
+                    "What we plan for it"
+                  ]
+                }
+              ]
+            },
+            {
+              "at": 20,
+              "md": "Somebody who sat here before you said: \"Keep nothing ready. When a person opens the app, ask the database for the newest posts of everybody they follow.\" Would you do that here? And how do you know?\n\n(If you have said it already, say it in two sentences and go on where you were.)"
+            },
+            {
+              "at": 29,
+              "md": "One of our authors has 30 million followers. She has just posted a photo of her breakfast. What happens in your design?\n\nFinished with it? Then go on where you were."
+            },
+            {
+              "at": 36,
+              "md": "Somebody posts a photo of their child's birthday. On the table lies an invitation, and one can read their address on it. After a minute they see it and delete the post. An hour later a friend rings: \"I can still see it.\" Where could it be coming from? And what do you change?"
+            }
+          ],
+          "deep": "The deep part"
+        }
+      ]
+    },
+    {
+      "id": "s-stop",
+      "title": "Stop",
+      "md": "Switch off the recorder.\n\n**Before you read on, take a pen of another colour. For five minutes, write on the sheet what you would change.** You know much of it yourself. Once you have seen our answers, you will never again be sure which of it was yours.\n\nThen stand up and make some tea. Part 2 is for later tonight or for tomorrow, and you will want the sheet and the recording.\n\nIs the end missing? Was there a long silence in the middle, or a box that you crossed out three times? That is what a round looks like from the inside. Nobody has ever heard how it sounds in another kitchen, so everybody believes it's only them. You'll meet three others in part 2.\n\n**If you were only reading,** go straight to part 3: open the list of this lesson's screens and choose *Count it yourself*. Part 2 is about recordings."
+    },
+    {
+      "id": "s-your-minutes",
+      "title": "First, only the minutes",
+      "md": "Leave the recording off for now. Look at two times only: the minute of your **first box** (the plan has it at 15), and the minute at which your **deep part** began (at 25).\n\nFor the question about **minute 12**, look on your sheet and not in your memory.",
+      "sitting": {
+        "title": "Listen to yourself",
+        "recap_md": "You have designed the feed of Perch in 45 minutes: people follow one another, post, and see the newest posts of those they follow. The interviewer spoke five times. You have a sheet with a second colour on it, and a recording. Nobody else will ever hear it."
+      },
+      "blocks": [
+        {
+          "type": "round-review",
+          "id": "rr-feed-own",
+          "of": "rd-feed",
+          "show": [
+            "steps",
+            "first-box",
+            "cards"
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "You ran it on paper, without the clock? Then the recording knows the two times."
+        }
+      ]
+    },
+    {
+      "id": "s-three-others",
+      "title": "Three others with the same prompt",
+      "md": "Dov, Lotte and Noor have done the same round, each alone. Here are their minutes.",
+      "blocks": [
+        {
+          "type": "round-review",
+          "id": "rr-feed-others",
+          "of": "rd-feed",
+          "show": [
+            "steps"
+          ],
+          "others": [
+            [
+              "Dov",
+              [
+                3,
+                2,
+                13,
+                14,
+                13,
+                0
+              ]
+            ],
+            [
+              "Lotte",
+              [
+                4,
+                12,
+                5,
+                10,
+                14,
+                0
+              ]
+            ],
+            [
+              "Noor",
+              [
+                4,
+                5,
+                5,
+                11,
+                16,
+                4
+              ]
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s-three-say",
+      "title": "What they say, and what the sheet says",
+      "md": "All three are wrong about their own round.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "What they say, and what the sheet says",
+          "columns": [
+            "",
+            "Dov",
+            "Lotte",
+            "Noor"
+          ],
+          "rows": [
+            [
+              "First box",
+              "minute 1",
+              "minute 21",
+              "minute 14"
+            ],
+            [
+              "Deep part from",
+              "minute 32",
+              "minute 31",
+              "minute 25"
+            ],
+            [
+              "\"What went wrong?\"",
+              "\"I had no time left at the end.\"",
+              "\"I draw too slowly.\"",
+              "\"I was stuck at minute 12.\""
+            ],
+            [
+              "The sheet at minute 12",
+              "the eleventh field of the posts table",
+              "photos for five years, the division checked twice",
+              "a question mark: *where does the list live?*"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Dov didn't lose his time at the end. He lost it on the fields of a table and on how a photo is uploaded, both of which he knows by heart. It's pleasant to talk about what one knows, and for thirteen minutes nothing was decided. Lotte draws quickly, but she began at 21. Every sum before it was right, and she used one. And Noor's silence was the best minute of her round: she had found the question on which the whole design hangs.\n\nSo don't ask your sheet whether you were quick. Ask it: **at minute 12, what was I deciding?**"
+        }
+      ]
+    },
+    {
+      "id": "s-your-sentences",
+      "title": "Now the recording",
+      "md": "Listen now, with the five questions from *How to run and score a mock interview*. For each: the minute and the sentence, or *nothing*. For question 1 only what stands *above* your line counts.\n\nNo time for all of it? Then hear minutes 0 to 5, 20 to 25 and 35 to 45.\n\n1. What did I *ask* that changed the drawing?\n2. Which number *decided* something?\n3. Could a stranger *build* it: from somebody's post to the screen of a follower?\n4. What did I *break* that the interviewer hadn't touched, and what did I then change?\n5. What did I *give up*, and did I say so?",
+      "turn": {
+        "type": "turn",
+        "id": "tn-my-sentences",
+        "form": "open",
+        "prompt_md": "For each of the five questions: the minute and your sentence, as you said it, or the word *nothing*.",
+        "spec": {
+          "lines": 10,
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "1: because of a question above my line, something on the sheet is there."
+            },
+            {
+              "id": "r2",
+              "md": "2: after a sentence with a number I drew something, moved it or left it out."
+            },
+            {
+              "id": "r3",
+              "md": "3: from the post to the follower's screen, every step has somebody who does it."
+            },
+            {
+              "id": "r4",
+              "md": "4: I took something away unasked, and the sheet changed."
+            },
+            {
+              "id": "r5",
+              "md": "5: one sentence says who is worse off, and why I accept that."
+            }
+          ],
+          "model_md": "Lotte has let us see hers. It isn't a model round, but it is an honest page:\n\n**1.** 2:10, \"how late may a post be?\" That's why my worker may copy *after* the phone has its answer.\n\n**2.** 24:30, \"185,000 look-ups a second against 3,500, so I can't ask the database at every opening.\"\n\n**3.** *Nothing.* 27:00, \"and then the post is distributed to the followers\". By whom? I know. I didn't say it.\n\n**4.** *Nothing.* I waited for the interviewer to break things.\n\n**5.** 33:00, \"famous people's posts come by a second way, so there are two ways that can go wrong. I'd rather have that than a line of thirty million.\""
+        },
+        "carry": "Your five sentences"
+      },
+      "after_md": "The ticks aren't what you take away. The *nothings* are, because each of them is five minutes that you can say again. At the end of part 3 you choose one of them for tomorrow morning, only one.\n\nHow the feed itself could have gone comes now. Have your sheet beside you."
+    },
+    {
+      "id": "s-one-sum",
+      "title": "Count it yourself",
+      "md": "Two people now design Perch before your eyes: Noor, whom you may have met, and Teo. They come to different answers, and both are good. Now and then you'll hear of two others with the same prompt: Dov, who began to draw at once, and Lotte, who counted for twelve minutes.\n\nSomebody has to gather the posts of 200 people into one list. That can happen **when a person opens the app**, or **when somebody posts**. Which is less work?",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "The same work at two moments",
+          "columns": [
+            "",
+            "When it's opened",
+            "When somebody posts"
+          ],
+          "rows": [
+            [
+              "How often, on average",
+              "926 times a second",
+              "58 times a second"
+            ],
+            [
+              "Work each time",
+              "ask for the posts of 200 authors",
+              "write into the lists of 200 followers"
+            ],
+            [
+              "Together",
+              "185,000 a second",
+              "11,600 a second"
+            ],
+            [
+              "In the evening, three times",
+              "**556,000**",
+              "**34,700**"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Look at the middle row. On Perch everybody follows and is followed, and every follow has two ends, so the 200 stands on both sides and drops out. What is left is how many openings there are for each post: **sixteen.** One number decides this design. If you said it, in any words, you could have saved yourself nearly all the others."
+        }
+      ],
+      "sitting": {
+        "title": "The feed, told in full",
+        "recap_md": "Perch is an app in which people follow one another and post. Opening it shows the newest 20 posts of those you follow, the feed. 10 million people open it 8 times a day; they write 5 million posts; everybody follows 200 others on average; evenings are three times as busy. A few seconds late is fine. One database machine does 3,500 queries a second, one memory machine is planned for 70,000 small reads or writes."
+      }
+    },
+    {
+      "id": "s-same-sum",
+      "title": "Minute 20 again",
+      "md": "**The idea from minute 20, ask the database at opening?** It costs 200 queries each time. One database machine does 3,500 a second, so it carries 17 openings a second. That is a Perch with about 63,000 people a day. Most companies would be glad to have them, and for them it is the best design there is: nothing to build, and nothing that can be out of date. Here 10 million come, and it would take about 160 machines. So the answer to the interviewer isn't \"no, that's wrong\". It is **\"up to about sixty thousand people a day, yes; here, no.\"**\n\n**On your sheet.** Is there a number beside the arrow that carries the openings? If that arrow goes to the database and has none, that is where Dov was at minute 20.",
+      "beside": "s-one-sum"
+    },
+    {
+      "id": "s-noor",
+      "title": "Noor's answer",
+      "md": "**NOOR.** \"Ada posts. Her phone sends it to an app server. The server saves the post in the database, together with a job, *copy post 812*, and her phone gets its answer. A small program, the relay, passes the job to a queue. A worker takes it, asks who follows Ada, and writes 812 into the feed of each of them, in memory. When Idris opens the app, the server reads his feed, that's one read, takes the first 20 numbers and fetches the words for them, from memory too. The photos come from copies near the viewers.\"\n\n**INTERVIEWER.** *You keep a feed for everybody?*\n\n**NOOR.** \"For those who came in the last month, say 20 million. 200 numbers each, that's 32 GB. It fits one machine, and 35,000 copies a second do as well. What I give up: a post comes a few seconds late, and I fill feeds that nobody looks at today. For that, an opening costs one read.\"",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-noor",
+          "kind": "architecture",
+          "title": "Noor's sheet",
+          "alt": "The phone sends posts and openings to the app servers. They save each post with its job in the posts database. A relay passes the jobs to a queue. Workers take jobs and write the post's number into the ready-made feeds in memory. At opening, the app servers read one feed and fetch the words from the memory for posts.",
+          "spec": {
+            "nodes": [
+              {
+                "id": "p",
+                "label": "Phone",
+                "type": "client"
+              },
+              {
+                "id": "a",
+                "label": "Servers",
+                "type": "server"
+              },
+              {
+                "id": "d",
+                "label": "Posts",
+                "type": "db"
+              },
+              {
+                "id": "r",
+                "label": "Relay",
+                "type": "service"
+              },
+              {
+                "id": "q",
+                "label": "Queue",
+                "type": "queue"
+              },
+              {
+                "id": "w",
+                "label": "Workers",
+                "type": "service"
+              },
+              {
+                "id": "f",
+                "label": "Feeds",
+                "type": "cache",
+                "sub": "in memory"
+              },
+              {
+                "id": "m",
+                "label": "Words",
+                "type": "cache",
+                "sub": "in memory"
+              }
+            ],
+            "edges": [
+              {
+                "from": "p",
+                "to": "a",
+                "label": "post, open"
+              },
+              {
+                "from": "a",
+                "to": "d",
+                "label": "save"
+              },
+              {
+                "from": "r",
+                "to": "d",
+                "label": "jobs?"
+              },
+              {
+                "from": "r",
+                "to": "q",
+                "label": "copy 812"
+              },
+              {
+                "from": "w",
+                "to": "q",
+                "label": "next job?"
+              },
+              {
+                "from": "w",
+                "to": "d",
+                "label": "who follows?"
+              },
+              {
+                "from": "w",
+                "to": "f",
+                "label": "add 812"
+              },
+              {
+                "from": "a",
+                "to": "f",
+                "label": "one feed"
+              },
+              {
+                "from": "a",
+                "to": "m",
+                "label": "20 posts"
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "**On your sheet.** Who copies? \"The post is distributed to the followers\" has nobody in it. If the *app server* does it while Ada waits, she waits for 200 writes, and for an author with many followers far longer.\n\nThe post and its job are saved together, or a server that stops in between leaves a post that nobody ever sees. You know that from *Change data capture and the outbox pattern*. And a worker may do a job twice, so it adds a number only if it isn't there yet."
+        }
+      ]
+    },
+    {
+      "id": "s-teo",
+      "title": "Teo's answer",
+      "md": "**TEO.** \"I like the idea from minute 20, and I change one thing in it. I don't ask the *database*. For every author I keep the numbers of their newest 20 posts in memory. That's tiny, 8 GB for all 50 million accounts. Whom Idris follows stands in memory as well. When he opens the app, the server asks for the lists of his 200 authors, puts them together and takes the newest 20; the numbers grow with time, so that's quick. A post is one more number in one list.\"\n\n**INTERVIEWER.** *That's 556,000 lists a second in the evening.*\n\n**TEO.** \"Eight memory machines, at 70,000 each. I divide the lists among them by author. An opening asks each machine once, for about 25 lists, so that's eight journeys at the same time and not 200 one after another. And look what I don't have: no queue, no workers, no feed that can be wrong.\"",
+      "blocks": [
+        {
+          "type": "diagram",
+          "id": "dg-teo",
+          "kind": "architecture",
+          "title": "Teo's sheet",
+          "alt": "The phone sends posts and openings to the app servers. They save each post in the posts database and add its number to the author's list in memory. At opening they ask eight memory machines for the lists of 200 authors, and fetch the words of the newest 20 posts from memory.",
+          "spec": {
+            "nodes": [
+              {
+                "id": "p",
+                "label": "Phone",
+                "type": "client"
+              },
+              {
+                "id": "a",
+                "label": "App servers",
+                "type": "server"
+              },
+              {
+                "id": "d",
+                "label": "Posts",
+                "type": "db",
+                "sub": "and follows"
+              },
+              {
+                "id": "l",
+                "label": "Authors' lists",
+                "type": "cache",
+                "sub": "in memory",
+                "count": 8
+              },
+              {
+                "id": "m",
+                "label": "Words",
+                "type": "cache",
+                "sub": "in memory"
+              }
+            ],
+            "edges": [
+              {
+                "from": "p",
+                "to": "a",
+                "label": "post, open"
+              },
+              {
+                "from": "a",
+                "to": "d",
+                "label": "save"
+              },
+              {
+                "from": "a",
+                "to": "l",
+                "label": "add 812; 200 lists"
+              },
+              {
+                "from": "a",
+                "to": "m",
+                "label": "20 posts"
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "md": "**On your sheet.** If your arrow at opening still goes to the database, as Dov's did, your round hasn't failed. Bend that one arrow into memory, write *8 machines* beside it, and you have Teo's design.\n\nWhat Teo gives up, aloud: \"Every opening does the whole work again, even if nobody has posted since the last one. And it's as slow as the slowest of the eight.\""
+        }
+      ]
+    },
+    {
+      "id": "s-what-each-pays",
+      "title": "Compare the two answers",
+      "md": "Both feeds open within half a second. Here is what they cost.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Two good designs",
+          "columns": [
+            "",
+            "Noor: when somebody posts",
+            "Teo: when it's opened"
+          ],
+          "rows": [
+            [
+              "One opening",
+              "1 read",
+              "200 lists from 8 machines"
+            ],
+            [
+              "One post",
+              "200 copies, by a worker",
+              "1 write"
+            ],
+            [
+              "Memory machines for the lists, without spares",
+              "1",
+              "8"
+            ],
+            [
+              "To build and to watch",
+              "queue, workers, a second way for famous authors",
+              "the merge"
+            ],
+            [
+              "A new post is seen",
+              "after a few seconds",
+              "at the next opening"
+            ],
+            [
+              "Ten times as many people",
+              "6 machines",
+              "80 machines"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Eight machines aren't many. For a company with three engineers Teo's design is probably the better one, because machines cost money, while a queue with workers costs evenings. If Perch expects ten times as many people next year, Noor's work pays for itself.\n\nSo the choice isn't between right and wrong, and not between fast and slow. It is **what you would rather pay with**, and the interviewer wants to hear you say it. If you chose without a word about the other side, that is a *nothing* at question 5, and one sentence mends it: *\"I take the copies, and I pay with a queue that somebody has to watch.\"*\n\nAnd at minute 20? Noor and Teo both refused the neighbour's *database*, with a number. Teo took the neighbour's *idea*. When an interviewer doubts something, it needn't mean that you're wrong. Sometimes the question is only whether you know why you're right."
+        }
+      ]
+    },
+    {
+      "id": "s-thirty-million",
+      "title": "Minute 29 again",
+      "md": "**NOOR.** \"My memory machine does 100,000 writes a second at its limit. Thirty million copies are 300 seconds, five minutes, if it did nothing else. In the evening it's busy with the others, so rather eight. And all that time everybody else's posts stand in the queue behind one breakfast.\n\nSo I don't copy hers. Her post is only saved. When Idris opens the app, the server reads his feed, asks for the latest posts of the few *famous* authors he follows, and merges them. Which ones those are stands beside his feed.\"\n\n**INTERVIEWER.** *Who is famous?*\n\n**NOOR.** \"I promised a few seconds, let's say five. My machine has room for about 62,000 more writes a second in the evening, so 300,000 copies in that time. Above that you're famous.\"\n\n**INTERVIEWER.** *And now everybody asks for her list.*\n\n**NOOR.** \"Three in five accounts follow her, so 1,700 times a second in the evening. A memory machine doesn't notice that.\"\n\n**TEO.** \"With me, nothing happens. One more number in one list.\"",
+      "beside": "s-noor"
+    },
+    {
+      "id": "s-your-breakfast",
+      "title": "Minute 29 again: your sheet",
+      "md": "Teo's answer has one sentence, and it is complete. **\"Nothing changes, and here is why\" is a full answer.** If your design was like his and you still talked for four minutes, because the question sounded like a trap, write that down. It's worth knowing about yourself.\n\n**On your sheet.** If you copy, look for *two* arrows. The first is the copying that you leave out. The second fetches the famous authors' posts at opening. Dov drew only the first half. In his design the store is safe, and none of her thirty million ever sees the breakfast.\n\nAnd if at 29 you had hardly a box on the sheet, as can happen: one sum, 30 million by 100,000, says the most important thing even without a drawing.",
+      "beside": "s-noor"
+    },
+    {
+      "id": "s-birthday",
+      "title": "Minute 36 again",
+      "md": "*Trace it:* follow the photo with a finger, and write down every place where a copy stayed behind.",
+      "blocks": [
+        {
+          "type": "compare",
+          "title": "Where the birthday can still be",
+          "columns": [
+            "Place",
+            "What is there",
+            "How it goes away"
+          ],
+          "rows": [
+            [
+              "Posts database",
+              "the post",
+              "marked as deleted, first of all"
+            ],
+            [
+              "Posts in memory",
+              "the words, and the photo's address",
+              "deleted right after that; a short life catches what was missed"
+            ],
+            [
+              "Feeds, authors' lists",
+              "only a number",
+              "not at all: a number without a post is left out at opening"
+            ],
+            [
+              "The store for photos",
+              "the photo",
+              "a job deletes it, and tries again until it has worked"
+            ],
+            [
+              "Copies near the viewers",
+              "the photo",
+              "a job asks for them to be removed; a short life for the rest"
+            ],
+            [
+              "The friend's phone",
+              "the page as it was an hour ago",
+              "the app asks again when somebody comes back to it"
+            ],
+            [
+              "A screenshot",
+              "everything",
+              "not ours; don't promise it"
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "The friend's phone is the likeliest place of all. Nothing on our side is wrong; the phone simply hasn't asked for an hour. Next come the copies near the viewers: whoever has the photo's address gets the photo, even if the post is long gone. Most people look only at the database, and there everything is in order.\n\nNow it pays that both designs keep *numbers* in their lists. Nobody has to visit 200 feeds.\n\n**What do you promise?** \"Within a minute, nobody who opens Perch sees it. What somebody has already seen or saved, we can't take back.\" That is less than the parents hope for. It is true, and that is why it's a good end to this answer.\n\n**On your sheet.** Do the photos stand anywhere at all? On most sheets they don't, until this question comes."
+        }
+      ]
+    },
+    {
+      "id": "s-nobody-asked",
+      "title": "The question that nobody asked",
+      "md": "At minute 33 Noor said, in passing: *\"If a feed is lost, we make it again from the posts.\"* It is what Bookbay did, and it's true. The interviewer nodded, and the round went on.\n\nInterviewers don't notice everything, and some only write it down. So the best breaker of your design has to be you. A good place to begin is **the sentence that you said most quickly.**\n\n**Kill it:** it is eight in the evening, and Noor's only machine with the 20 million ready-made feeds is gone. Set the timer to three minutes and say aloud what happens. Then write down what you said.\n\nSome help: to make one feed again, the posts database is asked 200 times.\n\n*You broke this yourself in your round, unasked?* Then you have a tick that few people get. Do it all the same, and compare.",
+      "turn": {
+        "type": "turn",
+        "id": "tn-all-feeds-gone",
+        "form": "open",
+        "prompt_md": "Eight in the evening. The only machine with the 20 million ready-made feeds is gone. What does somebody see who opens the app, does \"make it again\" work, and what stands on the sheet afterwards that wasn't there before?",
+        "spec": {
+          "lines": 8,
+          "rubric": [
+            {
+              "id": "r1",
+              "md": "I worked out how many feeds a second can be made again, and set it against how many are wanted."
+            },
+            {
+              "id": "r2",
+              "md": "I said what a person sees who opens the app in the meantime."
+            },
+            {
+              "id": "r3",
+              "md": "I kept everybody's feed from being made again at the same moment."
+            },
+            {
+              "id": "r4",
+              "md": "Something new stands on the sheet, and it is there *before* the evening on which it's needed."
+            },
+            {
+              "id": "r5",
+              "md": "I said what that costs."
+            }
+          ],
+          "model_md": "This is Noor, next morning:\n\n\"One feed is 200 queries. My database does 3,500 a second, so it makes 17 feeds a second. In the evening 2,800 people a second want one. All twenty million would take thirteen days. So what I said is true for one feed and wrong for all of them.\n\nTherefore a second machine, always. The workers write every number to both, and when one goes, the other answers. That's one box and one arrow, and I should have drawn them at minute 33.\n\nAnd if both are gone? Then nobody may ask the posts database for a feed, or I lose that too. Whoever opens the app sees the newest posts of the best-known authors, the same for everybody, and a line: *we're putting your feed together*. Meanwhile the workers copy the posts of the last six hours again, newest first, as if they had just been written. That's 250 million copies, about 42 minutes.\n\nWhat I pay: a machine that does nothing useful all year, I hope.\"",
+          "pushback": {
+            "md": "Teo loses one of his eight machines, and has no spares either. Is that better or worse?",
+            "model_md": "It's gentler, and easier to overlook. Every feed lacks an eighth of its authors, about 25 people, and still looks quite normal. Nobody rings. So somebody has to count, and the page should say that something is missing. And the servers mustn't ask the database for the missing lists: that would be 69,000 queries a second for a machine that does 3,500. Teo needs spares as well."
+          }
+        }
+      },
+      "after_md": "**Making one again is cheap. Making all of them again at once is another question.** It's worth asking of every copy that you ever draw.\n\nThis was question 4 of your five, and you can now see why it so often gets a *nothing*. In a friendly round nobody asks it."
+    },
+    {
+      "id": "s-five-minutes",
+      "title": "The whole feed in five minutes",
+      "md": "This is how Noor tells it a week later, to somebody who has never heard of Perch.\n\n\"In Perch you see the newest posts of the people you follow. The hard part is that those posts are scattered over 200 people, and somebody has to gather them.\n\nThe number that decides is sixteen: that's how many openings there are for each post. So I gather when somebody posts, and not when somebody looks. The phone sends the post to an app server, the server saves it together with a job, and a worker writes the post's number into the ready-made feed of every follower. Opening the app is then one read, and the words and photos are fetched by number.\n\nThat goes wrong for an author with thirty million followers: five minutes of copying, and everybody else waits behind it. So above 300,000 followers I don't copy, I fetch those posts at opening.\n\nThe feeds are only copies. I can make one again from the posts, but not twenty million at once, so there are two machines with them. If a post is deleted, its number leads nowhere and is left out. The photo I have to remove from three more places.\n\nWhat I pay is a queue and workers that somebody has to watch. With a small team I'd ask authors' lists in memory at opening instead, on eight machines. And if Perch had sixty thousand people a day, I'd ask the database and go home early.\"",
+      "blocks": [
+        {
+          "type": "prose",
+          "md": "**Now yours.** Tell your own design, to a friend or to the wall, in about five minutes: what it does, what is hard about it, the number that decided, who does what from a post to a follower's screen, one thing that breaks, and what you pay."
+        }
+      ],
+      "beside": "s-noor"
+    },
+    {
+      "id": "s-tomorrow",
+      "title": "Five minutes for tomorrow",
+      "md": "Look at your *nothings* and at your two times. Then choose **one** row. Not the row with the biggest fault: the one that would have changed the most in the rest of your round.",
+      "blocks": [
+        {
+          "type": "carried",
+          "title": "What you wrote",
+          "turns": [
+            "tn-my-sentences"
+          ]
+        },
+        {
+          "type": "compare",
+          "title": "What to say again tomorrow morning, aloud",
+          "columns": [
+            "If you found this",
+            "These five minutes"
+          ],
+          "rows": [
+            [
+              "The first box after minute 18",
+              "The one number that decides and what it decides, in ninety seconds. Then draw at once."
+            ],
+            [
+              "At minute 12 nothing was being decided",
+              "Only the beginning: what is hard here, and what you'll leave out."
+            ],
+            [
+              "\"It's distributed to the followers\"",
+              "From a post to a follower's screen. Every sentence begins with somebody who does something."
+            ],
+            [
+              "Nothing broken unasked",
+              "The sentence you said most quickly. Kill it, for three minutes."
+            ],
+            [
+              "Nothing given up aloud",
+              "Noor's design or Teo's: which would you take, and who pays?"
+            ],
+            [
+              "No end",
+              "Your design in three sentences, and what you would look at next."
+            ]
+          ]
+        },
+        {
+          "type": "prose",
+          "md": "Lotte took the first row. On Sunday the numbers had cost her twelve minutes. On Monday, at the kitchen table, she said: *\"Sixteen openings for every post, so I gather when somebody posts.\"* Then she looked at the timer. It showed nine seconds.\n\n**In your notebook,** one line: what I missed, and the question that would have found it. **On the back of the sheet**, a bet with yourself: \"Next time the first box stands there at minute …, and before any other number I say …\" Write the date under it. In two weeks you take the same prompt again, and only then do you turn the sheet over.\n\nThe next interviewer is less patient than this one. In *Mock interview: notifications for a bank* she doubts nearly everything that you say, and she won't tell you when you're right."
+        }
+      ]
+    }
+  ],
+  "recap": {
+    "ask": "Somebody asks you to design a feed. What decides, what do you pay, and what do you break yourself?",
+    "points": [
+      "Openings for each post: sixteen here. One sum decides whether you gather at posting or at opening.",
+      "Two good answers: worker copies (famous authors fetched at opening), or authors' lists in memory. Say which you'd pay for, and up to what size the plain database would do.",
+      "One lost feed is made again. All of them at once are not: draw the second machine before that evening."
+    ],
+    "pitfall": "Talking about what you know well. At minute 12, ask what you're deciding."
+  },
+  "deeper": [
+    {
+      "title": "Does anybody really do it like Teo?",
+      "md": "Facebook described its own design in 2015, and it gathers at opening. \"When a person goes to his or her Facebook feed, Multifeed looks up the user's friends, finds all their recent actions, and decides what should be rendered based on a certain relevance and ranking algorithm.\" The recent actions stand in memory, on machines that they call leaves: \"Usually 20 leaf servers work as a group and make up one full replica containing the index data for all the users.\" And for the day on which one is lost, there are \"raw logs and snapshots for reloading a leaf from scratch\". So Teo's eight machines have a large relative, spares and all."
+    },
+    {
+      "title": "If the feed isn't simply newest first",
+      "md": "Many feeds put first what they think you'll like. Then the order depends on you, and on how a post has done in the last minutes, so it can't be fixed at posting. Both designs still work, as the first half: they bring a few hundred candidates, and a second step sorts them at opening. Say it like that if an interviewer changes the question. Nothing on the sheet falls down; one box is added between the lists and the phone."
+    },
+    {
+      "title": "The posts themselves",
+      "md": "5 million posts a day at up to 1 KB are 1.8 TB a year, and one database machine is planned for 1.4 TB. So after about nine months the posts have to be cut across machines, or the old ones moved away. By author is a good cut here, because \"the newest posts of this author\" is then one machine's work. In the round, one sentence is enough: *\"in nine months I cut the posts by author; today I don't.\"* The photos, about 750 GB a day, never go into the database at all: they are files in object storage."
+    }
+  ],
+  "exit_ticket": [
+    "sd-mock-news-feed/exit-1",
+    "sd-mock-news-feed/exit-2",
+    "sd-mock-news-feed/exit-3"
+  ],
+  "depth_threads": [
+    {
+      "id": "dt-feed-ranked",
+      "kind": "adjacent",
+      "title": "Feeds that are not newest first",
+      "level": 2,
+      "status": "stub"
+    }
+  ],
+  "anticipated_doubts": [
+    {
+      "id": "d-feed-unfinished",
+      "beat": "b-lesson",
+      "question": "What if I don't get to the end in 45 minutes?",
+      "match": [
+        "finish",
+        "out of time",
+        "don't get to the end",
+        "ran out"
+      ],
+      "answer_md": "Then you have what most people have the first time. Note the minute at which you stopped, and score what was said. The listening afterwards is worth as much for an unfinished round.",
+      "deeper_md": "Where the minutes went is one of the things the round is there to show you.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "An unfinished round",
+        "md": "An unfinished round still has minutes and sentences in it. A round that is thrown away has neither.",
+        "verify": {
+          "id": "q-br-feed-unfinished",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-mock-minutes"
+          ],
+          "prompt_md": "The clock reaches 45 and your design has no end. What do you do with the round?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Score what was said, and note the times",
+              "correct": true,
+              "why_md": "Right: that is what the review needs."
+            },
+            {
+              "id": "b",
+              "md": "Throw it away and begin again at once",
+              "correct": false,
+              "why_md": "Then nobody learns where the minutes went."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-feed-only-read",
+      "beat": "b-lesson",
+      "question": "I only want to read it. Do I lose something?",
+      "match": [
+        "only read",
+        "just read",
+        "without the clock",
+        "no timer",
+        "no recorder"
+      ],
+      "answer_md": "You get the design either way. What reading can't give you is your own minutes and your own sentences. If you have ten minutes, say one part of the design aloud and listen to it once.",
+      "deeper_md": "What you know is not yet what you say.",
+      "bridge": {
+        "kind": "contrast",
+        "title": "Reading and saying",
+        "md": "Reading gives you the design. Saying it shows what you can tell somebody.",
+        "verify": {
+          "id": "q-br-feed-read",
+          "kind": "mcq",
+          "difficulty": 1,
+          "kcs": [
+            "kc-mock-again"
+          ],
+          "prompt_md": "You read the design and it all seemed clear. What would tell you whether you can say it?",
+          "options": [
+            {
+              "id": "a",
+              "md": "Saying one part aloud and listening to it",
+              "correct": true,
+              "why_md": "Right: a gap shows in the saying."
+            },
+            {
+              "id": "b",
+              "md": "Reading the same page once more",
+              "correct": false,
+              "why_md": "It will seem just as clear the second time."
+            }
+          ]
+        }
+      }
+    }
+  ],
   "problem_ideas": [
-    "Core activity: in one uninterrupted 45-minute attempt, submit a complete answer for 500M DAU covering all seven rubric areas; then score each area in a separate review.",
-    "Variant: the feed must include posts from groups as well as people. Adjust the fan-out.",
-    "Interviewer pushback: 'Fan-out on write wastes work for inactive users.' Respond.",
-    "Re-estimate if the average follower count rises from 200 to 2,000.",
-    "Spend 5 minutes on the deep dive: timeline cache eviction.",
-    "Score a peer's answer that never mentioned media storage."
+    "Run a known prompt against a clock and write down where the minutes went",
+    "Find the one number that decides a design, and say what it decides",
+    "Say what each of two designs makes its owner pay",
+    "Trace everything that keeps a copy of something that was taken back",
+    "Say what happens when every copy of something has to be made again at once",
+    "End a design in three sentences with one honest doubt"
   ],
   "sources": [
     {
@@ -436,309 +1068,969 @@
     {
       "source": "karan-sd",
       "entry": "identify-and-resolve-bottlenecks-4/identify-and-resolve-bottlenecks"
+    },
+    {
+      "source": "facebook-multifeed",
+      "entry": "engineering.fb.com 2015-03-10 serving-facebook-multifeed"
     }
-  ],
-  "mode": "quiz",
-  "exit_ticket": [
-    "sd-mock-news-feed/exit-1",
-    "sd-mock-news-feed/exit-2",
-    "sd-mock-news-feed/exit-3",
-    "sd-mock-news-feed/exit-4"
   ],
   "status": "drafted",
   "provenance": {
-    "origin": "generated",
-    "job": "lesson-sd-mock-news-feed"
+    "origin": "static",
+    "job": "sd-u28-build-sd-mock-news-feed",
+    "note": "Built from the adopted design, with the clock. The first-pass lesson is retired."
   },
   "parts": [
     {
       "id": "p1",
-      "title": "Timed mock: news feed",
+      "title": "Mock interview: news feed",
       "beats": [
         {
           "id": "b-lesson",
-          "title": "Timed mock: news feed",
+          "title": "Mock interview: news feed",
           "kcs": [
-            "kc-mock-feed-scope",
-            "kc-mock-feed-fanout-justify",
-            "kc-mock-feed-data-model",
-            "kc-mock-feed-bottlenecks"
+            "kc-feed-one-sum",
+            "kc-feed-two-designs",
+            "kc-feed-rebuild",
+            "kc-feed-delete",
+            "kc-mock-minutes",
+            "kc-mock-again"
           ],
-          "est_minutes": 36,
+          "est_minutes": 71,
           "blocks": [
             {
-              "id": "blk-sd-mock-news-feed-hook-01",
-              "block": {
-                "type": "prose",
-                "md": "A mock prompt says: design a news feed for 500M daily active users. You assume 100M new posts a day, and each author averages 200 followers. To justify fan-out on write, you must put a number on it. How many timeline writes per second does it cause?"
-              }
-            },
-            {
-              "id": "blk-sd-mock-news-feed-hook-02",
+              "id": "blk-sd-mock-news-feed-recall-01",
               "block": {
                 "type": "turn",
-                "id": "tn-guess-writes",
-                "form": "number",
-                "prompt_md": "About how many timeline writes per second?",
+                "id": "tn-recall-rule",
+                "form": "pick",
+                "prompt_md": "In *How to run and score a mock interview*, what earns a tick when you score your own round?",
                 "spec": {
-                  "min": 0,
-                  "max": 600000,
-                  "step": 10000,
-                  "unit": "writes per second",
-                  "start": 100000,
-                  "answer": 240000,
-                  "tolerance": 30000
-                },
-                "explain_md": "100,000,000 ÷ 86,400 is about 1,200 posts per second. Each post is written to 200 timelines: 1,200 × 200 = 240,000 writes per second."
-              }
-            },
-            {
-              "id": "blk-sd-mock-news-feed-hook-03",
-              "block": {
-                "type": "prose",
-                "md": "A **news feed mock** is one timed attempt where you scope the feed, justify **hybrid fan-out** with a computed number, name the data stores separately, and review the bottlenecks with a fix for each."
-              }
-            },
-            {
-              "id": "blk-sd-mock-news-feed-scope-named-early-01",
-              "block": {
-                "type": "prose",
-                "title": "Name the scope in the first 5 minutes",
-                "md": "Say it out loud early: in scope are posting, following and reading the timeline. Ranking, search and ads are out of scope. Naming the exclusions lets the interviewer correct you while there is still time."
-              }
-            },
-            {
-              "id": "blk-sd-mock-news-feed-scope-named-early-02",
-              "block": {
-                "type": "compare",
-                "title": "Scope for the news feed mock",
-                "columns": [
-                  "Area",
-                  "Scope",
-                  "What you say"
-                ],
-                "rows": [
-                  [
-                    "Post",
-                    "In",
-                    "A write path for new posts"
-                  ],
-                  [
-                    "Follow",
-                    "In",
-                    "Builds the follow graph"
-                  ],
-                  [
-                    "Read timeline",
-                    "In",
-                    "The main read path"
-                  ],
-                  [
-                    "Ranking",
-                    "Out",
-                    "Named as out of scope"
-                  ],
-                  [
-                    "Search",
-                    "Out",
-                    "Named as out of scope"
-                  ],
-                  [
-                    "Ads",
-                    "Out",
-                    "Named as out of scope"
-                  ]
-                ]
-              }
-            },
-            {
-              "id": "blk-sd-mock-news-feed-justify-fanout-numbers-01",
-              "block": {
-                "type": "prose",
-                "title": "Justify hybrid fan-out with numbers",
-                "md": "A good answer states the computed load and a follower threshold."
-              }
-            },
-            {
-              "id": "blk-sd-mock-news-feed-justify-fanout-numbers-02",
-              "block": {
-                "type": "worked_example",
-                "title": "Load and threshold",
-                "problem_md": "100M posts a day, 200 followers on average. Does fan-out on write fit, and where does it break?",
-                "steps": [
-                  {
-                    "md": "100,000,000 ÷ 86,400 ≈ 1,200 posts per second. Times 200 followers: **240,000 timeline writes per second**.",
-                    "why_md": "Writes equal posts per second times followers, so state both numbers aloud."
-                  },
-                  {
-                    "md": "Assume the workers do 1,000,000 writes per second in total. Set a threshold: above 100,000 followers, merge at read time. One fanned-out post then costs at most 0.1 s.",
-                    "why_md": "The threshold is a stated number, not a feeling."
-                  },
-                  {
-                    "md": "Without the threshold, a post from a 20,000,000-follower account is 20,000,000 writes. Divide by the fleet's rate."
-                  }
-                ],
-                "answer_md": "The average load of 240,000 writes per second fits. Only accounts above the threshold break it."
-              }
-            },
-            {
-              "id": "blk-sd-mock-news-feed-justify-fanout-numbers-03",
-              "block": {
-                "type": "turn",
-                "id": "tn-celebrity-seconds",
-                "form": "fill",
-                "prompt_md": "Finish the check.",
-                "spec": {
-                  "text": "That one post would keep the whole fleet busy for {{1}} seconds.",
-                  "blanks": [
-                    {
-                      "id": "1",
-                      "answer": "20",
-                      "options": [
-                        "2",
-                        "20",
-                        "200"
-                      ]
-                    }
-                  ]
-                },
-                "explain_md": "20,000,000 ÷ 1,000,000 = 20 seconds, and every ordinary post waits behind it. That is why such accounts are merged at read time."
-              }
-            },
-            {
-              "id": "blk-sd-mock-news-feed-data-model-three-stores-01",
-              "block": {
-                "type": "prose",
-                "title": "Name each store with key and type",
-                "md": "Keep posts, the follow graph and the timeline caches as separate stores. For each, say its shard key (the field that picks the shard) and its store type. Media bytes go to object storage, not the feed service."
-              }
-            },
-            {
-              "id": "blk-sd-mock-news-feed-data-model-three-stores-02",
-              "block": {
-                "type": "compare",
-                "title": "Data model for the feed",
-                "columns": [
-                  "Data",
-                  "Shard key",
-                  "Store type"
-                ],
-                "rows": [
-                  [
-                    "Posts",
-                    "Post id",
-                    "Key-value or wide-column store"
-                  ],
-                  [
-                    "Follow graph",
-                    "User id, one lookup each way",
-                    "Key-value store"
-                  ],
-                  [
-                    "Timeline cache",
-                    "User id",
-                    "In-memory store, capped id list"
-                  ],
-                  [
-                    "Media",
-                    "Object key",
-                    "Object storage behind a CDN"
-                  ]
-                ]
-              }
-            },
-            {
-              "id": "blk-sd-mock-news-feed-bottlenecks-each-with-fix-01",
-              "block": {
-                "type": "prose",
-                "title": "Pair every bottleneck with a fix",
-                "md": "The bottleneck review names three problems, and each gets a mitigation:\n\n- **Celebrity posts:** skip fan-out above the threshold and merge them at read time.\n- **Hot timeline keys:** one timeline read very often overloads its cache node. Keep copies on several nodes.\n- **Fan-out queue lag:** a burst of posts makes the queue back up. Add consumers and alert on the oldest waiting post."
-              }
-            },
-            {
-              "id": "blk-sd-mock-news-feed-match-fixes-01",
-              "block": {
-                "type": "prose",
-                "title": "Sort the fixes under their bottleneck",
-                "md": "A reviewer asks what you would do about each problem."
-              }
-            },
-            {
-              "id": "blk-sd-mock-news-feed-match-fixes-03",
-              "block": {
-                "type": "turn",
-                "id": "tn-sort-fixes",
-                "form": "sort",
-                "prompt_md": "Put each fix under the bottleneck it addresses.",
-                "spec": {
-                  "buckets": [
-                    {
-                      "id": "celeb",
-                      "label": "Celebrity posts"
-                    },
-                    {
-                      "id": "hot",
-                      "label": "Hot timeline key"
-                    },
-                    {
-                      "id": "lag",
-                      "label": "Queue lag"
-                    }
-                  ],
-                  "items": [
+                  "options": [
                     {
                       "id": "a",
-                      "md": "Merge their posts in at read time",
-                      "bucket": "celeb",
-                      "why_md": "Skipping the push avoids millions of writes; readers pull these posts instead."
+                      "md": "A topic that you remember having covered well",
+                      "why_md": "You remember what you meant. The recording knows what you said."
                     },
                     {
                       "id": "b",
-                      "md": "Add more consumers to drain the queue",
-                      "bucket": "lag",
-                      "why_md": "Lag means posts arrive faster than consumers write them, so more consumers catch up."
+                      "md": "A sentence that you can quote, with its minute",
+                      "why_md": "Yes. What you only meant can't be quoted.",
+                      "correct": true
                     },
                     {
                       "id": "c",
-                      "md": "Keep copies of that timeline on several cache nodes",
-                      "bucket": "hot",
-                      "why_md": "Spreading reads over several nodes stops one node taking every request."
-                    },
-                    {
-                      "id": "d",
-                      "md": "Alert when the oldest queued post waits too long",
-                      "bucket": "lag",
-                      "why_md": "The age of the oldest waiting post measures lag directly."
-                    },
-                    {
-                      "id": "e",
-                      "md": "Fetch their recent posts by author id",
-                      "bucket": "celeb",
-                      "why_md": "The read-time merge looks up each followed celebrity's recent posts by author."
-                    },
-                    {
-                      "id": "f",
-                      "md": "Spread its reads over salted copies of the key",
-                      "bucket": "hot",
-                      "why_md": "Salted names place the copies on different nodes, so reads spread out."
+                      "md": "An answer that agrees with the good one shown",
+                      "why_md": "Good answers differ. And read afterwards, they sound like your own."
                     }
                   ]
                 },
-                "explain_md": "Each bottleneck has its own cause: a huge follower count, one over-read key, or a queue that fills faster than it drains."
+                "explain_md": "Quote the sentence, or give no tick."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-before-01",
+              "block": {
+                "type": "prose",
+                "title": "Forty-five minutes, and nobody helps",
+                "md": "An interviewer is about to ask you for a news feed. You know every part of it since *Fan-out on write vs fan-out on read*. That is on purpose: with nothing new to work out, you have room to watch the clock.\n\n**There are two ways to use this lesson.** Choose now.\n\n- **Run it.** The whole round with a recorder, and later about as long again for listening.\n- **Read it.** Choose *Read it as a conversation*, stop for a moment at each of the interviewer's cards, and then go to part 3, where the whole design is told.\n\nAfter part 3 you can no longer run it fresh. Another prompt is waiting then: *Mock interview: an unseen prompt*.\n\n(Perch, its people and all figures are invented.)"
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-before-11",
+              "block": {
+                "type": "compare",
+                "title": "Before you start",
+                "columns": [
+                  "",
+                  "Do this"
+                ],
+                "rows": [
+                  [
+                    "1",
+                    "Take a sheet, a pen, and something that records your voice."
+                  ],
+                  [
+                    "2",
+                    "Read the lines in your notebook: what you missed, and the question that would have found it. Close it."
+                  ],
+                  [
+                    "3",
+                    "When you begin something new, press *Next step*. At your first box, press *First box*."
+                  ],
+                  [
+                    "4",
+                    "When the interviewer speaks, finish your sentence first."
+                  ],
+                  [
+                    "5",
+                    "If you're stuck, say aloud on what. Write a question mark, and take the next step."
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-before-12",
+              "block": {
+                "type": "prose",
+                "md": "Nobody helps you from now on, and nobody is watching you either."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-round-01",
+              "block": {
+                "type": "prose",
+                "title": "The round",
+                "md": "Start the recorder first, then the round. Leave the recorder running until you stop, also if you pause."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-round-11",
+              "block": {
+                "type": "round",
+                "id": "rd-feed",
+                "title": "News feed",
+                "minutes": 45,
+                "steps": [
+                  [
+                    "Questions",
+                    5
+                  ],
+                  [
+                    "Numbers",
+                    5
+                  ],
+                  [
+                    "Calls and records",
+                    5
+                  ],
+                  [
+                    "The drawing",
+                    10
+                  ],
+                  [
+                    "The deep part",
+                    15
+                  ],
+                  [
+                    "The end",
+                    5
+                  ]
+                ],
+                "cards": [
+                  {
+                    "at": 0,
+                    "md": "Perch is an app in which people follow one another and post a few lines, often with a photo. When you open it, you see the newest posts of the people you follow. That page is called the feed. Design it.\n\nYou have 45 minutes. What do you want to know?\n\n(Write your questions on the sheet.)"
+                  },
+                  {
+                    "at": 4,
+                    "md": "(First, draw a line under your own questions.)\n\nHere is what I can tell you. What isn't there, decide yourself, and say it aloud.",
+                    "blocks": [
+                      {
+                        "type": "table",
+                        "title": "What the interviewer knows",
+                        "rows": [
+                          [
+                            "People",
+                            "50 million accounts. 10 million open the app on a day, about 8 times each"
+                          ],
+                          [
+                            "Follows",
+                            "everybody follows 200 others on average, and has 200 followers on average"
+                          ],
+                          [
+                            "Posts",
+                            "5 million a day, up to 1 KB of text, every second one with a photo"
+                          ],
+                          [
+                            "Evenings",
+                            "three times as busy as the average"
+                          ],
+                          [
+                            "Order",
+                            "newest first, nothing clever"
+                          ],
+                          [
+                            "On opening",
+                            "the first 20 posts, within half a second"
+                          ],
+                          [
+                            "How fresh?",
+                            "a few seconds late is fine"
+                          ],
+                          [
+                            "Not today",
+                            "comments, likes, messages, search, advertising"
+                          ]
+                        ]
+                      },
+                      {
+                        "type": "table",
+                        "title": "Our machines",
+                        "rows": [
+                          [
+                            "Database",
+                            "3,500 queries a second, 1.4 TB"
+                          ],
+                          [
+                            "Keeps everything in memory",
+                            "100,000 small reads or writes a second at its limit; we plan for 70,000"
+                          ]
+                        ],
+                        "head": [
+                          "One machine",
+                          "What we plan for it"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "at": 20,
+                    "md": "Somebody who sat here before you said: \"Keep nothing ready. When a person opens the app, ask the database for the newest posts of everybody they follow.\" Would you do that here? And how do you know?\n\n(If you have said it already, say it in two sentences and go on where you were.)"
+                  },
+                  {
+                    "at": 29,
+                    "md": "One of our authors has 30 million followers. She has just posted a photo of her breakfast. What happens in your design?\n\nFinished with it? Then go on where you were."
+                  },
+                  {
+                    "at": 36,
+                    "md": "Somebody posts a photo of their child's birthday. On the table lies an invitation, and one can read their address on it. After a minute they see it and delete the post. An hour later a friend rings: \"I can still see it.\" Where could it be coming from? And what do you change?"
+                  }
+                ],
+                "deep": "The deep part"
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-stop-01",
+              "block": {
+                "type": "prose",
+                "title": "Stop",
+                "md": "Switch off the recorder.\n\n**Before you read on, take a pen of another colour. For five minutes, write on the sheet what you would change.** You know much of it yourself. Once you have seen our answers, you will never again be sure which of it was yours.\n\nThen stand up and make some tea. Part 2 is for later tonight or for tomorrow, and you will want the sheet and the recording.\n\nIs the end missing? Was there a long silence in the middle, or a box that you crossed out three times? That is what a round looks like from the inside. Nobody has ever heard how it sounds in another kitchen, so everybody believes it's only them. You'll meet three others in part 2.\n\n**If you were only reading,** go straight to part 3: open the list of this lesson's screens and choose *Count it yourself*. Part 2 is about recordings."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-your-minutes-01",
+              "block": {
+                "type": "prose",
+                "title": "First, only the minutes",
+                "md": "Leave the recording off for now. Look at two times only: the minute of your **first box** (the plan has it at 15), and the minute at which your **deep part** began (at 25).\n\nFor the question about **minute 12**, look on your sheet and not in your memory."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-your-minutes-11",
+              "block": {
+                "type": "round-review",
+                "id": "rr-feed-own",
+                "of": "rd-feed",
+                "show": [
+                  "steps",
+                  "first-box",
+                  "cards"
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-your-minutes-12",
+              "block": {
+                "type": "prose",
+                "md": "You ran it on paper, without the clock? Then the recording knows the two times."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-three-others-01",
+              "block": {
+                "type": "prose",
+                "title": "Three others with the same prompt",
+                "md": "Dov, Lotte and Noor have done the same round, each alone. Here are their minutes."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-three-others-11",
+              "block": {
+                "type": "round-review",
+                "id": "rr-feed-others",
+                "of": "rd-feed",
+                "show": [
+                  "steps"
+                ],
+                "others": [
+                  [
+                    "Dov",
+                    [
+                      3,
+                      2,
+                      13,
+                      14,
+                      13,
+                      0
+                    ]
+                  ],
+                  [
+                    "Lotte",
+                    [
+                      4,
+                      12,
+                      5,
+                      10,
+                      14,
+                      0
+                    ]
+                  ],
+                  [
+                    "Noor",
+                    [
+                      4,
+                      5,
+                      5,
+                      11,
+                      16,
+                      4
+                    ]
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-three-say-01",
+              "block": {
+                "type": "prose",
+                "title": "What they say, and what the sheet says",
+                "md": "All three are wrong about their own round."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-three-say-11",
+              "block": {
+                "type": "compare",
+                "title": "What they say, and what the sheet says",
+                "columns": [
+                  "",
+                  "Dov",
+                  "Lotte",
+                  "Noor"
+                ],
+                "rows": [
+                  [
+                    "First box",
+                    "minute 1",
+                    "minute 21",
+                    "minute 14"
+                  ],
+                  [
+                    "Deep part from",
+                    "minute 32",
+                    "minute 31",
+                    "minute 25"
+                  ],
+                  [
+                    "\"What went wrong?\"",
+                    "\"I had no time left at the end.\"",
+                    "\"I draw too slowly.\"",
+                    "\"I was stuck at minute 12.\""
+                  ],
+                  [
+                    "The sheet at minute 12",
+                    "the eleventh field of the posts table",
+                    "photos for five years, the division checked twice",
+                    "a question mark: *where does the list live?*"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-three-say-12",
+              "block": {
+                "type": "prose",
+                "md": "Dov didn't lose his time at the end. He lost it on the fields of a table and on how a photo is uploaded, both of which he knows by heart. It's pleasant to talk about what one knows, and for thirteen minutes nothing was decided. Lotte draws quickly, but she began at 21. Every sum before it was right, and she used one. And Noor's silence was the best minute of her round: she had found the question on which the whole design hangs.\n\nSo don't ask your sheet whether you were quick. Ask it: **at minute 12, what was I deciding?**"
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-your-sentences-01",
+              "block": {
+                "type": "prose",
+                "title": "Now the recording",
+                "md": "Listen now, with the five questions from *How to run and score a mock interview*. For each: the minute and the sentence, or *nothing*. For question 1 only what stands *above* your line counts.\n\nNo time for all of it? Then hear minutes 0 to 5, 20 to 25 and 35 to 45.\n\n1. What did I *ask* that changed the drawing?\n2. Which number *decided* something?\n3. Could a stranger *build* it: from somebody's post to the screen of a follower?\n4. What did I *break* that the interviewer hadn't touched, and what did I then change?\n5. What did I *give up*, and did I say so?"
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-your-sentences-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-my-sentences",
+                "form": "open",
+                "prompt_md": "For each of the five questions: the minute and your sentence, as you said it, or the word *nothing*.",
+                "spec": {
+                  "lines": 10,
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "1: because of a question above my line, something on the sheet is there."
+                    },
+                    {
+                      "id": "r2",
+                      "md": "2: after a sentence with a number I drew something, moved it or left it out."
+                    },
+                    {
+                      "id": "r3",
+                      "md": "3: from the post to the follower's screen, every step has somebody who does it."
+                    },
+                    {
+                      "id": "r4",
+                      "md": "4: I took something away unasked, and the sheet changed."
+                    },
+                    {
+                      "id": "r5",
+                      "md": "5: one sentence says who is worse off, and why I accept that."
+                    }
+                  ],
+                  "model_md": "Lotte has let us see hers. It isn't a model round, but it is an honest page:\n\n**1.** 2:10, \"how late may a post be?\" That's why my worker may copy *after* the phone has its answer.\n\n**2.** 24:30, \"185,000 look-ups a second against 3,500, so I can't ask the database at every opening.\"\n\n**3.** *Nothing.* 27:00, \"and then the post is distributed to the followers\". By whom? I know. I didn't say it.\n\n**4.** *Nothing.* I waited for the interviewer to break things.\n\n**5.** 33:00, \"famous people's posts come by a second way, so there are two ways that can go wrong. I'd rather have that than a line of thirty million.\""
+                },
+                "carry": "Your five sentences"
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-your-sentences-04",
+              "block": {
+                "type": "prose",
+                "md": "The ticks aren't what you take away. The *nothings* are, because each of them is five minutes that you can say again. At the end of part 3 you choose one of them for tomorrow morning, only one.\n\nHow the feed itself could have gone comes now. Have your sheet beside you."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-one-sum-01",
+              "block": {
+                "type": "prose",
+                "title": "Count it yourself",
+                "md": "Two people now design Perch before your eyes: Noor, whom you may have met, and Teo. They come to different answers, and both are good. Now and then you'll hear of two others with the same prompt: Dov, who began to draw at once, and Lotte, who counted for twelve minutes.\n\nSomebody has to gather the posts of 200 people into one list. That can happen **when a person opens the app**, or **when somebody posts**. Which is less work?"
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-one-sum-11",
+              "block": {
+                "type": "compare",
+                "title": "The same work at two moments",
+                "columns": [
+                  "",
+                  "When it's opened",
+                  "When somebody posts"
+                ],
+                "rows": [
+                  [
+                    "How often, on average",
+                    "926 times a second",
+                    "58 times a second"
+                  ],
+                  [
+                    "Work each time",
+                    "ask for the posts of 200 authors",
+                    "write into the lists of 200 followers"
+                  ],
+                  [
+                    "Together",
+                    "185,000 a second",
+                    "11,600 a second"
+                  ],
+                  [
+                    "In the evening, three times",
+                    "**556,000**",
+                    "**34,700**"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-one-sum-12",
+              "block": {
+                "type": "prose",
+                "md": "Look at the middle row. On Perch everybody follows and is followed, and every follow has two ends, so the 200 stands on both sides and drops out. What is left is how many openings there are for each post: **sixteen.** One number decides this design. If you said it, in any words, you could have saved yourself nearly all the others."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-same-sum-01",
+              "block": {
+                "type": "prose",
+                "title": "Minute 20 again",
+                "md": "**The idea from minute 20, ask the database at opening?** It costs 200 queries each time. One database machine does 3,500 a second, so it carries 17 openings a second. That is a Perch with about 63,000 people a day. Most companies would be glad to have them, and for them it is the best design there is: nothing to build, and nothing that can be out of date. Here 10 million come, and it would take about 160 machines. So the answer to the interviewer isn't \"no, that's wrong\". It is **\"up to about sixty thousand people a day, yes; here, no.\"**\n\n**On your sheet.** Is there a number beside the arrow that carries the openings? If that arrow goes to the database and has none, that is where Dov was at minute 20."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-noor-01",
+              "block": {
+                "type": "prose",
+                "title": "Noor's answer",
+                "md": "**NOOR.** \"Ada posts. Her phone sends it to an app server. The server saves the post in the database, together with a job, *copy post 812*, and her phone gets its answer. A small program, the relay, passes the job to a queue. A worker takes it, asks who follows Ada, and writes 812 into the feed of each of them, in memory. When Idris opens the app, the server reads his feed, that's one read, takes the first 20 numbers and fetches the words for them, from memory too. The photos come from copies near the viewers.\"\n\n**INTERVIEWER.** *You keep a feed for everybody?*\n\n**NOOR.** \"For those who came in the last month, say 20 million. 200 numbers each, that's 32 GB. It fits one machine, and 35,000 copies a second do as well. What I give up: a post comes a few seconds late, and I fill feeds that nobody looks at today. For that, an opening costs one read.\""
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-noor-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-noor",
+                "kind": "architecture",
+                "title": "Noor's sheet",
+                "alt": "The phone sends posts and openings to the app servers. They save each post with its job in the posts database. A relay passes the jobs to a queue. Workers take jobs and write the post's number into the ready-made feeds in memory. At opening, the app servers read one feed and fetch the words from the memory for posts.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "p",
+                      "label": "Phone",
+                      "type": "client"
+                    },
+                    {
+                      "id": "a",
+                      "label": "Servers",
+                      "type": "server"
+                    },
+                    {
+                      "id": "d",
+                      "label": "Posts",
+                      "type": "db"
+                    },
+                    {
+                      "id": "r",
+                      "label": "Relay",
+                      "type": "service"
+                    },
+                    {
+                      "id": "q",
+                      "label": "Queue",
+                      "type": "queue"
+                    },
+                    {
+                      "id": "w",
+                      "label": "Workers",
+                      "type": "service"
+                    },
+                    {
+                      "id": "f",
+                      "label": "Feeds",
+                      "type": "cache",
+                      "sub": "in memory"
+                    },
+                    {
+                      "id": "m",
+                      "label": "Words",
+                      "type": "cache",
+                      "sub": "in memory"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "p",
+                      "to": "a",
+                      "label": "post, open"
+                    },
+                    {
+                      "from": "a",
+                      "to": "d",
+                      "label": "save"
+                    },
+                    {
+                      "from": "r",
+                      "to": "d",
+                      "label": "jobs?"
+                    },
+                    {
+                      "from": "r",
+                      "to": "q",
+                      "label": "copy 812"
+                    },
+                    {
+                      "from": "w",
+                      "to": "q",
+                      "label": "next job?"
+                    },
+                    {
+                      "from": "w",
+                      "to": "d",
+                      "label": "who follows?"
+                    },
+                    {
+                      "from": "w",
+                      "to": "f",
+                      "label": "add 812"
+                    },
+                    {
+                      "from": "a",
+                      "to": "f",
+                      "label": "one feed"
+                    },
+                    {
+                      "from": "a",
+                      "to": "m",
+                      "label": "20 posts"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-noor-12",
+              "block": {
+                "type": "prose",
+                "md": "**On your sheet.** Who copies? \"The post is distributed to the followers\" has nobody in it. If the *app server* does it while Ada waits, she waits for 200 writes, and for an author with many followers far longer.\n\nThe post and its job are saved together, or a server that stops in between leaves a post that nobody ever sees. You know that from *Change data capture and the outbox pattern*. And a worker may do a job twice, so it adds a number only if it isn't there yet."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-teo-01",
+              "block": {
+                "type": "prose",
+                "title": "Teo's answer",
+                "md": "**TEO.** \"I like the idea from minute 20, and I change one thing in it. I don't ask the *database*. For every author I keep the numbers of their newest 20 posts in memory. That's tiny, 8 GB for all 50 million accounts. Whom Idris follows stands in memory as well. When he opens the app, the server asks for the lists of his 200 authors, puts them together and takes the newest 20; the numbers grow with time, so that's quick. A post is one more number in one list.\"\n\n**INTERVIEWER.** *That's 556,000 lists a second in the evening.*\n\n**TEO.** \"Eight memory machines, at 70,000 each. I divide the lists among them by author. An opening asks each machine once, for about 25 lists, so that's eight journeys at the same time and not 200 one after another. And look what I don't have: no queue, no workers, no feed that can be wrong.\""
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-teo-11",
+              "block": {
+                "type": "diagram",
+                "id": "dg-teo",
+                "kind": "architecture",
+                "title": "Teo's sheet",
+                "alt": "The phone sends posts and openings to the app servers. They save each post in the posts database and add its number to the author's list in memory. At opening they ask eight memory machines for the lists of 200 authors, and fetch the words of the newest 20 posts from memory.",
+                "spec": {
+                  "nodes": [
+                    {
+                      "id": "p",
+                      "label": "Phone",
+                      "type": "client"
+                    },
+                    {
+                      "id": "a",
+                      "label": "App servers",
+                      "type": "server"
+                    },
+                    {
+                      "id": "d",
+                      "label": "Posts",
+                      "type": "db",
+                      "sub": "and follows"
+                    },
+                    {
+                      "id": "l",
+                      "label": "Authors' lists",
+                      "type": "cache",
+                      "sub": "in memory",
+                      "count": 8
+                    },
+                    {
+                      "id": "m",
+                      "label": "Words",
+                      "type": "cache",
+                      "sub": "in memory"
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "p",
+                      "to": "a",
+                      "label": "post, open"
+                    },
+                    {
+                      "from": "a",
+                      "to": "d",
+                      "label": "save"
+                    },
+                    {
+                      "from": "a",
+                      "to": "l",
+                      "label": "add 812; 200 lists"
+                    },
+                    {
+                      "from": "a",
+                      "to": "m",
+                      "label": "20 posts"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-teo-12",
+              "block": {
+                "type": "prose",
+                "md": "**On your sheet.** If your arrow at opening still goes to the database, as Dov's did, your round hasn't failed. Bend that one arrow into memory, write *8 machines* beside it, and you have Teo's design.\n\nWhat Teo gives up, aloud: \"Every opening does the whole work again, even if nobody has posted since the last one. And it's as slow as the slowest of the eight.\""
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-what-each-pays-01",
+              "block": {
+                "type": "prose",
+                "title": "Compare the two answers",
+                "md": "Both feeds open within half a second. Here is what they cost."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-what-each-pays-11",
+              "block": {
+                "type": "compare",
+                "title": "Two good designs",
+                "columns": [
+                  "",
+                  "Noor: when somebody posts",
+                  "Teo: when it's opened"
+                ],
+                "rows": [
+                  [
+                    "One opening",
+                    "1 read",
+                    "200 lists from 8 machines"
+                  ],
+                  [
+                    "One post",
+                    "200 copies, by a worker",
+                    "1 write"
+                  ],
+                  [
+                    "Memory machines for the lists, without spares",
+                    "1",
+                    "8"
+                  ],
+                  [
+                    "To build and to watch",
+                    "queue, workers, a second way for famous authors",
+                    "the merge"
+                  ],
+                  [
+                    "A new post is seen",
+                    "after a few seconds",
+                    "at the next opening"
+                  ],
+                  [
+                    "Ten times as many people",
+                    "6 machines",
+                    "80 machines"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-what-each-pays-12",
+              "block": {
+                "type": "prose",
+                "md": "Eight machines aren't many. For a company with three engineers Teo's design is probably the better one, because machines cost money, while a queue with workers costs evenings. If Perch expects ten times as many people next year, Noor's work pays for itself.\n\nSo the choice isn't between right and wrong, and not between fast and slow. It is **what you would rather pay with**, and the interviewer wants to hear you say it. If you chose without a word about the other side, that is a *nothing* at question 5, and one sentence mends it: *\"I take the copies, and I pay with a queue that somebody has to watch.\"*\n\nAnd at minute 20? Noor and Teo both refused the neighbour's *database*, with a number. Teo took the neighbour's *idea*. When an interviewer doubts something, it needn't mean that you're wrong. Sometimes the question is only whether you know why you're right."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-thirty-million-01",
+              "block": {
+                "type": "prose",
+                "title": "Minute 29 again",
+                "md": "**NOOR.** \"My memory machine does 100,000 writes a second at its limit. Thirty million copies are 300 seconds, five minutes, if it did nothing else. In the evening it's busy with the others, so rather eight. And all that time everybody else's posts stand in the queue behind one breakfast.\n\nSo I don't copy hers. Her post is only saved. When Idris opens the app, the server reads his feed, asks for the latest posts of the few *famous* authors he follows, and merges them. Which ones those are stands beside his feed.\"\n\n**INTERVIEWER.** *Who is famous?*\n\n**NOOR.** \"I promised a few seconds, let's say five. My machine has room for about 62,000 more writes a second in the evening, so 300,000 copies in that time. Above that you're famous.\"\n\n**INTERVIEWER.** *And now everybody asks for her list.*\n\n**NOOR.** \"Three in five accounts follow her, so 1,700 times a second in the evening. A memory machine doesn't notice that.\"\n\n**TEO.** \"With me, nothing happens. One more number in one list.\""
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-your-breakfast-01",
+              "block": {
+                "type": "prose",
+                "title": "Minute 29 again: your sheet",
+                "md": "Teo's answer has one sentence, and it is complete. **\"Nothing changes, and here is why\" is a full answer.** If your design was like his and you still talked for four minutes, because the question sounded like a trap, write that down. It's worth knowing about yourself.\n\n**On your sheet.** If you copy, look for *two* arrows. The first is the copying that you leave out. The second fetches the famous authors' posts at opening. Dov drew only the first half. In his design the store is safe, and none of her thirty million ever sees the breakfast.\n\nAnd if at 29 you had hardly a box on the sheet, as can happen: one sum, 30 million by 100,000, says the most important thing even without a drawing."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-birthday-01",
+              "block": {
+                "type": "prose",
+                "title": "Minute 36 again",
+                "md": "*Trace it:* follow the photo with a finger, and write down every place where a copy stayed behind."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-birthday-11",
+              "block": {
+                "type": "compare",
+                "title": "Where the birthday can still be",
+                "columns": [
+                  "Place",
+                  "What is there",
+                  "How it goes away"
+                ],
+                "rows": [
+                  [
+                    "Posts database",
+                    "the post",
+                    "marked as deleted, first of all"
+                  ],
+                  [
+                    "Posts in memory",
+                    "the words, and the photo's address",
+                    "deleted right after that; a short life catches what was missed"
+                  ],
+                  [
+                    "Feeds, authors' lists",
+                    "only a number",
+                    "not at all: a number without a post is left out at opening"
+                  ],
+                  [
+                    "The store for photos",
+                    "the photo",
+                    "a job deletes it, and tries again until it has worked"
+                  ],
+                  [
+                    "Copies near the viewers",
+                    "the photo",
+                    "a job asks for them to be removed; a short life for the rest"
+                  ],
+                  [
+                    "The friend's phone",
+                    "the page as it was an hour ago",
+                    "the app asks again when somebody comes back to it"
+                  ],
+                  [
+                    "A screenshot",
+                    "everything",
+                    "not ours; don't promise it"
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-birthday-12",
+              "block": {
+                "type": "prose",
+                "md": "The friend's phone is the likeliest place of all. Nothing on our side is wrong; the phone simply hasn't asked for an hour. Next come the copies near the viewers: whoever has the photo's address gets the photo, even if the post is long gone. Most people look only at the database, and there everything is in order.\n\nNow it pays that both designs keep *numbers* in their lists. Nobody has to visit 200 feeds.\n\n**What do you promise?** \"Within a minute, nobody who opens Perch sees it. What somebody has already seen or saved, we can't take back.\" That is less than the parents hope for. It is true, and that is why it's a good end to this answer.\n\n**On your sheet.** Do the photos stand anywhere at all? On most sheets they don't, until this question comes."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-nobody-asked-01",
+              "block": {
+                "type": "prose",
+                "title": "The question that nobody asked",
+                "md": "At minute 33 Noor said, in passing: *\"If a feed is lost, we make it again from the posts.\"* It is what Bookbay did, and it's true. The interviewer nodded, and the round went on.\n\nInterviewers don't notice everything, and some only write it down. So the best breaker of your design has to be you. A good place to begin is **the sentence that you said most quickly.**\n\n**Kill it:** it is eight in the evening, and Noor's only machine with the 20 million ready-made feeds is gone. Set the timer to three minutes and say aloud what happens. Then write down what you said.\n\nSome help: to make one feed again, the posts database is asked 200 times.\n\n*You broke this yourself in your round, unasked?* Then you have a tick that few people get. Do it all the same, and compare."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-nobody-asked-03",
+              "block": {
+                "type": "turn",
+                "id": "tn-all-feeds-gone",
+                "form": "open",
+                "prompt_md": "Eight in the evening. The only machine with the 20 million ready-made feeds is gone. What does somebody see who opens the app, does \"make it again\" work, and what stands on the sheet afterwards that wasn't there before?",
+                "spec": {
+                  "lines": 8,
+                  "rubric": [
+                    {
+                      "id": "r1",
+                      "md": "I worked out how many feeds a second can be made again, and set it against how many are wanted."
+                    },
+                    {
+                      "id": "r2",
+                      "md": "I said what a person sees who opens the app in the meantime."
+                    },
+                    {
+                      "id": "r3",
+                      "md": "I kept everybody's feed from being made again at the same moment."
+                    },
+                    {
+                      "id": "r4",
+                      "md": "Something new stands on the sheet, and it is there *before* the evening on which it's needed."
+                    },
+                    {
+                      "id": "r5",
+                      "md": "I said what that costs."
+                    }
+                  ],
+                  "model_md": "This is Noor, next morning:\n\n\"One feed is 200 queries. My database does 3,500 a second, so it makes 17 feeds a second. In the evening 2,800 people a second want one. All twenty million would take thirteen days. So what I said is true for one feed and wrong for all of them.\n\nTherefore a second machine, always. The workers write every number to both, and when one goes, the other answers. That's one box and one arrow, and I should have drawn them at minute 33.\n\nAnd if both are gone? Then nobody may ask the posts database for a feed, or I lose that too. Whoever opens the app sees the newest posts of the best-known authors, the same for everybody, and a line: *we're putting your feed together*. Meanwhile the workers copy the posts of the last six hours again, newest first, as if they had just been written. That's 250 million copies, about 42 minutes.\n\nWhat I pay: a machine that does nothing useful all year, I hope.\"",
+                  "pushback": {
+                    "md": "Teo loses one of his eight machines, and has no spares either. Is that better or worse?",
+                    "model_md": "It's gentler, and easier to overlook. Every feed lacks an eighth of its authors, about 25 people, and still looks quite normal. Nobody rings. So somebody has to count, and the page should say that something is missing. And the servers mustn't ask the database for the missing lists: that would be 69,000 queries a second for a machine that does 3,500. Teo needs spares as well."
+                  }
+                }
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-nobody-asked-04",
+              "block": {
+                "type": "prose",
+                "md": "**Making one again is cheap. Making all of them again at once is another question.** It's worth asking of every copy that you ever draw.\n\nThis was question 4 of your five, and you can now see why it so often gets a *nothing*. In a friendly round nobody asks it."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-five-minutes-01",
+              "block": {
+                "type": "prose",
+                "title": "The whole feed in five minutes",
+                "md": "This is how Noor tells it a week later, to somebody who has never heard of Perch.\n\n\"In Perch you see the newest posts of the people you follow. The hard part is that those posts are scattered over 200 people, and somebody has to gather them.\n\nThe number that decides is sixteen: that's how many openings there are for each post. So I gather when somebody posts, and not when somebody looks. The phone sends the post to an app server, the server saves it together with a job, and a worker writes the post's number into the ready-made feed of every follower. Opening the app is then one read, and the words and photos are fetched by number.\n\nThat goes wrong for an author with thirty million followers: five minutes of copying, and everybody else waits behind it. So above 300,000 followers I don't copy, I fetch those posts at opening.\n\nThe feeds are only copies. I can make one again from the posts, but not twenty million at once, so there are two machines with them. If a post is deleted, its number leads nowhere and is left out. The photo I have to remove from three more places.\n\nWhat I pay is a queue and workers that somebody has to watch. With a small team I'd ask authors' lists in memory at opening instead, on eight machines. And if Perch had sixty thousand people a day, I'd ask the database and go home early.\""
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-five-minutes-11",
+              "block": {
+                "type": "prose",
+                "md": "**Now yours.** Tell your own design, to a friend or to the wall, in about five minutes: what it does, what is hard about it, the number that decided, who does what from a post to a follower's screen, one thing that breaks, and what you pay."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-tomorrow-01",
+              "block": {
+                "type": "prose",
+                "title": "Five minutes for tomorrow",
+                "md": "Look at your *nothings* and at your two times. Then choose **one** row. Not the row with the biggest fault: the one that would have changed the most in the rest of your round."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-tomorrow-11",
+              "block": {
+                "type": "carried",
+                "title": "What you wrote",
+                "turns": [
+                  "tn-my-sentences"
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-tomorrow-12",
+              "block": {
+                "type": "compare",
+                "title": "What to say again tomorrow morning, aloud",
+                "columns": [
+                  "If you found this",
+                  "These five minutes"
+                ],
+                "rows": [
+                  [
+                    "The first box after minute 18",
+                    "The one number that decides and what it decides, in ninety seconds. Then draw at once."
+                  ],
+                  [
+                    "At minute 12 nothing was being decided",
+                    "Only the beginning: what is hard here, and what you'll leave out."
+                  ],
+                  [
+                    "\"It's distributed to the followers\"",
+                    "From a post to a follower's screen. Every sentence begins with somebody who does something."
+                  ],
+                  [
+                    "Nothing broken unasked",
+                    "The sentence you said most quickly. Kill it, for three minutes."
+                  ],
+                  [
+                    "Nothing given up aloud",
+                    "Noor's design or Teo's: which would you take, and who pays?"
+                  ],
+                  [
+                    "No end",
+                    "Your design in three sentences, and what you would look at next."
+                  ]
+                ]
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-tomorrow-13",
+              "block": {
+                "type": "prose",
+                "md": "Lotte took the first row. On Sunday the numbers had cost her twelve minutes. On Monday, at the kitchen table, she said: *\"Sixteen openings for every post, so I gather when somebody posts.\"* Then she looked at the timer. It showed nine seconds.\n\n**In your notebook,** one line: what I missed, and the question that would have found it. **On the back of the sheet**, a bet with yourself: \"Next time the first box stands there at minute …, and before any other number I say …\" Write the date under it. In two weeks you take the same prompt again, and only then do you turn the sheet over.\n\nThe next interviewer is less patient than this one. In *Mock interview: notifications for a bank* she doubts nearly everything that you say, and she won't tell you when you're right."
               }
             },
             {
               "id": "blk-sd-mock-news-feed-recap-01",
               "block": {
                 "type": "remember",
-                "ask": "What do you name out of scope in the first 5 minutes, and which two numbers back your fan-out choice?",
+                "ask": "Somebody asks you to design a feed. What decides, what do you pay, and what do you break yourself?",
                 "points": [
-                  "Scope is post, follow and read timeline. Ranking, search and ads are named out of scope early.",
-                  "Justify hybrid fan-out with writes per second and a stated threshold, such as 100,000 followers.",
-                  "Name posts, follow graph and timeline caches separately, each with a shard key and store type."
+                  "Openings for each post: sixteen here. One sum decides whether you gather at posting or at opening.",
+                  "Two good answers: worker copies (famous authors fetched at opening), or authors' lists in memory. Say which you'd pay for, and up to what size the plain database would do.",
+                  "One lost feed is made again. All of them at once are not: draw the second machine before that evening."
                 ],
-                "pitfall": "Do not list bottlenecks without fixes. For celebrity posts, hot timeline keys and queue lag, say what you would do.",
-                "formula": "fan-out writes per second = posts per second × average followers"
+                "pitfall": "Talking about what you know well. At minute 12, ask what you're deciding."
               }
             },
             {
@@ -746,8 +2038,8 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Re-estimating with 2,000 followers",
-                "md": "If the average follower count rises from 200 to 2,000, the load grows tenfold: 1,200 × 2,000 = 2,400,000 writes per second. That is more than the 1,000,000 assumed above. You could add workers, or lower the threshold so more accounts are merged at read time. Say which you choose and why."
+                "title": "Does anybody really do it like Teo?",
+                "md": "Facebook described its own design in 2015, and it gathers at opening. \"When a person goes to his or her Facebook feed, Multifeed looks up the user's friends, finds all their recent actions, and decides what should be rendered based on a certain relevance and ranking algorithm.\" The recent actions stand in memory, on machines that they call leaves: \"Usually 20 leaf servers work as a group and make up one full replica containing the index data for all the users.\" And for the day on which one is lost, there are \"raw logs and snapshots for reloading a leaf from scratch\". So Teo's eight machines have a large relative, spares and all."
               }
             },
             {
@@ -755,8 +2047,17 @@
               "block": {
                 "type": "callout",
                 "kind": "tip",
-                "title": "Pushback: writes for inactive users",
-                "md": "An interviewer may say that fan-out on write wastes work for inactive users. One common reply is to skip the push for users who have not opened the app for a while. Their timeline is rebuilt from the follow graph when they return. The cost moves to a rare, slower first read."
+                "title": "If the feed isn't simply newest first",
+                "md": "Many feeds put first what they think you'll like. Then the order depends on you, and on how a post has done in the last minutes, so it can't be fixed at posting. Both designs still work, as the first half: they bring a few hundred candidates, and a second step sorts them at opening. Say it like that if an interviewer changes the question. Nothing on the sheet falls down; one box is added between the lists and the phone."
+              }
+            },
+            {
+              "id": "blk-sd-mock-news-feed-deeper3-01",
+              "block": {
+                "type": "callout",
+                "kind": "tip",
+                "title": "The posts themselves",
+                "md": "5 million posts a day at up to 1 KB are 1.8 TB a year, and one database machine is planned for 1.4 TB. So after about nine months the posts have to be cut across machines, or the old ones moved away. By author is a good cut here, because \"the newest posts of this author\" is then one machine's work. In the round, one sentence is enough: *\"in nine months I cut the posts by author; today I don't.\"* The photos, about 750 GB a day, never go into the database at all: they are files in object storage."
               }
             }
           ]
