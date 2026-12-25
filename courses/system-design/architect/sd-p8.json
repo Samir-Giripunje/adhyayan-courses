@@ -97,23 +97,28 @@
   "topics": [
     {
       "id": "sd-bloom-filter",
-      "title": "Bloom filters: fast 'definitely not seen' checks",
+      "title": "Bloom filters: \"definitely not\" in a little memory",
       "size": "standard",
-      "est_min": 20,
+      "est_min": 19,
       "section": "core-cases",
-      "mode_hint": "code",
+      "mode_hint": "prediction",
       "kcs": [
         {
           "id": "kc-bloom-filter-no-false-negatives",
-          "statement": "A Bloom filter sets k hash positions in a bit array per inserted item. A lookup can return a false positive but never a false negative, so a 'no' answer is always correct."
+          "statement": "A Bloom filter answers \"certainly not\" or \"maybe\". It never says \"certainly not\" about something that was added to it, and it cannot forget one entry. It pays only where most answers are no, and it must stand where the additions arrive."
         },
         {
           "id": "kc-bloom-filter-sizing",
-          "statement": "For n items in m bits, the false positive rate is lowest when the number of hash functions is k = (m/n)·ln 2. About 10 bits per item gives roughly a 1% false positive rate."
+          "statement": "A filter's size is chosen for a number of entries. Fill it beyond that and \"maybe\" comes far more often; about ten places in the row for each entry give about one wrong \"maybe\" in a hundred. To grow it you build a new one and add everything again."
         }
       ],
       "serves": [],
-      "requires": [],
+      "requires": [
+        {
+          "topic": "sd-case-url-shortener",
+          "reason": "The filter answers the shortener's flood of guessed codes."
+        }
+      ],
       "suggests": [
         "sd-case-web-crawler"
       ],
@@ -122,7 +127,7 @@
       ],
       "introduces": [
         "bloom filter",
-        "false positive rate"
+        "false positive"
       ],
       "uses": [
         "key-value store"
@@ -134,12 +139,12 @@
         }
       ],
       "problem_ideas": [
-        "Implement add() and might_contain() over a Python int bitmask using k salted hashes, then test 10,000 inserts for false negatives.",
-        "Compute the bits needed for 1 billion URLs at a 1% false positive rate and convert it to gigabytes.",
-        "Given m = 8n, pick the k that minimises false positives and predict the rate.",
-        "A crawler uses a Bloom filter for seen URLs. Explain what a false positive costs: a page never gets crawled.",
-        "Explain why a plain Bloom filter cannot delete items and what a counting Bloom filter changes.",
-        "Place a Bloom filter in front of a disk-based key-value store to skip lookups for missing keys, and estimate the disk reads saved at a 90% miss rate."
+        "Decide which of a shop's lookups a Bloom filter would save work for.",
+        "Say how often a filter sends a harmless sender to a slow check, at a given error rate.",
+        "Explain why a filter rebuilt each night must not be trusted while it is empty.",
+        "A friend wants to clear one entry's places: say what goes wrong and what to do instead.",
+        "Say where a filter must stand when several servers accept new entries.",
+        "A crawler believes every maybe: say what it saves and what it loses."
       ],
       "depth_threads": [
         {
@@ -160,33 +165,25 @@
       "id": "sd-case-url-shortener",
       "title": "Case study: URL shortener",
       "size": "big",
-      "est_min": 107,
+      "est_min": 26,
       "section": "core-cases",
       "mode_hint": "prediction",
       "kcs": [
         {
-          "id": "kc-url-walkthrough",
-          "statement": "In a case study, each component is justified by a requirement or an estimate, each deep dive is forced by a named bottleneck or failure, and each fix's cost is the next question: for Hopl, 5,800 peak redirects a second outgrow one store node's 4,000 reads, while 58 creates a second and 1.5 TB over five years fit one node."
-        },
-        {
           "id": "kc-url-key-generation-service",
-          "statement": "Counters and counter ranges give unique but guessable codes; random codes from a cryptographically secure source, stored with insert-if-free and drawn again when taken, are unique and unpredictable. Insert-if-free is one step, so two creates can't both win a code, and a create replies 201 only after the insert commits."
+          "statement": "A code that is counted up can be walked: whoever holds one link can work out its neighbours. A code drawn at random says nothing about other links, and the store, not the program, keeps two links from getting the same one."
         },
         {
           "id": "kc-url-code-length",
-          "statement": "A code's length answers two questions. Enough codes: 62ⁿ must far exceed every code ever issued, so random draws are rarely taken (62⁷ ≈ 3.5 trillion against Hopl's 3 billion). Guessing: for private links the length comes from a risk target, with expected finds a day = guesses a day × links that could be hit ÷ 62ⁿ; each extra character divides it by 62; choose the shortest length that meets the target and show that one fewer fails (Hopl: 13 characters, 12 fail)."
+          "statement": "A random code is safe from guessing only if the real codes are few among the possible ones. The length follows from how many links exist, how fast an attacker guesses and how rare a find must be. A long code is hard to find but is not a lock."
+        },
+        {
+          "id": "kc-url-walkthrough",
+          "statement": "A drawing is tested in four ways: trace one request, count the biggest number beside the box that carries it, take a box or an answer away, change the question."
         },
         {
           "id": "kc-url-read-heavy-cache",
-          "statement": "The redirect path needs a cache or read copies when peak redirects exceed what one store node serves. Compute the minimum hit ratio that still works first (31% for 5,800 against 4,000), then treat the expected hit ratio (about 90% from a 5 GB cache of hot mappings) as an assumption to check. Size the store for the day the cache fails (two read replicas, 8,000 reads a second), and say what that covers: one failure at a time."
-        },
-        {
-          "id": "kc-url-replica-lag-bills",
-          "statement": "Read replicas lag, and that has two bills. A brand-new link can 404: asking the leader before answering 404 is the guarantee, capped so unknown codes can't flood the leader, with no-store on 404s and a cache write on create as mitigations, and 503 rather than 404 when a replica times out. An edit can be undone by a stale cache fill: delete again after the latest a stale fill can land, and budget the TTL so a late stale fill still expires within the promised time."
-        },
-        {
-          "id": "kc-url-301-vs-302",
-          "statement": "Settle what counts as a click first. A 301 may be stored and reused by browsers, so repeat clicks and later edits never reach the service; a 302 with Cache-Control: no-store keeps compliant browsers and caches from storing it. Approximate counts are recorded off the redirect path (buffer, queue, aggregator writing totals in bulk): a crash loses a server's unsent buffer, and at-least-once delivery can count a batch twice unless the batch id is saved with the totals."
+          "statement": "Opens outnumber new links a hundred to one, so reads are what outgrow one store node first; a cache or a second copy takes them, and its failure has to be planned for."
         }
       ],
       "serves": [
@@ -198,23 +195,23 @@
       "requires": [
         {
           "topic": "sd-bottlenecks",
-          "reason": "Every deep dive in the case is forced by a named bottleneck or failure, the method that lesson teaches (it brings requirements, estimates and the high-level design with it)"
+          "reason": "Which box a number asks for."
         },
         {
           "topic": "sd-cache-aside",
-          "reason": "The redirect read path is cache-aside over the mapping store."
+          "reason": "The cache in front of the store."
         },
         {
           "topic": "sd-replication-lag",
-          "reason": "The brand-new-link and editable-link screens rest on read replicas that lag behind the store"
+          "reason": "A follower that answers reads lags."
         },
         {
           "topic": "sd-message-queues",
-          "reason": "The click pipeline puts batches of counts on a queue, and the at-least-once screens count a batch twice when an ack is lost"
+          "reason": "A request sent again after a lost reply."
         },
         {
           "topic": "sd-api-design",
-          "reason": "The learner sketches the create and redirect API (status codes, 429 with Retry-After) before the design"
+          "reason": "The two requests."
         }
       ],
       "suggests": [
@@ -226,11 +223,8 @@
       "introduces": [
         "url shortener design",
         "base62 encoding",
-        "key generation service",
-        "http redirect",
         "bearer link",
-        "insert-if-free",
-        "risk target"
+        "key generation service"
       ],
       "uses": [
         "functional requirements",
@@ -240,10 +234,8 @@
         "storage estimate",
         "endpoint",
         "http status code",
-        "http header",
-        "http 429",
         "cache-aside",
-        "cache hit ratio",
+        "hit",
         "key-value store",
         "shard key",
         "read replica",
@@ -251,7 +243,7 @@
         "message queue",
         "at-least-once delivery",
         "acknowledgement",
-        "ttl"
+        "time to live"
       ],
       "sources": [
         {
@@ -272,12 +264,12 @@
         }
       ],
       "problem_ideas": [
-        "With 100M new URLs a month and 500 bytes per row, estimate storage over 5 years.",
-        "How many base62 characters do you need for 50 billion URLs? Show the log.",
-        "Two app servers hash the same long URL with MD5 and truncate it to 7 characters. Walk through the collision and how a key generation service avoids it.",
-        "The marketing team wants click counts per link. Choose the redirect status and the Cache-Control header that keep repeat clicks visible, and say what a 301 would cost.",
-        "Size a redirect cache for 20K reads/s using the 80/20 rule and 500-byte entries.",
-        "Design expiry cleanup for links with a TTL without scanning the whole table at peak hours."
+        "A newsletter tool makes codes by hashing the address: what can a stranger work out?",
+        "Find the shortest safe code length for another number of links and guesses a day.",
+        "Run the four tests on a museum audio guide that reuses its printed codes.",
+        "Say what a repeated create costs for a short link, and for something that is money.",
+        "A store's follower is behind: which opens are told a new link does not exist, and how do you mend it?",
+        "A label printed today must work in twenty years: write the promise and what it changes in the drawing."
       ],
       "depth_threads": [
         {
@@ -295,114 +287,39 @@
       }
     },
     {
-      "id": "sd-case-rate-limiter",
-      "title": "Case study: designing a rate limiter service",
-      "size": "standard",
-      "est_min": 28,
-      "section": "core-cases",
-      "mode_hint": "quiz",
-      "kcs": [
-        {
-          "id": "kc-rl-design-placement",
-          "statement": "A rate limiter service usually runs at the API gateway or as middleware. It keys limits by user, API key or IP and rejects excess requests with HTTP 429 plus a Retry-After header."
-        },
-        {
-          "id": "kc-rl-design-shared-counters",
-          "statement": "Across many gateway nodes, counters live in a shared in-memory store and are updated with atomic increment or script operations. Separate read-then-write steps race and let bursts through."
-        },
-        {
-          "id": "kc-rl-design-fail-open",
-          "statement": "If the counter store is unavailable, the limiter must choose between failing open (allowing traffic and risking overload) and failing closed (rejecting traffic and hurting availability). Most public APIs fail open with a local fallback limit."
-        }
-      ],
-      "serves": [],
-      "requires": [
-        {
-          "topic": "sd-token-bucket",
-          "reason": "The design applies the token bucket algorithm at scale."
-        },
-        {
-          "topic": "sd-distributed-rate-limiting",
-          "reason": "Shared counters and their races are taught there."
-        }
-      ],
-      "suggests": [
-        "sd-api-gateway"
-      ],
-      "confusable_with": [
-        "sd-back-pressure"
-      ],
-      "introduces": [
-        "rate limiter design",
-        "fail open"
-      ],
-      "uses": [
-        "rate limiting",
-        "token bucket",
-        "http 429",
-        "distributed rate limiting",
-        "race condition",
-        "api gateway"
-      ],
-      "sources": [
-        {
-          "source": "awesome-sd",
-          "entry": "system-design-interview-problems/design-rate-limiter"
-        },
-        {
-          "source": "karan-sd",
-          "entry": "rate-limiting-in-distributed-systems/race-conditions"
-        }
-      ],
-      "problem_ideas": [
-        "10 gateway nodes each keep a local 100 req/min limit. Compute the worst-case burst one client can get.",
-        "Rewrite a GET-then-SET counter update as a single atomic operation and explain the race it removes.",
-        "The Redis cluster holding counters goes down at peak. Argue for fail open or fail closed for a payments API and for a search API.",
-        "Design limit rules for free and paid tiers with different buckets per endpoint.",
-        "Estimate counter-store memory for 10M users × 3 rules × 50 bytes.",
-        "Choose the response headers that let well-behaved clients back off."
-      ],
-      "depth_threads": [
-        {
-          "kind": "implementation",
-          "title": "Sliding window counters in a shared store"
-        }
-      ],
-      "lens": {
-        "score": 0.75,
-        "reason": "A frequent standalone prompt, and a common deep dive inside other designs."
-      }
-    },
-    {
       "id": "sd-case-kv-store",
-      "title": "Case study: distributed key-value store",
+      "title": "Case study: key-value store",
       "size": "standard",
-      "est_min": 28,
+      "est_min": 23,
       "section": "core-cases",
       "mode_hint": "quiz",
       "kcs": [
         {
-          "id": "kc-kv-ring-replicas",
-          "statement": "A Dynamo-style key-value store places each key on a hash ring and replicates it to the next N distinct nodes clockwise. Virtual nodes spread load evenly when nodes join or leave."
+          "id": "kc-kv-conflict-repair",
+          "statement": "A removal has to be written down. A deleted row leaves nothing that can be newer than an old copy, so repair brings the thing back. The note that says removed is kept longer than any copy may be away."
         },
         {
           "id": "kc-kv-tunable-quorum",
-          "statement": "With N replicas, choosing R + W > N makes every read overlap the latest write. Choosing R = W = 1 maximises availability and speed but allows stale reads."
+          "statement": "R + W > N lets a read meet the newest saved row. It can't compare with a row that isn't there, and a spare that counts towards W breaks the overlap until it has passed the save on."
         },
         {
-          "id": "kc-kv-conflict-repair",
-          "statement": "In a leaderless store, concurrent writes to one key can conflict. They are resolved by last-write-wins timestamps or by returning sibling versions, and replicas converge through read repair and background anti-entropy."
+          "id": "kc-kv-ring-replicas",
+          "statement": "One row for each item, all placed by the customer's number: two devices adding two items make two rows and neither is lost, and one basket is still read from one set of machines."
         }
       ],
       "serves": [],
       "requires": [
         {
-          "topic": "sd-virtual-nodes",
-          "reason": "Replica placement on the ring uses virtual nodes."
+          "topic": "sd-consistent-hashing",
+          "reason": "Three copies placed on a ring."
         },
         {
           "topic": "sd-quorum",
-          "reason": "The tunable consistency KC applies R + W > N."
+          "reason": "Two of three, and what R + W > N promises."
+        },
+        {
+          "topic": "sd-key-value-store",
+          "reason": "The lost book: one row for each item."
         }
       ],
       "suggests": [
@@ -413,18 +330,12 @@
         "sd-distributed-cache"
       ],
       "introduces": [
-        "key-value store design",
-        "read repair"
+        "tombstone",
+        "grace period"
       ],
       "uses": [
-        "consistent hashing",
-        "hash ring",
-        "virtual nodes",
         "quorum",
-        "leaderless replication",
-        "last-write-wins",
-        "write conflict",
-        "eventual consistency"
+        "consistent hashing"
       ],
       "sources": [
         {
@@ -437,12 +348,12 @@
         }
       ],
       "problem_ideas": [
-        "With N = 3, list the (R, W) pairs that give strong reads and say which one favours write latency.",
-        "Draw where key 'user:42' and its two replicas land on a ring of 4 nodes with 3 virtual nodes each.",
-        "A node is down for 10 minutes during writes. Explain how the data catches up afterwards.",
-        "Two clients write the same cart key concurrently. Compare last-write-wins with keeping both versions.",
-        "Estimate the node count for 50 TB of data at replication factor 3 and 2 TB usable per node.",
-        "Say whether this store is CP or AP under a network partition with R = W = 1."
+        "Review a page whose removal deletes a row, and say what a customer sees",
+        "Choose how long to keep a note of a removal",
+        "Rewrite a promise about a spare so that it is true",
+        "Say what two devices do to a basket kept as one value",
+        "Take a copy away at the worst moment and follow one item",
+        "Write a comment that says what happens and what to change"
       ],
       "depth_threads": [
         {
@@ -463,36 +374,40 @@
       "id": "sd-case-web-crawler",
       "title": "Case study: web crawler",
       "size": "big",
-      "est_min": 38,
+      "est_min": 52,
       "section": "core-cases",
       "mode_hint": "quiz",
       "kcs": [
         {
+          "id": "kc-crawler-other-machines",
+          "statement": "A program that calls other people's machines can do harm that none of its own figures shows. So it counts what each of the others gets from it, and slows down when their answers do."
+        },
+        {
           "id": "kc-crawler-frontier-politeness",
-          "statement": "A crawler's URL frontier keeps a separate queue per host so that it fetches from each host one connection at a time with a delay. This politeness policy stops the crawler from overloading any one site."
-        },
-        {
-          "id": "kc-crawler-url-dedup",
-          "statement": "Before a URL enters the frontier, the crawler normalises it and checks a seen-URL set, often a Bloom filter, so the same page is not crawled twice. A false positive only skips a page."
-        },
-        {
-          "id": "kc-crawler-content-dedup",
-          "statement": "Different URLs often serve the same page. The crawler stores a content fingerprint (a hash of the page body) and drops pages whose fingerprint it has already seen."
+          "statement": "One line, oldest first, is fair to pages and unfair to sites: whoever has most pages gets everybody at once. A line for each site keeps the limit, and nobody waits for a site that is resting."
         },
         {
           "id": "kc-crawler-robots-and-traps",
-          "statement": "A crawler fetches and caches robots.txt for each host and obeys it. It caps URL length and per-host depth to escape crawler traps such as infinite calendar pages."
+          "statement": "Whether a site ends can't be found out by reading it, so you decide how much of it you want, and every such limit costs somebody something. A robots.txt is a request that a decent program honours; it is no lock."
+        },
+        {
+          "id": "kc-crawler-by-site",
+          "statement": "Divide the work among machines by the very thing your rule counts. Then each rule is kept in one place, and more machines never become more pressure on one site."
+        },
+        {
+          "id": "kc-crawler-url-dedup",
+          "statement": "A crawler asks of each address whether it was seen before, and may believe a filter's maybe if a missed page is a fair price. Seen is not read: what was found and not yet read must be written down too."
         }
       ],
       "serves": [],
       "requires": [
         {
           "topic": "sd-bloom-filter",
-          "reason": "URL deduplication uses a Bloom filter."
+          "reason": "Have we seen this address?"
         },
         {
           "topic": "sd-task-queues-background-jobs",
-          "reason": "Fetchers are workers pulling from the frontier queues."
+          "reason": "Workers take addresses from a line."
         }
       ],
       "suggests": [
@@ -502,15 +417,12 @@
       "introduces": [
         "web crawler design",
         "url frontier",
-        "politeness policy",
-        "content fingerprint"
+        "politeness policy"
       ],
       "uses": [
         "bloom filter",
         "worker",
-        "message queue",
         "object storage",
-        "dns caching",
         "back-of-the-envelope estimation"
       ],
       "sources": [
@@ -520,12 +432,12 @@
         }
       ],
       "problem_ideas": [
-        "Crawl 1 billion pages a month at 100 KB each. Estimate pages per second and storage per month.",
-        "Design the frontier so that 1,000 workers never hit the same host concurrently.",
-        "A site generates /calendar?day=N for every N. Show how the crawler avoids crawling forever.",
-        "http://Example.com/a/../b and http://example.com/b: normalise both and dedupe them.",
-        "Explain why DNS resolution becomes a bottleneck at 10K fetches/s and how caching fixes it.",
-        "Prioritise news sites to be recrawled hourly and static sites monthly in one frontier."
+        "Make a crawler that takes down a small site, and say which of your own figures would not show it",
+        "Keep one request a second for each site without any worker standing still",
+        "Choose a limit for a site with no end, and name an honest site that it hurts",
+        "Divide a polite crawler over four machines so that no site is asked more often",
+        "Decide whether to believe a Bloom filter's maybe, and name a program that must not",
+        "Say what is lost when a machine stops and only the seen list survived"
       ],
       "depth_threads": [
         {
@@ -542,32 +454,36 @@
       "id": "sd-case-search-autocomplete",
       "title": "Case study: search autocomplete",
       "size": "big",
-      "est_min": 38,
+      "est_min": 20,
       "section": "core-cases",
-      "mode_hint": "code",
+      "mode_hint": "quiz",
       "kcs": [
         {
           "id": "kc-autocomplete-trie-topk",
-          "statement": "Autocomplete stores queries in a trie and caches the top-k completions at every prefix node, so each lookup costs O(prefix length) instead of a subtree scan."
+          "statement": "The work of a beginning is the number of searches that start with it, so short beginnings are the dear ones. Ready lists are made only for those that match many rows; the rest ask the table."
         },
         {
           "id": "kc-autocomplete-offline-build",
-          "statement": "Query frequencies are aggregated offline from search logs (for example hourly or daily), and a new trie is built and swapped in. The serving trie is not updated on every keystroke."
+          "statement": "Ready lists are built ahead of time, every hour, so a new search is offered up to an hour late. That is a price to say aloud."
         },
         {
           "id": "kc-autocomplete-client-load",
-          "statement": "Clients debounce keystrokes and cache recent prefix results, which cuts autocomplete requests per search severalfold."
+          "statement": "Answers don't come back in the order they were asked. A list is shown only if it is for what the box says at the moment it arrives."
         },
         {
-          "id": "kc-autocomplete-shard-by-prefix",
-          "statement": "When the trie outgrows one machine it is sharded by prefix range. Ranges are split by observed traffic rather than by alphabet, because letters like 's' carry far more queries than 'x'."
+          "id": "kc-autocomplete-private",
+          "statement": "Counting how often a search was made can offer one person's private words to everybody. Offer what many different people asked."
         }
       ],
       "serves": [],
       "requires": [
         {
-          "topic": "sd-sharding-strategies",
-          "reason": "Prefix-range sharding is range-based sharding."
+          "topic": "sd-database-indexes",
+          "reason": "A sorted table and a range of rows."
+        },
+        {
+          "topic": "sd-cache-aside",
+          "reason": "Lists made ready ahead of the question."
         }
       ],
       "suggests": [
@@ -575,15 +491,10 @@
       ],
       "confusable_with": [],
       "introduces": [
-        "search autocomplete design",
-        "trie",
-        "top-k suggestions"
+        "ready list"
       ],
       "uses": [
-        "range-based sharding",
-        "hot shard",
-        "client caching",
-        "qps"
+        "database index"
       ],
       "sources": [
         {
@@ -592,12 +503,12 @@
         }
       ],
       "problem_ideas": [
-        "Implement a trie with insert(query, count) and top_k(prefix, k) that caches the top k at each node.",
-        "10M DAU, 10 searches a day, 6 keystrokes per search: compute autocomplete QPS with and without debouncing.",
-        "Predict the memory for a trie of 100M unique queries with top-5 lists cached per node.",
-        "A breaking-news term must appear within minutes. Adjust the weekly offline build without rebuilding on every request.",
-        "Split the prefix space across 4 shards given traffic shares per first letter.",
-        "Filter offensive suggestions without rebuilding the trie."
+        "Find which beginnings cost the most, and say how you know",
+        "Make ready lists for only the dear beginnings",
+        "Say what an hourly build costs a person who searches for something new",
+        "Stop an old answer from being shown",
+        "Decide what may be offered to everybody",
+        "Compare a table sorted by words with one sorted by how often"
       ],
       "depth_threads": [
         {
