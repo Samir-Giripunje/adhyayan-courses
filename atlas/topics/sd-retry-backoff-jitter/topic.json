@@ -4,7 +4,7 @@
   "version": 2,
   "title": "Retries with exponential backoff and jitter",
   "size": "big",
-  "est_min": 23,
+  "est_min": 24,
   "kcs": [
     {
       "id": "kc-retry-helps",
@@ -169,8 +169,8 @@
           "given": [
             {
               "name": "evening.py",
-              "code": "# Bookbay's evening: what your program calls.\nfrom servers import PAGES, play\n\nSLOW = (20, 40)        # seconds in which suggestions are 10x slower\nlast, _seen = {}, {}   # the settings last asked for; evenings played\n\ndef run(slow=SLOW, flaky=0.0, end=90, **settings):\n    last.clear()\n    last.update(settings)\n    key = repr((slow, flaky, end, sorted(settings.items())))\n    if key not in _seen:\n        _seen[key] = play(slow, flaky, end, **settings)\n    return _seen[key]\n\ndef back(rows):   # second from which suggestions are there again\n    gone = [i for i, x in enumerate(rows) if i and x[\"ok\"] < PAGES / 2]\n    return gone[-1] + 1 if gone else 0\n\ndef show(rows):\n    print(\"seconds  with without failed places calls/s waiting\")\n    for a in range(0, len(rows), 10):\n        p = rows[a:a + 10]\n        s = {k: sum(x[k] for x in p) for k in p[0]}\n        print(f\"{a:2}-{a + 10:<3} {s['ok']:6} {s['without']:7}\"\n              f\" {s['failed']:6} {max(x['places'] for x in p):6}\"\n              f\" {s['calls'] // 10:7} {p[-1]['line']:7}\")\n    all_ = {k: sum(x[k] for x in rows) for k in (\"ok\", \"without\", \"failed\")}\n    missed = 100 * all_[\"without\"] / sum(all_.values())\n    print(f\"in all: {all_['failed']} pages failed, \"\n          f\"{missed:.1f} in 100 without suggestions\")",
-              "note_md": "What your program calls: run an evening, show it."
+              "code": "# Bookbay's evening: what your program calls.\nimport sys\n\nfrom servers import PAGES, play\n\nSLOW = (20, 40)        # seconds in which suggestions are 10x slower\nlast, _seen = {}, {}   # the settings last asked for; evenings played\n_named = {}             # what kind each played evening was\n\ndef run(slow=SLOW, flaky=0.0, end=90, **settings):\n    last.clear()\n    last.update(settings)\n    key = repr((slow, flaky, end, sorted(settings.items())))\n    if key not in _seen:\n        _seen[key] = play(slow, flaky, end, **settings)\n    _named[id(_seen[key])] = (\"flaky\" if flaky else\n                              \"calm\" if slow == (0, 0) else \"busy\")\n    return _seen[key]\n\ndef back(rows):   # second from which suggestions are there again\n    gone = [i for i, x in enumerate(rows) if i and x[\"ok\"] < PAGES / 2]\n    return gone[-1] + 1 if gone else 0\n\ndef chart(spec):   # a picture of the run, inside Adhyayan only\n    draw = getattr(sys, \"adhy_chart\", None)\n    if draw:\n        draw(spec)\n\ndef show(rows):\n    ok, without, failed = (sum(r[k] for r in rows)\n                           for k in (\"ok\", \"without\", \"failed\"))\n    missed = 100 * without / (ok + without + failed)\n    name = _named.get(id(rows), \"busy\")\n    when = \"\"\n    if any(r[\"ok\"] < PAGES / 2 for r in rows[1:]):    # they were gone\n        t = back(rows)\n        when = (f\", back at second {t}\" if t < len(rows)\n                else \", never back\")\n    print(f\"{name}: {failed} turned away{when}, \"\n          f\"{missed:.1f} in 100 without suggestions\")\n    if name != \"busy\":              # the chart is the busy evening's\n        return\n    peak = max(r[\"calls\"] for r in rows)\n    chart({\"type\": \"line\", \"title\": \"The service can do 500 calls a second\",\n           \"alt\": f\"Calls to the service and pages with suggestions, second\"\n                  f\" by second. Calls reached {peak} a second; {failed} pages\"\n                  f\" were turned away{when}.\",\n           \"x\": {\"label\": \"time\", \"unit\": \"s\", \"min\": 0, \"max\": 90},\n           \"y\": {\"label\": \"each second\", \"unit\": \"calls, pages\",\n                 \"min\": 0, \"max\": max(1000, peak)},\n           \"series\": [\n               {\"label\": \"calls to the service\",\n                \"points\": [[i, r[\"calls\"]] for i, r in enumerate(rows)]},\n               {\"label\": \"pages with suggestions\",\n                \"points\": [[i, r[\"ok\"]] for i, r in enumerate(rows)]}]})",
+              "note_md": "What your program calls: run an evening, print its totals, draw it."
             },
             {
               "name": "servers.py",
@@ -191,7 +191,7 @@
             {
               "id": "a",
               "md": "Soon after second 40, as soon as the old calls have been worked off.",
-              "why_md": "That was the evening with one try, at second 66. Run it and look at the last column."
+              "why_md": "That was the evening with one try, at second 66. Run it and watch the pages with suggestions."
             },
             {
               "id": "b",
@@ -209,7 +209,7 @@
         "explain_md": "While every call fails, each new page asks three times."
       },
       "guess": true,
-      "after_md": "Read the table (press **Run** if you haven't). From second 40 the service does its 500 a second, yet the pages still have nothing, and calls a second stand at **900**. A healthy service is being held down by its own callers. This is a **retry storm**.\n\nDropping the calls nobody waits for, as in *Timeouts and cascading failures*, would not save it: 900 fresh calls a second still arrive at something that does 500.",
+      "after_md": "Look at the chart (press **Run** if you haven't). After second 40 the service is well, yet calls stay at **900** a second and no page gets suggestions. A healthy service is being held down by its own callers. This is a **retry storm**.\n\nDropping the calls nobody waits for, as in *Timeouts and cascading failures*, would not save it: 900 fresh calls a second still arrive at something that does 500.",
       "introduces": [
         "retry storm"
       ]
@@ -217,7 +217,7 @@
     {
       "id": "s-wait-between",
       "title": "Try the famous cure",
-      "md": "Don't try again at once. Wait longer each time, 0.1 s, then 0.2 s, then 0.4 s: a **retry with backoff**, *exponential* because it doubles. So that callers don't return together, pick each wait at random up to that figure: **jitter**.\n\n1. Change `wait` and `jitter` and **Run**, short and long.\n2. Look for a setting that turns at most 100 pages away and has suggestions back by second 85.",
+      "md": "Don't try again at once. Wait longer each time, 0.1 s, then 0.2 s, then 0.4 s: a **retry with backoff**, *exponential* because it doubles. So that callers don't return together, pick each wait at random up to that figure: **jitter**.\n\n1. Change `wait` and `jitter` and **Run**, short and long. The faint line is your run before.\n2. Look for a setting that turns at most 100 pages away and has suggestions back by second 85.",
       "layout": "wide",
       "blocks": [
         {
@@ -229,8 +229,8 @@
           "given": [
             {
               "name": "evening.py",
-              "code": "# Bookbay's evening: what your program calls.\nfrom servers import PAGES, play\n\nSLOW = (20, 40)        # seconds in which suggestions are 10x slower\nlast, _seen = {}, {}   # the settings last asked for; evenings played\n\ndef run(slow=SLOW, flaky=0.0, end=90, **settings):\n    last.clear()\n    last.update(settings)\n    key = repr((slow, flaky, end, sorted(settings.items())))\n    if key not in _seen:\n        _seen[key] = play(slow, flaky, end, **settings)\n    return _seen[key]\n\ndef back(rows):   # second from which suggestions are there again\n    gone = [i for i, x in enumerate(rows) if i and x[\"ok\"] < PAGES / 2]\n    return gone[-1] + 1 if gone else 0\n\ndef show(rows):\n    print(\"seconds  with without failed places calls/s waiting\")\n    for a in range(0, len(rows), 10):\n        p = rows[a:a + 10]\n        s = {k: sum(x[k] for x in p) for k in p[0]}\n        print(f\"{a:2}-{a + 10:<3} {s['ok']:6} {s['without']:7}\"\n              f\" {s['failed']:6} {max(x['places'] for x in p):6}\"\n              f\" {s['calls'] // 10:7} {p[-1]['line']:7}\")\n    all_ = {k: sum(x[k] for x in rows) for k in (\"ok\", \"without\", \"failed\")}\n    missed = 100 * all_[\"without\"] / sum(all_.values())\n    print(f\"in all: {all_['failed']} pages failed, \"\n          f\"{missed:.1f} in 100 without suggestions\")",
-              "note_md": "What your program calls: run an evening, show it."
+              "code": "# Bookbay's evening: what your program calls.\nimport sys\n\nfrom servers import PAGES, play\n\nSLOW = (20, 40)        # seconds in which suggestions are 10x slower\nlast, _seen = {}, {}   # the settings last asked for; evenings played\n_named = {}             # what kind each played evening was\n\ndef run(slow=SLOW, flaky=0.0, end=90, **settings):\n    last.clear()\n    last.update(settings)\n    key = repr((slow, flaky, end, sorted(settings.items())))\n    if key not in _seen:\n        _seen[key] = play(slow, flaky, end, **settings)\n    _named[id(_seen[key])] = (\"flaky\" if flaky else\n                              \"calm\" if slow == (0, 0) else \"busy\")\n    return _seen[key]\n\ndef back(rows):   # second from which suggestions are there again\n    gone = [i for i, x in enumerate(rows) if i and x[\"ok\"] < PAGES / 2]\n    return gone[-1] + 1 if gone else 0\n\ndef chart(spec):   # a picture of the run, inside Adhyayan only\n    draw = getattr(sys, \"adhy_chart\", None)\n    if draw:\n        draw(spec)\n\ndef show(rows):\n    ok, without, failed = (sum(r[k] for r in rows)\n                           for k in (\"ok\", \"without\", \"failed\"))\n    missed = 100 * without / (ok + without + failed)\n    name = _named.get(id(rows), \"busy\")\n    when = \"\"\n    if any(r[\"ok\"] < PAGES / 2 for r in rows[1:]):    # they were gone\n        t = back(rows)\n        when = (f\", back at second {t}\" if t < len(rows)\n                else \", never back\")\n    print(f\"{name}: {failed} turned away{when}, \"\n          f\"{missed:.1f} in 100 without suggestions\")\n    if name != \"busy\":              # the chart is the busy evening's\n        return\n    peak = max(r[\"calls\"] for r in rows)\n    chart({\"type\": \"line\", \"title\": \"The service can do 500 calls a second\",\n           \"alt\": f\"Calls to the service and pages with suggestions, second\"\n                  f\" by second. Calls reached {peak} a second; {failed} pages\"\n                  f\" were turned away{when}.\",\n           \"x\": {\"label\": \"time\", \"unit\": \"s\", \"min\": 0, \"max\": 90},\n           \"y\": {\"label\": \"each second\", \"unit\": \"calls, pages\",\n                 \"min\": 0, \"max\": max(1000, peak)},\n           \"series\": [\n               {\"label\": \"calls to the service\",\n                \"points\": [[i, r[\"calls\"]] for i, r in enumerate(rows)]},\n               {\"label\": \"pages with suggestions\",\n                \"points\": [[i, r[\"ok\"]] for i, r in enumerate(rows)]}]})",
+              "note_md": "What your program calls: run an evening, print its totals, draw it."
             },
             {
               "name": "servers.py",
@@ -244,7 +244,7 @@
         "type": "turn",
         "id": "tn-best",
         "form": "open",
-        "prompt_md": "Note your best evening, unmarked: what you set, pages failed, when suggestions came back.",
+        "prompt_md": "Note your best evening, unmarked: what you set, pages turned away, when suggestions came back.",
         "spec": {
           "lines": 3,
           "rubric": [
@@ -254,14 +254,14 @@
             },
             {
               "id": "r2",
-              "md": "Says how many pages failed"
+              "md": "Says how many pages were turned away"
             },
             {
               "id": "r3",
               "md": "Says when suggestions came back, or that they did not"
             }
           ],
-          "model_md": "A note like this is enough: *wait 0.5 s, jitter on; 8,986 pages failed; suggestions not back.* Yours will differ. The next screen starts from it."
+          "model_md": "A note like this is enough: *wait 0.5 s, jitter on; 8,986 pages turned away; suggestions not back.* Yours will differ. The next screen starts from it."
         },
         "carry": "Your best evening"
       },
@@ -319,7 +319,7 @@
     {
       "id": "s-a-budget",
       "title": "Limit the number of tries",
-      "md": "Waiting cannot lower the number of calls, so lower the number of tries. Not to one: the flaky evening needs them. Give retries a **budget**, at most this share of first tries, counted from the start of the evening. The 20 quiet seconds save up a few hundred retries, spent in the first two slow seconds; after that, at 0.1, ten new pages earn one retry, so the service is asked 330 times a second.\n\nIn `tonight.py`:\n\n1. Set `budget` (start with 0.5 and watch).\n2. Keep the limit at 0.3.\n3. Stop when the flaky evening leaves **at most 1 page in 100** without suggestions, and the busy one has them **back by second 85**, with at most 100 pages turned away.",
+      "md": "Waiting cannot lower the number of calls, so lower the number of tries. Not to one: the flaky evening needs them. Give retries a **budget**, at most this share of first tries, counted from the start of the evening. The 20 quiet seconds save up a few hundred retries, spent in the first two slow seconds; after that, at 0.1, ten new pages earn one retry, so the service is asked 330 times a second.\n\nIn `tonight.py`:\n\n1. Set `budget` (start with 0.5 and watch the calls), then change it: the faint line is your run before.\n2. Keep the limit at 0.3.\n3. Stop when the flaky evening leaves **at most 1 page in 100** without suggestions, and the busy one has them **back by second 85**, with at most 100 pages turned away.",
       "layout": "wide",
       "blocks": [
         {
@@ -327,12 +327,12 @@
           "id": "cc-budget",
           "lang": "python",
           "file": "tonight.py",
-          "code": "import evening\n\nsettings = dict(limit=0.3, tries=3, wait=0.1, jitter=True,\n                budget=None)   # retries per page, at most\n\nprint(\"The flaky evening\")\nevening.show(evening.run(slow=(0, 0), flaky=0.02, end=30,\n                         **settings))\nprint(\"The busy evening\")\nevening.show(evening.run(**settings))",
+          "code": "import evening\n\nsettings = dict(limit=0.3, tries=3, wait=0.1, jitter=True,\n                budget=None)   # retries per page, at most\n\nevening.show(evening.run(**settings))\nevening.show(evening.run(slow=(0, 0), flaky=0.02, end=30,\n                         **settings))",
           "given": [
             {
               "name": "evening.py",
-              "code": "# Bookbay's evening: what your program calls.\nfrom servers import PAGES, play\n\nSLOW = (20, 40)        # seconds in which suggestions are 10x slower\nlast, _seen = {}, {}   # the settings last asked for; evenings played\n\ndef run(slow=SLOW, flaky=0.0, end=90, **settings):\n    last.clear()\n    last.update(settings)\n    key = repr((slow, flaky, end, sorted(settings.items())))\n    if key not in _seen:\n        _seen[key] = play(slow, flaky, end, **settings)\n    return _seen[key]\n\ndef back(rows):   # second from which suggestions are there again\n    gone = [i for i, x in enumerate(rows) if i and x[\"ok\"] < PAGES / 2]\n    return gone[-1] + 1 if gone else 0\n\ndef show(rows):\n    print(\"seconds  with without failed places calls/s waiting\")\n    for a in range(0, len(rows), 10):\n        p = rows[a:a + 10]\n        s = {k: sum(x[k] for x in p) for k in p[0]}\n        print(f\"{a:2}-{a + 10:<3} {s['ok']:6} {s['without']:7}\"\n              f\" {s['failed']:6} {max(x['places'] for x in p):6}\"\n              f\" {s['calls'] // 10:7} {p[-1]['line']:7}\")\n    all_ = {k: sum(x[k] for x in rows) for k in (\"ok\", \"without\", \"failed\")}\n    missed = 100 * all_[\"without\"] / sum(all_.values())\n    print(f\"in all: {all_['failed']} pages failed, \"\n          f\"{missed:.1f} in 100 without suggestions\")",
-              "note_md": "What your program calls: run an evening, show it."
+              "code": "# Bookbay's evening: what your program calls.\nimport sys\n\nfrom servers import PAGES, play\n\nSLOW = (20, 40)        # seconds in which suggestions are 10x slower\nlast, _seen = {}, {}   # the settings last asked for; evenings played\n_named = {}             # what kind each played evening was\n\ndef run(slow=SLOW, flaky=0.0, end=90, **settings):\n    last.clear()\n    last.update(settings)\n    key = repr((slow, flaky, end, sorted(settings.items())))\n    if key not in _seen:\n        _seen[key] = play(slow, flaky, end, **settings)\n    _named[id(_seen[key])] = (\"flaky\" if flaky else\n                              \"calm\" if slow == (0, 0) else \"busy\")\n    return _seen[key]\n\ndef back(rows):   # second from which suggestions are there again\n    gone = [i for i, x in enumerate(rows) if i and x[\"ok\"] < PAGES / 2]\n    return gone[-1] + 1 if gone else 0\n\ndef chart(spec):   # a picture of the run, inside Adhyayan only\n    draw = getattr(sys, \"adhy_chart\", None)\n    if draw:\n        draw(spec)\n\ndef show(rows):\n    ok, without, failed = (sum(r[k] for r in rows)\n                           for k in (\"ok\", \"without\", \"failed\"))\n    missed = 100 * without / (ok + without + failed)\n    name = _named.get(id(rows), \"busy\")\n    when = \"\"\n    if any(r[\"ok\"] < PAGES / 2 for r in rows[1:]):    # they were gone\n        t = back(rows)\n        when = (f\", back at second {t}\" if t < len(rows)\n                else \", never back\")\n    print(f\"{name}: {failed} turned away{when}, \"\n          f\"{missed:.1f} in 100 without suggestions\")\n    if name != \"busy\":              # the chart is the busy evening's\n        return\n    peak = max(r[\"calls\"] for r in rows)\n    chart({\"type\": \"line\", \"title\": \"The service can do 500 calls a second\",\n           \"alt\": f\"Calls to the service and pages with suggestions, second\"\n                  f\" by second. Calls reached {peak} a second; {failed} pages\"\n                  f\" were turned away{when}.\",\n           \"x\": {\"label\": \"time\", \"unit\": \"s\", \"min\": 0, \"max\": 90},\n           \"y\": {\"label\": \"each second\", \"unit\": \"calls, pages\",\n                 \"min\": 0, \"max\": max(1000, peak)},\n           \"series\": [\n               {\"label\": \"calls to the service\",\n                \"points\": [[i, r[\"calls\"]] for i, r in enumerate(rows)]},\n               {\"label\": \"pages with suggestions\",\n                \"points\": [[i, r[\"ok\"]] for i, r in enumerate(rows)]}]})",
+              "note_md": "What your program calls: run an evening, print its totals, draw it."
             },
             {
               "name": "servers.py",
@@ -368,12 +368,12 @@
               }
             ]
           },
-          "solution": "import evening\n\nsettings = dict(limit=0.3, tries=3, wait=0.1, jitter=True,\n                budget=0.1)   # retries per page, at most\n\nprint(\"The flaky evening\")\nevening.show(evening.run(slow=(0, 0), flaky=0.02, end=30,\n                         **settings))\nprint(\"The busy evening\")\nevening.show(evening.run(**settings))",
+          "solution": "import evening\n\nsettings = dict(limit=0.3, tries=3, wait=0.1, jitter=True,\n                budget=0.1)   # retries per page, at most\n\nevening.show(evening.run(**settings))\nevening.show(evening.run(slow=(0, 0), flaky=0.02, end=30,\n                         **settings))",
           "hints": [
             "The budget is a share: 0.1 means one retry for every ten pages.",
             "Too large a share is still a storm. Count 300 new calls plus the retries: it must stay well under 500."
           ],
-          "success_md": "Suggestions now come back a little later than with one try: that is the price of mending the chance failures. Small budgets pass, from 0.02 to about 0.15."
+          "success_md": "Back a little later than with one try: the price of mending chance failures."
         }
       ],
       "introduces": [
@@ -722,7 +722,7 @@
             "kc-retry-jitter",
             "kc-retry-what"
           ],
-          "est_minutes": 19,
+          "est_minutes": 20,
           "blocks": [
             {
               "id": "blk-sd-retry-backoff-jitter-recall-01",
@@ -805,8 +805,8 @@
                 "given": [
                   {
                     "name": "evening.py",
-                    "code": "# Bookbay's evening: what your program calls.\nfrom servers import PAGES, play\n\nSLOW = (20, 40)        # seconds in which suggestions are 10x slower\nlast, _seen = {}, {}   # the settings last asked for; evenings played\n\ndef run(slow=SLOW, flaky=0.0, end=90, **settings):\n    last.clear()\n    last.update(settings)\n    key = repr((slow, flaky, end, sorted(settings.items())))\n    if key not in _seen:\n        _seen[key] = play(slow, flaky, end, **settings)\n    return _seen[key]\n\ndef back(rows):   # second from which suggestions are there again\n    gone = [i for i, x in enumerate(rows) if i and x[\"ok\"] < PAGES / 2]\n    return gone[-1] + 1 if gone else 0\n\ndef show(rows):\n    print(\"seconds  with without failed places calls/s waiting\")\n    for a in range(0, len(rows), 10):\n        p = rows[a:a + 10]\n        s = {k: sum(x[k] for x in p) for k in p[0]}\n        print(f\"{a:2}-{a + 10:<3} {s['ok']:6} {s['without']:7}\"\n              f\" {s['failed']:6} {max(x['places'] for x in p):6}\"\n              f\" {s['calls'] // 10:7} {p[-1]['line']:7}\")\n    all_ = {k: sum(x[k] for x in rows) for k in (\"ok\", \"without\", \"failed\")}\n    missed = 100 * all_[\"without\"] / sum(all_.values())\n    print(f\"in all: {all_['failed']} pages failed, \"\n          f\"{missed:.1f} in 100 without suggestions\")",
-                    "note_md": "What your program calls: run an evening, show it."
+                    "code": "# Bookbay's evening: what your program calls.\nimport sys\n\nfrom servers import PAGES, play\n\nSLOW = (20, 40)        # seconds in which suggestions are 10x slower\nlast, _seen = {}, {}   # the settings last asked for; evenings played\n_named = {}             # what kind each played evening was\n\ndef run(slow=SLOW, flaky=0.0, end=90, **settings):\n    last.clear()\n    last.update(settings)\n    key = repr((slow, flaky, end, sorted(settings.items())))\n    if key not in _seen:\n        _seen[key] = play(slow, flaky, end, **settings)\n    _named[id(_seen[key])] = (\"flaky\" if flaky else\n                              \"calm\" if slow == (0, 0) else \"busy\")\n    return _seen[key]\n\ndef back(rows):   # second from which suggestions are there again\n    gone = [i for i, x in enumerate(rows) if i and x[\"ok\"] < PAGES / 2]\n    return gone[-1] + 1 if gone else 0\n\ndef chart(spec):   # a picture of the run, inside Adhyayan only\n    draw = getattr(sys, \"adhy_chart\", None)\n    if draw:\n        draw(spec)\n\ndef show(rows):\n    ok, without, failed = (sum(r[k] for r in rows)\n                           for k in (\"ok\", \"without\", \"failed\"))\n    missed = 100 * without / (ok + without + failed)\n    name = _named.get(id(rows), \"busy\")\n    when = \"\"\n    if any(r[\"ok\"] < PAGES / 2 for r in rows[1:]):    # they were gone\n        t = back(rows)\n        when = (f\", back at second {t}\" if t < len(rows)\n                else \", never back\")\n    print(f\"{name}: {failed} turned away{when}, \"\n          f\"{missed:.1f} in 100 without suggestions\")\n    if name != \"busy\":              # the chart is the busy evening's\n        return\n    peak = max(r[\"calls\"] for r in rows)\n    chart({\"type\": \"line\", \"title\": \"The service can do 500 calls a second\",\n           \"alt\": f\"Calls to the service and pages with suggestions, second\"\n                  f\" by second. Calls reached {peak} a second; {failed} pages\"\n                  f\" were turned away{when}.\",\n           \"x\": {\"label\": \"time\", \"unit\": \"s\", \"min\": 0, \"max\": 90},\n           \"y\": {\"label\": \"each second\", \"unit\": \"calls, pages\",\n                 \"min\": 0, \"max\": max(1000, peak)},\n           \"series\": [\n               {\"label\": \"calls to the service\",\n                \"points\": [[i, r[\"calls\"]] for i, r in enumerate(rows)]},\n               {\"label\": \"pages with suggestions\",\n                \"points\": [[i, r[\"ok\"]] for i, r in enumerate(rows)]}]})",
+                    "note_md": "What your program calls: run an evening, print its totals, draw it."
                   },
                   {
                     "name": "servers.py",
@@ -829,7 +829,7 @@
                     {
                       "id": "a",
                       "md": "Soon after second 40, as soon as the old calls have been worked off.",
-                      "why_md": "That was the evening with one try, at second 66. Run it and look at the last column."
+                      "why_md": "That was the evening with one try, at second 66. Run it and watch the pages with suggestions."
                     },
                     {
                       "id": "b",
@@ -851,7 +851,7 @@
               "id": "blk-sd-retry-backoff-jitter-so-be-generous-04",
               "block": {
                 "type": "prose",
-                "md": "Read the table (press **Run** if you haven't). From second 40 the service does its 500 a second, yet the pages still have nothing, and calls a second stand at **900**. A healthy service is being held down by its own callers. This is a **retry storm**.\n\nDropping the calls nobody waits for, as in *Timeouts and cascading failures*, would not save it: 900 fresh calls a second still arrive at something that does 500."
+                "md": "Look at the chart (press **Run** if you haven't). After second 40 the service is well, yet calls stay at **900** a second and no page gets suggestions. A healthy service is being held down by its own callers. This is a **retry storm**.\n\nDropping the calls nobody waits for, as in *Timeouts and cascading failures*, would not save it: 900 fresh calls a second still arrive at something that does 500."
               }
             },
             {
@@ -859,7 +859,7 @@
               "block": {
                 "type": "prose",
                 "title": "Try the famous cure",
-                "md": "Don't try again at once. Wait longer each time, 0.1 s, then 0.2 s, then 0.4 s: a **retry with backoff**, *exponential* because it doubles. So that callers don't return together, pick each wait at random up to that figure: **jitter**.\n\n1. Change `wait` and `jitter` and **Run**, short and long.\n2. Look for a setting that turns at most 100 pages away and has suggestions back by second 85."
+                "md": "Don't try again at once. Wait longer each time, 0.1 s, then 0.2 s, then 0.4 s: a **retry with backoff**, *exponential* because it doubles. So that callers don't return together, pick each wait at random up to that figure: **jitter**.\n\n1. Change `wait` and `jitter` and **Run**, short and long. The faint line is your run before.\n2. Look for a setting that turns at most 100 pages away and has suggestions back by second 85."
               }
             },
             {
@@ -873,8 +873,8 @@
                 "given": [
                   {
                     "name": "evening.py",
-                    "code": "# Bookbay's evening: what your program calls.\nfrom servers import PAGES, play\n\nSLOW = (20, 40)        # seconds in which suggestions are 10x slower\nlast, _seen = {}, {}   # the settings last asked for; evenings played\n\ndef run(slow=SLOW, flaky=0.0, end=90, **settings):\n    last.clear()\n    last.update(settings)\n    key = repr((slow, flaky, end, sorted(settings.items())))\n    if key not in _seen:\n        _seen[key] = play(slow, flaky, end, **settings)\n    return _seen[key]\n\ndef back(rows):   # second from which suggestions are there again\n    gone = [i for i, x in enumerate(rows) if i and x[\"ok\"] < PAGES / 2]\n    return gone[-1] + 1 if gone else 0\n\ndef show(rows):\n    print(\"seconds  with without failed places calls/s waiting\")\n    for a in range(0, len(rows), 10):\n        p = rows[a:a + 10]\n        s = {k: sum(x[k] for x in p) for k in p[0]}\n        print(f\"{a:2}-{a + 10:<3} {s['ok']:6} {s['without']:7}\"\n              f\" {s['failed']:6} {max(x['places'] for x in p):6}\"\n              f\" {s['calls'] // 10:7} {p[-1]['line']:7}\")\n    all_ = {k: sum(x[k] for x in rows) for k in (\"ok\", \"without\", \"failed\")}\n    missed = 100 * all_[\"without\"] / sum(all_.values())\n    print(f\"in all: {all_['failed']} pages failed, \"\n          f\"{missed:.1f} in 100 without suggestions\")",
-                    "note_md": "What your program calls: run an evening, show it."
+                    "code": "# Bookbay's evening: what your program calls.\nimport sys\n\nfrom servers import PAGES, play\n\nSLOW = (20, 40)        # seconds in which suggestions are 10x slower\nlast, _seen = {}, {}   # the settings last asked for; evenings played\n_named = {}             # what kind each played evening was\n\ndef run(slow=SLOW, flaky=0.0, end=90, **settings):\n    last.clear()\n    last.update(settings)\n    key = repr((slow, flaky, end, sorted(settings.items())))\n    if key not in _seen:\n        _seen[key] = play(slow, flaky, end, **settings)\n    _named[id(_seen[key])] = (\"flaky\" if flaky else\n                              \"calm\" if slow == (0, 0) else \"busy\")\n    return _seen[key]\n\ndef back(rows):   # second from which suggestions are there again\n    gone = [i for i, x in enumerate(rows) if i and x[\"ok\"] < PAGES / 2]\n    return gone[-1] + 1 if gone else 0\n\ndef chart(spec):   # a picture of the run, inside Adhyayan only\n    draw = getattr(sys, \"adhy_chart\", None)\n    if draw:\n        draw(spec)\n\ndef show(rows):\n    ok, without, failed = (sum(r[k] for r in rows)\n                           for k in (\"ok\", \"without\", \"failed\"))\n    missed = 100 * without / (ok + without + failed)\n    name = _named.get(id(rows), \"busy\")\n    when = \"\"\n    if any(r[\"ok\"] < PAGES / 2 for r in rows[1:]):    # they were gone\n        t = back(rows)\n        when = (f\", back at second {t}\" if t < len(rows)\n                else \", never back\")\n    print(f\"{name}: {failed} turned away{when}, \"\n          f\"{missed:.1f} in 100 without suggestions\")\n    if name != \"busy\":              # the chart is the busy evening's\n        return\n    peak = max(r[\"calls\"] for r in rows)\n    chart({\"type\": \"line\", \"title\": \"The service can do 500 calls a second\",\n           \"alt\": f\"Calls to the service and pages with suggestions, second\"\n                  f\" by second. Calls reached {peak} a second; {failed} pages\"\n                  f\" were turned away{when}.\",\n           \"x\": {\"label\": \"time\", \"unit\": \"s\", \"min\": 0, \"max\": 90},\n           \"y\": {\"label\": \"each second\", \"unit\": \"calls, pages\",\n                 \"min\": 0, \"max\": max(1000, peak)},\n           \"series\": [\n               {\"label\": \"calls to the service\",\n                \"points\": [[i, r[\"calls\"]] for i, r in enumerate(rows)]},\n               {\"label\": \"pages with suggestions\",\n                \"points\": [[i, r[\"ok\"]] for i, r in enumerate(rows)]}]})",
+                    "note_md": "What your program calls: run an evening, print its totals, draw it."
                   },
                   {
                     "name": "servers.py",
@@ -890,7 +890,7 @@
                 "type": "turn",
                 "id": "tn-best",
                 "form": "open",
-                "prompt_md": "Note your best evening, unmarked: what you set, pages failed, when suggestions came back.",
+                "prompt_md": "Note your best evening, unmarked: what you set, pages turned away, when suggestions came back.",
                 "spec": {
                   "lines": 3,
                   "rubric": [
@@ -900,14 +900,14 @@
                     },
                     {
                       "id": "r2",
-                      "md": "Says how many pages failed"
+                      "md": "Says how many pages were turned away"
                     },
                     {
                       "id": "r3",
                       "md": "Says when suggestions came back, or that they did not"
                     }
                   ],
-                  "model_md": "A note like this is enough: *wait 0.5 s, jitter on; 8,986 pages failed; suggestions not back.* Yours will differ. The next screen starts from it."
+                  "model_md": "A note like this is enough: *wait 0.5 s, jitter on; 8,986 pages turned away; suggestions not back.* Yours will differ. The next screen starts from it."
                 },
                 "carry": "Your best evening"
               }
@@ -970,7 +970,7 @@
               "block": {
                 "type": "prose",
                 "title": "Limit the number of tries",
-                "md": "Waiting cannot lower the number of calls, so lower the number of tries. Not to one: the flaky evening needs them. Give retries a **budget**, at most this share of first tries, counted from the start of the evening. The 20 quiet seconds save up a few hundred retries, spent in the first two slow seconds; after that, at 0.1, ten new pages earn one retry, so the service is asked 330 times a second.\n\nIn `tonight.py`:\n\n1. Set `budget` (start with 0.5 and watch).\n2. Keep the limit at 0.3.\n3. Stop when the flaky evening leaves **at most 1 page in 100** without suggestions, and the busy one has them **back by second 85**, with at most 100 pages turned away."
+                "md": "Waiting cannot lower the number of calls, so lower the number of tries. Not to one: the flaky evening needs them. Give retries a **budget**, at most this share of first tries, counted from the start of the evening. The 20 quiet seconds save up a few hundred retries, spent in the first two slow seconds; after that, at 0.1, ten new pages earn one retry, so the service is asked 330 times a second.\n\nIn `tonight.py`:\n\n1. Set `budget` (start with 0.5 and watch the calls), then change it: the faint line is your run before.\n2. Keep the limit at 0.3.\n3. Stop when the flaky evening leaves **at most 1 page in 100** without suggestions, and the busy one has them **back by second 85**, with at most 100 pages turned away."
               }
             },
             {
@@ -980,12 +980,12 @@
                 "id": "cc-budget",
                 "lang": "python",
                 "file": "tonight.py",
-                "code": "import evening\n\nsettings = dict(limit=0.3, tries=3, wait=0.1, jitter=True,\n                budget=None)   # retries per page, at most\n\nprint(\"The flaky evening\")\nevening.show(evening.run(slow=(0, 0), flaky=0.02, end=30,\n                         **settings))\nprint(\"The busy evening\")\nevening.show(evening.run(**settings))",
+                "code": "import evening\n\nsettings = dict(limit=0.3, tries=3, wait=0.1, jitter=True,\n                budget=None)   # retries per page, at most\n\nevening.show(evening.run(**settings))\nevening.show(evening.run(slow=(0, 0), flaky=0.02, end=30,\n                         **settings))",
                 "given": [
                   {
                     "name": "evening.py",
-                    "code": "# Bookbay's evening: what your program calls.\nfrom servers import PAGES, play\n\nSLOW = (20, 40)        # seconds in which suggestions are 10x slower\nlast, _seen = {}, {}   # the settings last asked for; evenings played\n\ndef run(slow=SLOW, flaky=0.0, end=90, **settings):\n    last.clear()\n    last.update(settings)\n    key = repr((slow, flaky, end, sorted(settings.items())))\n    if key not in _seen:\n        _seen[key] = play(slow, flaky, end, **settings)\n    return _seen[key]\n\ndef back(rows):   # second from which suggestions are there again\n    gone = [i for i, x in enumerate(rows) if i and x[\"ok\"] < PAGES / 2]\n    return gone[-1] + 1 if gone else 0\n\ndef show(rows):\n    print(\"seconds  with without failed places calls/s waiting\")\n    for a in range(0, len(rows), 10):\n        p = rows[a:a + 10]\n        s = {k: sum(x[k] for x in p) for k in p[0]}\n        print(f\"{a:2}-{a + 10:<3} {s['ok']:6} {s['without']:7}\"\n              f\" {s['failed']:6} {max(x['places'] for x in p):6}\"\n              f\" {s['calls'] // 10:7} {p[-1]['line']:7}\")\n    all_ = {k: sum(x[k] for x in rows) for k in (\"ok\", \"without\", \"failed\")}\n    missed = 100 * all_[\"without\"] / sum(all_.values())\n    print(f\"in all: {all_['failed']} pages failed, \"\n          f\"{missed:.1f} in 100 without suggestions\")",
-                    "note_md": "What your program calls: run an evening, show it."
+                    "code": "# Bookbay's evening: what your program calls.\nimport sys\n\nfrom servers import PAGES, play\n\nSLOW = (20, 40)        # seconds in which suggestions are 10x slower\nlast, _seen = {}, {}   # the settings last asked for; evenings played\n_named = {}             # what kind each played evening was\n\ndef run(slow=SLOW, flaky=0.0, end=90, **settings):\n    last.clear()\n    last.update(settings)\n    key = repr((slow, flaky, end, sorted(settings.items())))\n    if key not in _seen:\n        _seen[key] = play(slow, flaky, end, **settings)\n    _named[id(_seen[key])] = (\"flaky\" if flaky else\n                              \"calm\" if slow == (0, 0) else \"busy\")\n    return _seen[key]\n\ndef back(rows):   # second from which suggestions are there again\n    gone = [i for i, x in enumerate(rows) if i and x[\"ok\"] < PAGES / 2]\n    return gone[-1] + 1 if gone else 0\n\ndef chart(spec):   # a picture of the run, inside Adhyayan only\n    draw = getattr(sys, \"adhy_chart\", None)\n    if draw:\n        draw(spec)\n\ndef show(rows):\n    ok, without, failed = (sum(r[k] for r in rows)\n                           for k in (\"ok\", \"without\", \"failed\"))\n    missed = 100 * without / (ok + without + failed)\n    name = _named.get(id(rows), \"busy\")\n    when = \"\"\n    if any(r[\"ok\"] < PAGES / 2 for r in rows[1:]):    # they were gone\n        t = back(rows)\n        when = (f\", back at second {t}\" if t < len(rows)\n                else \", never back\")\n    print(f\"{name}: {failed} turned away{when}, \"\n          f\"{missed:.1f} in 100 without suggestions\")\n    if name != \"busy\":              # the chart is the busy evening's\n        return\n    peak = max(r[\"calls\"] for r in rows)\n    chart({\"type\": \"line\", \"title\": \"The service can do 500 calls a second\",\n           \"alt\": f\"Calls to the service and pages with suggestions, second\"\n                  f\" by second. Calls reached {peak} a second; {failed} pages\"\n                  f\" were turned away{when}.\",\n           \"x\": {\"label\": \"time\", \"unit\": \"s\", \"min\": 0, \"max\": 90},\n           \"y\": {\"label\": \"each second\", \"unit\": \"calls, pages\",\n                 \"min\": 0, \"max\": max(1000, peak)},\n           \"series\": [\n               {\"label\": \"calls to the service\",\n                \"points\": [[i, r[\"calls\"]] for i, r in enumerate(rows)]},\n               {\"label\": \"pages with suggestions\",\n                \"points\": [[i, r[\"ok\"]] for i, r in enumerate(rows)]}]})",
+                    "note_md": "What your program calls: run an evening, print its totals, draw it."
                   },
                   {
                     "name": "servers.py",
@@ -1021,12 +1021,12 @@
                     }
                   ]
                 },
-                "solution": "import evening\n\nsettings = dict(limit=0.3, tries=3, wait=0.1, jitter=True,\n                budget=0.1)   # retries per page, at most\n\nprint(\"The flaky evening\")\nevening.show(evening.run(slow=(0, 0), flaky=0.02, end=30,\n                         **settings))\nprint(\"The busy evening\")\nevening.show(evening.run(**settings))",
+                "solution": "import evening\n\nsettings = dict(limit=0.3, tries=3, wait=0.1, jitter=True,\n                budget=0.1)   # retries per page, at most\n\nevening.show(evening.run(**settings))\nevening.show(evening.run(slow=(0, 0), flaky=0.02, end=30,\n                         **settings))",
                 "hints": [
                   "The budget is a share: 0.1 means one retry for every ten pages.",
                   "Too large a share is still a storm. Count 300 new calls plus the retries: it must stay well under 500."
                 ],
-                "success_md": "Suggestions now come back a little later than with one try: that is the price of mending the chance failures. Small budgets pass, from 0.02 to about 0.15."
+                "success_md": "Back a little later than with one try: the price of mending chance failures."
               }
             },
             {
