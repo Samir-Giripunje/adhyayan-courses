@@ -194,5 +194,63 @@
     ],
     "form": "B",
     "pick": true
+  },
+  {
+    "id": "sd-idempotency-keys/lab-b1",
+    "version": 1,
+    "family": "sd-idempotency-keys-b-code-nursery",
+    "kind": "code",
+    "class": "code",
+    "scaffold": "independent",
+    "level": 3,
+    "topic": "sd-idempotency-keys",
+    "kcs": [
+      "kc-idempotent-consumer",
+      "kc-idem-key-atomic-ttl",
+      "kc-idem-key-client-generated"
+    ],
+    "use": "lab-check",
+    "origin": "static",
+    "seal": "sealed",
+    "est_seconds": 600,
+    "prompt_md": "A garden centre's worker books a delivery van with a courier and takes the plants off the shelf count. Each message has an `id` of its own, an `order` number and a number of `plants`. One delivery can arrive as two messages, and a message is handed out again if a worker's machine stops.\n\nThe courier takes a key, `courier.book(order, key=...)`, and remembers every key it has been given, for collections and deliveries alike: a key it knows does nothing. Each of these orders already had a van to collect old planters, booked with the key `collect:<order>`.\n\nMend `handle` so that each delivery gets exactly one van, and the plants leave the shelf count exactly once.",
+    "hints": [
+      "What names one delivery: the message, or something in it?",
+      "Which two writes of your own must not be separated, and what may the courier be told so that a repeat does nothing?"
+    ],
+    "solution_md": "**Name the work, not the delivery of the message; send that name to the other side, and commit the note with your own change.** The key says both the action and the order, so it differs from the collection's key.\n\n```python\ndef handle(db, courier, message):\n    key = \"deliver:\" + str(message[\"order\"])\n    seen = db.execute(\"SELECT 1 FROM done WHERE key=?\", (key,)).fetchone()\n    if seen:\n        return\n    courier.book(message[\"order\"], key=key)\n    db.execute(\"INSERT INTO done VALUES (?)\", (key,))\n    db.execute(\"UPDATE stock SET plants = plants - ?\", (message[\"plants\"],))\n    db.commit()\n```",
+    "provenance": {
+      "origin": "static",
+      "job": "sd-tests-gap"
+    },
+    "code": "def handle(db, courier, message):\n    key = message[\"id\"]\n    seen = db.execute(\"SELECT 1 FROM done WHERE key=?\", (key,)).fetchone()\n    if seen:\n        return\n    courier.book(message[\"order\"])\n    db.execute(\"INSERT INTO done VALUES (?)\", (key,))\n    db.commit()\n    db.execute(\"UPDATE stock SET plants = plants - ?\", (message[\"plants\"],))\n    db.commit()\n",
+    "given": [
+      {
+        "name": "nursery.py",
+        "code": "\"\"\"A garden centre's database, a courier, a queue and a power cut, made small.\"\"\"\nimport sqlite3\n\n\nclass PowerCut(BaseException):\n    pass\n\n\nclass Power:\n    \"\"\"The machine stops just before step number `at`.\"\"\"\n\n    def __init__(self):\n        self.steps, self.at, self.off = 0, None, False\n\n    def step(self):\n        if self.off:\n            raise PowerCut\n        self.steps += 1\n        if self.steps == self.at:\n            self.off = True\n            raise PowerCut\n\n\nclass Database:\n    def __init__(self, power):\n        self.power = power\n        self.real = sqlite3.connect(\":memory:\")\n        self.real.execute(\"CREATE TABLE done(key TEXT PRIMARY KEY)\")\n        self.real.execute(\"CREATE TABLE stock(plants INT)\")\n        self.real.execute(\"INSERT INTO stock VALUES (100)\")\n        self.real.commit()\n\n    def execute(self, sql, args=()):\n        self.power.step()\n        return self.real.execute(sql, args)\n\n    def commit(self):\n        self.power.step()\n        self.real.commit()\n\n    def plants(self):\n        return self.real.execute(\"SELECT plants FROM stock\").fetchone()[0]\n\n\nclass Courier:\n    \"\"\"Remembers every key it has been given and does nothing the second time.\"\"\"\n\n    def __init__(self, power):\n        self.power = power\n        self.keys = {\"collect:31\", \"collect:32\"}\n        self.vans = []\n\n    def book(self, order, key=None):\n        self.power.step()\n        if key is not None:\n            if key in self.keys:\n                return\n            self.keys.add(key)\n        self.vans.append(order)\n\n\ndef world():\n    power = Power()\n    return power, Database(power), Courier(power)\n\n\ndef attempt(power, db, other, handle, message, cut=None):\n    power.steps, power.at, power.off = 0, cut, False\n    try:\n        handle(db, other, message)\n    except PowerCut:\n        return False\n    finally:\n        db.real.rollback()\n    return True\n\n\ndef endings(handle, messages):\n    \"\"\"Stop the machine before each step of the first hand-out; the queue hands out again.\"\"\"\n    for cut in [None] + list(range(1, 9)):\n        power, db, other = world()\n        attempt(power, db, other, handle, messages[0], cut)\n        for message in messages + messages:\n            attempt(power, db, other, handle, message)\n        yield db, other\n",
+        "note_md": "The garden centre's database, the courier, the queue's hand-outs and a power cut."
+      }
+    ],
+    "tests": {
+      "visible": [
+        {
+          "id": "one",
+          "name": "One delivery, handed out three times",
+          "code": "from nursery import world, attempt\np, db, courier = world()\nfor _ in range(3):\n    attempt(p, db, courier, handle, {'id': 'm-1', 'order': 31, 'plants': 6})\nassert courier.vans == [31], 'Order 31 needs exactly one van. It got ' + str(len(courier.vans)) + '. Could the courier take your key for one it already knows?'\nassert db.plants() == 94, 'The shelf count is ' + str(db.plants()) + ' instead of 94, after committing.'"
+        },
+        {
+          "id": "cut",
+          "name": "Whenever the machine stops",
+          "code": "from nursery import endings\nfor db, courier in endings(handle, [{'id': 'm-1', 'order': 31, 'plants': 6}]):\n    assert len(courier.vans) == 1, 'On some night ' + str(len(courier.vans)) + ' vans are booked. What must the courier be told so that a second ask does nothing?'\n    assert db.plants() == 94, 'On some night the shelf count is ' + str(db.plants()) + ' instead of 94: a note and its change can be saved apart.'"
+        },
+        {
+          "id": "two",
+          "name": "The same delivery sent as two messages",
+          "code": "from nursery import endings\nfor db, courier in endings(handle, [{'id': 'm-1', 'order': 31, 'plants': 6}, {'id': 'm-2', 'order': 31, 'plants': 6}]):\n    assert len(courier.vans) == 1 and db.plants() == 94, 'One delivery arrived as two messages and was booked or counted more than once, or not at all. What is the same in both?'"
+        }
+      ],
+      "held_out_ref": "held-out.json#sd-idempotency-keys/lab-b1"
+    },
+    "form": "B"
   }
 ]
