@@ -45,8 +45,7 @@
         "why_md": "The note says done, so nothing adds the pay later."
       }
     ],
-    "form": "A",
-    "pick": true
+    "form": "A"
   },
   {
     "id": "sd-idempotency-keys/test-a2",
@@ -98,6 +97,7 @@
   },
   {
     "id": "sd-idempotency-keys/test-a3",
+    "pick": true,
     "version": 2,
     "family": "sd-idempotency-keys-test-a3-single",
     "kind": "single",
@@ -142,8 +142,7 @@
         "why_md": "The note and the send are two steps."
       }
     ],
-    "form": "A",
-    "pick": true
+    "form": "A"
   },
   {
     "id": "sd-idempotency-keys/test-a4",
@@ -193,5 +192,64 @@
     ],
     "form": "A",
     "pick": true
+  },
+  {
+    "id": "sd-idempotency-keys/lab-a1",
+    "pick": true,
+    "version": 1,
+    "family": "sd-idempotency-keys-a-code-clinic",
+    "kind": "code",
+    "class": "code",
+    "scaffold": "independent",
+    "level": 3,
+    "topic": "sd-idempotency-keys",
+    "kcs": [
+      "kc-idempotent-consumer",
+      "kc-idem-key-atomic-ttl",
+      "kc-idem-key-client-generated"
+    ],
+    "use": "lab-check",
+    "origin": "static",
+    "seal": "sealed",
+    "est_seconds": 600,
+    "prompt_md": "A dental clinic's worker pays back a cancelled booking through a payment firm. Each message has an `id` of its own, a `booking` number and an `amount`. One cancellation can arrive as two messages, with the same booking and amount, and a message is handed out again if a worker's machine stops.\n\nThe firm takes a key, `firm.refund(amount, key=...)`, and remembers every key it has been given, for charges and refunds alike: a key it knows does nothing. Each booking was charged earlier with the key `charge:<booking>`.\n\nMend `handle` so that each cancelled booking is paid back exactly once, and the clinic's `totals` row counts it exactly once.",
+    "hints": [
+      "What names one thing that must happen once: a message, or something else?",
+      "Which two writes of your own must not be separated, and what may the firm be told so that a repeat does nothing?"
+    ],
+    "solution_md": "**Name the work, not the delivery; send that name to the other side, and commit the note with your own change.** The key says both the action and the booking, so it differs from the charge's key, and both messages for one cancellation carry it.\n\n```python\ndef handle(db, firm, message):\n    key = \"refund:\" + str(message[\"booking\"])\n    seen = db.execute(\"SELECT 1 FROM done WHERE key=?\", (key,)).fetchone()\n    if seen:\n        return\n    firm.refund(message[\"amount\"], key=key)\n    db.execute(\"INSERT INTO done VALUES (?)\", (key,))\n    db.execute(\"UPDATE totals SET refunded = refunded + ?\", (message[\"amount\"],))\n    db.commit()\n```",
+    "provenance": {
+      "origin": "static",
+      "job": "sd-tests-gap"
+    },
+    "code": "def handle(db, firm, message):\n    key = message[\"id\"]\n    seen = db.execute(\"SELECT 1 FROM done WHERE key=?\", (key,)).fetchone()\n    if seen:\n        return\n    firm.refund(message[\"amount\"])\n    db.execute(\"INSERT INTO done VALUES (?)\", (key,))\n    db.commit()\n    db.execute(\"UPDATE totals SET refunded = refunded + ?\", (message[\"amount\"],))\n    db.commit()\n",
+    "given": [
+      {
+        "name": "clinic.py",
+        "code": "\"\"\"A clinic's database, a payment firm, a queue and a power cut, made small.\"\"\"\nimport sqlite3\n\n\nclass PowerCut(BaseException):\n    pass\n\n\nclass Power:\n    \"\"\"The machine stops just before step number `at`.\"\"\"\n\n    def __init__(self):\n        self.steps, self.at, self.off = 0, None, False\n\n    def step(self):\n        if self.off:\n            raise PowerCut\n        self.steps += 1\n        if self.steps == self.at:\n            self.off = True\n            raise PowerCut\n\n\nclass Database:\n    def __init__(self, power):\n        self.power = power\n        self.real = sqlite3.connect(\":memory:\")\n        self.real.execute(\"CREATE TABLE done(key TEXT PRIMARY KEY)\")\n        self.real.execute(\"CREATE TABLE totals(refunded INT)\")\n        self.real.execute(\"INSERT INTO totals VALUES (0)\")\n        self.real.commit()\n\n    def execute(self, sql, args=()):\n        self.power.step()\n        return self.real.execute(sql, args)\n\n    def commit(self):\n        self.power.step()\n        self.real.commit()\n\n    def total(self):\n        return self.real.execute(\"SELECT refunded FROM totals\").fetchone()[0]\n\n\nclass PaymentFirm:\n    \"\"\"Remembers every key it has been given and does nothing the second time.\"\"\"\n\n    def __init__(self, power):\n        self.power = power\n        self.keys = {\"charge:77\", \"charge:78\"}\n        self.refunds = []\n\n    def refund(self, amount, key=None):\n        self.power.step()\n        if key is not None:\n            if key in self.keys:\n                return\n            self.keys.add(key)\n        self.refunds.append(amount)\n\n\ndef world():\n    power = Power()\n    return power, Database(power), PaymentFirm(power)\n\n\ndef attempt(power, db, other, handle, message, cut=None):\n    power.steps, power.at, power.off = 0, cut, False\n    try:\n        handle(db, other, message)\n    except PowerCut:\n        return False\n    finally:\n        db.real.rollback()\n    return True\n\n\ndef endings(handle, messages):\n    \"\"\"Stop the machine before each step of the first hand-out; the queue hands out again.\"\"\"\n    for cut in [None] + list(range(1, 9)):\n        power, db, other = world()\n        attempt(power, db, other, handle, messages[0], cut)\n        for message in messages + messages:\n            attempt(power, db, other, handle, message)\n        yield db, other\n",
+        "note_md": "The clinic's database, the payment firm, the queue's hand-outs and a power cut."
+      }
+    ],
+    "tests": {
+      "visible": [
+        {
+          "id": "one",
+          "name": "One cancellation, handed out three times",
+          "code": "from clinic import world, attempt\np, db, firm = world()\nfor _ in range(3):\n    attempt(p, db, firm, handle, {'id': 'm-1', 'booking': 77, 'amount': 40})\nassert firm.refunds == [40], 'The booking should be paid back exactly once. Money went back ' + str(len(firm.refunds)) + ' times. Could the firm take your key for one it already knows?'\nassert db.total() == 40, 'The clinic counted ' + str(db.total()) + ' instead of 40, after committing.'"
+        },
+        {
+          "id": "cut",
+          "name": "Whenever the machine stops",
+          "code": "from clinic import endings\nfor db, firm in endings(handle, [{'id': 'm-1', 'booking': 77, 'amount': 40}]):\n    assert len(firm.refunds) == 1, 'On some night the money goes back ' + str(len(firm.refunds)) + ' times. What must the firm be told so that a second ask does nothing?'\n    assert db.total() == 40, 'On some night the clinic counts ' + str(db.total()) + ' instead of 40: a note and its change can be saved apart.'"
+        },
+        {
+          "id": "two",
+          "name": "The same cancellation sent as two messages",
+          "code": "from clinic import endings\nfor db, firm in endings(handle, [{'id': 'm-1', 'booking': 77, 'amount': 40}, {'id': 'm-2', 'booking': 77, 'amount': 40}]):\n    assert len(firm.refunds) == 1 and db.total() == 40, 'One cancellation arrived as two messages and was paid or counted more than once, or not at all. What is the same in both?'"
+        }
+      ],
+      "held_out_ref": "held-out.json#sd-idempotency-keys/lab-a1"
+    },
+    "form": "A"
   }
 ]
